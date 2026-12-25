@@ -314,3 +314,22 @@ fn blanks_go_back_where_they_were_in_sql_changed_since() {
     let (_, lost) = back(&filled.replacen(" AND TRUE", "", 1));
     assert!(lost.contains("shop") && lost.contains("kind"), "{lost}");
 }
+
+#[test]
+fn values_can_be_left_out() {
+    let out: Vec<Box<str>> = vec!["late".into(), "o'k".into()];
+    let filled = |sql: &str| fill(PG, sql, |_| Some(Given::AllBut(&out)));
+    // A row with no reason isn't late either.
+    assert_eq!(
+        filled("SELECT 1 FROM r WHERE r.reason = :why").unwrap(),
+        "SELECT 1 FROM r WHERE (r.reason IS NULL OR r.reason NOT IN ('late', 'o''k'))"
+    );
+    assert_eq!(
+        filled("SELECT 1 FROM r WHERE reason <> :why").unwrap(),
+        "SELECT 1 FROM r WHERE reason IN ('late', 'o''k')"
+    );
+    assert_eq!(
+        filled("SELECT :why"),
+        Err(Unfilled::NotLeftOut("why".into()))
+    );
+}

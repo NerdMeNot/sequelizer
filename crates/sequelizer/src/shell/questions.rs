@@ -958,6 +958,9 @@ impl Questions {
         let kept = open.kept.as_ref().map(|q| q.id);
         let most = open.most;
         let connection = self.connection;
+        if open.reading.is_some() {
+            self.reader.update(cx, |reader, cx| reader.stop(cx));
+        }
         open.reading = Some(cx.spawn(async move |view, cx| {
             let answer = match answer_of(&reader, &sql, before.as_deref(), most, cx).await {
                 Ok(read) => Ok(read),

@@ -450,13 +450,38 @@ impl<'a, R: AsRef<[Option<Box<str>>]>> Rows<'a, R> {
         .unwrap_or_default()
     }
 
+    /// What draws these rows where `chart` was picked: it, or for a single
+    /// row, as a filter leaves, one bar of it; else the table.
+    #[must_use]
+    pub fn drawn_as(&self, chart: Chart) -> Chart {
+        if self.fits(chart) {
+            return chart;
+        }
+        let (times, words) = (self.of(Holds::Time), self.of(Holds::Words));
+        // A record's own number is no measure of it.
+        let measures = |at: &usize| {
+            let name = self.columns.get(*at).map_or("", |name| name);
+            let mut values = self.values(*at).filter_map(number);
+            values.all(|value| !written_plain(name, value))
+        };
+        let one = matches!(&*self.of(Holds::Number), [at] if self.rows.len() == 1 && measures(at));
+        match chart {
+            Chart::Columns | Chart::Line | Chart::Area | Chart::Stacked
+                if one && times.len() == 1 && words.len() <= 1 =>
+            {
+                Chart::Columns
+            }
+            Chart::Bars | Chart::Share if one && times.is_empty() && !words.is_empty() => {
+                Chart::Bars
+            }
+            _ => Chart::Table,
+        }
+    }
+
     /// The figures `chart` draws, or the table where it doesn't fit.
     #[must_use]
     pub fn plot(&self, chart: Chart) -> Plot {
-        if !self.fits(chart) {
-            return Plot::Table;
-        }
-        match chart {
+        match self.drawn_as(chart) {
             Chart::Table => Plot::Table,
             Chart::Figure | Chart::Goal => self.figure().unwrap_or(Plot::Table),
             Chart::Heatmap => self.crossed().unwrap_or(Plot::Table),
@@ -905,10 +930,13 @@ pub fn adds_up(name: &str) -> bool {
 const UNUSUAL_FROM: usize = 6;
 /// How far from the median, in scaled deviations, a point is unusual.
 const UNUSUAL_AT: f64 = 3.5;
+/// One in so many points is the most that can be unusual.
+const MANY: usize = 4;
 
 /// Points far from the median (by the median absolute deviation, so one
 /// spike doesn't hide another). The last is never called unusually low:
-/// its period may not be over.
+/// its period may not be over. Where many are, as every weekend is over
+/// days, it is how the values go: none stands out.
 fn unusual(values: &[Option<f64>]) -> Vec<usize> {
     let known: Vec<f64> = values.iter().flatten().copied().collect();
     if known.len() < UNUSUAL_FROM {
@@ -921,13 +949,17 @@ fn unusual(values: &[Option<f64>]) -> Vec<usize> {
         return Vec::new();
     }
     let last = values.len() - 1;
-    values
+    let far: Vec<usize> = values
         .iter()
         .enumerate()
         .filter_map(|(at, v)| Some((at, (*v)?)))
         .filter(|&(at, v)| (v - middle).abs() / scale > UNUSUAL_AT && !(at == last && v < middle))
         .map(|(at, _)| at)
-        .collect()
+        .collect();
+    if far.len() * MANY > known.len() {
+        return Vec::new();
+    }
+    far
 }
 
 fn median(values: &[f64]) -> f64 {

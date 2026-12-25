@@ -31,7 +31,7 @@ use gpui::{
     Window, actions, div, prelude::*, px, rgb,
 };
 use sequelizer_engine::chart::Look;
-use sequelizer_engine::dashboard::{Board, Shown};
+use sequelizer_engine::dashboard::{Board, Shown, Tile};
 use sequelizer_engine::question::{Accepts, Asks, Step};
 use sequelizer_store::{Dashboard, KeptAs, Question, Scope};
 
@@ -144,6 +144,9 @@ struct TileAnswer {
     asked: Option<Asked>,
     at: Instant,
     answer: Answer,
+    /// The shorter stretch of time it is gathered by than its question is,
+    /// the page being held to one that would leave a mark or two.
+    closer: Option<Step>,
 }
 
 impl TileAnswer {
@@ -202,6 +205,8 @@ struct Open {
     answers: Vec<TileAnswer>,
     /// Being read now; what was shown stays until it comes.
     reading: Option<Task<()>>,
+    /// The tiles whose answers are awaited.
+    awaited: Vec<u32>,
     pop: Option<Pop>,
     /// Said under the page's head: what couldn't be done.
     trouble: Option<SharedString>,
@@ -657,6 +662,7 @@ impl Dashboards {
             };
             sheet.set_value(blank, value);
         }
+        let mut closer = None;
         for filter in &board.filters {
             let value = values.of(filter);
             // Left empty, each tile keeps to its own.
@@ -664,6 +670,9 @@ impl Dashboards {
                 continue;
             }
             let heard = heard(filter, shown, &sheet.asks, &self.source);
+            if by.is_none() && filter.accepts == Accepts::Date && heard.is_some() {
+                closer = Some(value.clone()); // the sheet takes the other
+            }
             let (name, accepts) = match heard {
                 Some(Heard::Blank(blank)) => (blank.name.clone(), blank.accepts),
                 Some(Heard::Column(reach)) => {
@@ -682,6 +691,9 @@ impl Dashboards {
                 (value, _) => value,
             };
             sheet.set_value(&name, value);
+        }
+        if let Some(held) = closer {
+            sheet.look_closer(self.source.dialect, &held, today());
         }
         if by.is_some() {
             sheet.by = by;
@@ -781,7 +793,10 @@ impl Dashboards {
         };
         let mut wanted: Vec<(Asked, Vec<u32>)> = Vec::new();
         let mut unasked = Vec::new();
-        for tile in open.board.on(open.tab()) {
+        let mut tiles: Vec<&Tile> = open.board.on(open.tab()).collect();
+        // Those looked at first come first.
+        tiles.sort_by_key(|tile| (tile.spot.y, tile.spot.x));
+        for tile in tiles {
             let Some(asked) = tile
                 .shown()
                 .and_then(|shown| self.asked_by(open, shown, cx))
@@ -813,6 +828,7 @@ impl Dashboards {
         for (tile, answer) in unasked {
             open.answered(tile, None, answer);
         }
+        let superseded = open.reading.is_some() && !wanted.is_empty();
         if wanted.is_empty() {
             // One reading goes on: it was asked for by the same tiles.
             cx.notify();
@@ -820,6 +836,15 @@ impl Dashboards {
         }
         let id = open.id;
         let (connection, source) = (self.connection, self.source.clone());
+        open.awaited = wanted
+            .iter()
+            .flat_map(|(_, tiles)| tiles)
+            .copied()
+            .collect();
+        if superseded {
+            // The last filter picked is the one that counts.
+            self.reader.update(cx, |reader, cx| reader.stop(cx));
+        }
         open.reading = Some(cx.spawn(async move |view, cx| {
             for (asked, tiles) in wanted {
                 let read = match answer_of(&reader, &asked.0, asked.1.as_deref(), MOST, cx).await {
@@ -897,12 +922,45 @@ impl Dashboards {
                 }
                 Err(reason) => Answer::Failed(reason.clone()), // a cheap shared string
             };
+            let closer = self.closer_of(id, tile, cx);
             if let Some(open) = self.opened(id) {
+                open.awaited.retain(|awaited| *awaited != tile);
                 // The answer's own copy: it is what it was read for.
                 open.answered(tile, Some(asked.clone()), answer);
+                if let Some(answer) = open.answers.iter_mut().find(|a| a.tile == tile) {
+                    answer.closer = closer;
+                }
             }
         }
         cx.notify();
+    }
+
+    /// The stretch of time a tile is gathered by for as long as the page's
+    /// day filter is short.
+    fn closer_of(&self, id: Option<i64>, tile: u32, cx: &App) -> Option<Step> {
+        let mut all = self.open.iter().chain(&self.seen);
+        let open = all.find(|open| open.id == id && open.by.is_none())?;
+        let shown = open.board.tile(tile)?.shown()?;
+        self.sheet_of((&open.board, &open.values, None), shown, cx)?
+            .by
+    }
+
+    /// Every filter goes back to where the dashboard starts.
+    fn reset(&mut self, cx: &mut Context<Self>) {
+        if let Some(open) = &mut self.open {
+            open.values = Values::default();
+            open.by = None;
+        }
+        self.read(cx);
+        cx.notify();
+    }
+
+    /// Reads tile `tile` again, which couldn't be read.
+    fn read_tile(&mut self, tile: u32, cx: &mut Context<Self>) {
+        if let Some(open) = &mut self.open {
+            open.answers.retain(|answer| answer.tile != tile);
+        }
+        self.read(cx);
     }
 
     /// Draws again what is drawn another way than its tile says now.
@@ -947,6 +1005,13 @@ impl Read {
 }
 
 impl Open {
+    /// Whether a filter holds something else than it starts at.
+    fn is_filtered(&self) -> bool {
+        let starts = Values::default();
+        let mut filters = self.board.filters.iter();
+        self.by.is_some() || filters.any(|f| self.values.of(f) != starts.of(f))
+    }
+
     fn new(id: Option<i64>, board: Board) -> Self {
         Self {
             id,
@@ -958,6 +1023,7 @@ impl Open {
             edit: None,
             answers: Vec::new(),
             reading: None,
+            awaited: Vec::new(),
             pop: None,
             trouble: None,
         }
@@ -996,6 +1062,7 @@ impl Open {
             asked,
             at: Instant::now(),
             answer,
+            closer: None,
         };
         match self.answers.iter_mut().find(|known| known.tile == tile) {
             Some(known) => *known = new,

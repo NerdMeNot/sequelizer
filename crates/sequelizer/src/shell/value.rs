@@ -1,6 +1,11 @@
 //! The panel that sets what a filter holds: a value typed, a day said
-//! from today, or a list's values ticked. One for Questions and
-//! Dashboards; it says what was picked and keeps nothing.
+//! from today, or a list's values ticked, by their names and with how many
+//! rows each has. One for Questions and Dashboards; it says what was picked
+//! and keeps nothing.
+
+pub(super) mod listing;
+
+use std::time::Duration;
 
 use gpui::{
     AnyElement, Context, Div, Entity, EventEmitter, Focusable as _, IntoElement, ParentElement,
@@ -9,18 +14,22 @@ use gpui::{
 use sequelizer_context::Catalog;
 use sequelizer_context::ask::period::Stretch;
 use sequelizer_engine::question::{Accepts, Blank};
+use sequelizer_engine::result::{Cell, Page};
 
+use self::listing::Listing;
 use super::filters::{EDITOR, FIND, LIST, holds, mark, row, value_row};
-use super::questions::column::share_said;
+use super::questions::reader::Reader;
 use super::questions::sheet::{Value, source_in};
 use super::questions::today;
 use crate::assets::Icon;
 use crate::db::Connection;
 use crate::field::{FieldEvent, TextField};
+use crate::motion::soon;
 use crate::theme::size::{RADIUS_LARGE, S1, S2, S3};
 use crate::theme::ty::Type as _;
 use crate::theme::{self, Palette};
-use crate::ui::{Button, Kind, popover_shadow};
+use crate::ui::{Button, Kind, popover_shadow, segmented};
+use crate::units;
 
 /// The filter holds this now.
 pub(super) struct ValuePicked(pub Value);
@@ -30,11 +39,49 @@ pub(super) struct ValuePicker {
     field: Entity<TextField>,
     /// A list's values, ticked.
     chosen: Vec<Box<str>>,
-    /// The column's commonest, from the server's statistics.
-    common: Vec<(Box<str>, f32)>,
+    /// What is ticked is left out, and the rest kept.
+    left_out: bool,
+    /// Whether leaving values out can be picked.
+    may_leave_out: bool,
+    known: Known,
     _events: Subscription,
-    _reading: Option<Task<()>>,
+    reading: Option<Task<()>>,
 }
+
+/// What a list can be set to.
+enum Known {
+    /// The column's commonest, from the server's statistics: all that is
+    /// said without reading its rows.
+    Common(Vec<(Box<str>, f32)>),
+    Listed {
+        listing: Box<Listing>,
+        /// Those read last, and whether there are more.
+        choices: Vec<Choice>,
+        more: bool,
+        /// What was typed as they were read.
+        typed: Box<str>,
+    },
+}
+
+/// A value, what it is called and how many rows it has.
+struct Choice {
+    value: Box<str>,
+    called: Option<Box<str>>,
+    rows: u64,
+}
+
+/// A value drawn in the list.
+struct Line<'a> {
+    value: &'a str,
+    called: Option<&'a str>,
+    /// How many of the rows it has.
+    aside: Option<String>,
+    /// None of the rows has it, as the other filters are.
+    gone: bool,
+}
+
+/// How long typing rests before the server is asked.
+const RESTS: Duration = Duration::from_millis(180);
 
 impl EventEmitter<ValuePicked> for ValuePicker {}
 
@@ -55,8 +102,8 @@ impl ValuePicker {
     pub(super) fn new(
         blank: Blank,
         value: &Value,
-        catalog: &Catalog,
-        connection: Option<&Connection>,
+        (catalog, connection): (&Catalog, Option<&Connection>),
+        listing: Option<Listing>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -73,37 +120,164 @@ impl ValuePicker {
                 .with_placeholder(placeholder)
         });
         let events = cx.subscribe(&field, |view, _, event: &FieldEvent, cx| {
-            if let FieldEvent::Submit = event {
-                view.take_typed(cx);
+            match event {
+                FieldEvent::Submit => view.take_typed(cx),
+                FieldEvent::Changed => view.look_further(cx),
             }
             cx.notify();
         });
         field.read(cx).focus_handle(cx).focus(window, cx);
-        let source = blank
-            .from
-            .as_deref()
-            .filter(|_| blank.accepts == Accepts::List)
-            .and_then(|from| source_in(catalog, from));
-        let reading = source.zip(connection).map(|((table, column), connection)| {
-            let reading = connection.common_values(&table.schema, &table.table, &column);
-            cx.spawn(async move |view, cx| {
-                // Statistics that can't be read leave typing a value.
-                let values = reading.await.unwrap_or_default();
-                view.update(cx, |view: &mut Self, cx| {
-                    view.common = values.into_iter().collect();
-                    cx.notify();
-                })
-                // The panel closed meanwhile.
-                .ok();
-            })
-        });
+        let listing = listing.filter(|_| blank.accepts == Accepts::List);
+        let reading = match &listing {
+            Some(listing) => Self::read(listing, "", Duration::ZERO, cx),
+            None => Self::read_common(&blank, catalog, connection, cx),
+        };
         Self {
             blank,
             field,
             chosen,
-            common: Vec::new(),
+            left_out: matches!(value, Value::AllBut(_)),
+            may_leave_out: false,
+            known: listing.map_or_else(
+                || Known::Common(Vec::new()),
+                |listing| Known::Listed {
+                    listing: Box::new(listing),
+                    choices: Vec::new(),
+                    more: false,
+                    typed: "".into(),
+                },
+            ),
             _events: events,
-            _reading: reading,
+            reading,
+        }
+    }
+
+    /// Values can be left out as well as picked.
+    pub(super) const fn may_leave_out(mut self) -> Self {
+        self.may_leave_out = matches!(self.blank.accepts, Accepts::List) && self.blank.many;
+        self
+    }
+
+    fn read_common(
+        blank: &Blank,
+        catalog: &Catalog,
+        connection: Option<&Connection>,
+        cx: &Context<Self>,
+    ) -> Option<Task<()>> {
+        let from = blank.from.as_deref();
+        let from = from.filter(|_| blank.accepts == Accepts::List)?;
+        let (table, column) = source_in(catalog, from)?;
+        let reading = connection?.common_values(&table.schema, &table.table, &column);
+        Some(cx.spawn(async move |view, cx| {
+            // Statistics that can't be read leave typing a value.
+            let values = reading.await.unwrap_or_default();
+            view.update(cx, |view, cx| {
+                view.known = Known::Common(values.into_iter().collect());
+                view.reading = None;
+                cx.notify();
+            })
+            // The panel closed meanwhile.
+            .ok();
+        }))
+    }
+
+    /// Reads the values that hold `typed`, once typing has rested.
+    fn read(
+        listing: &Listing,
+        typed: &str,
+        rests: Duration,
+        cx: &Context<Self>,
+    ) -> Option<Task<()>> {
+        let sql = listing.sql(typed)?;
+        let reader = listing.reader().clone(); // a handle on the window's reader
+        let asked: Box<str> = typed.into();
+        Some(cx.spawn(async move |view, cx| {
+            if !rests.is_zero() {
+                cx.background_executor().timer(rests).await;
+            }
+            let read = Reader::read(&reader, &sql, listing::MOST, cx).await;
+            view.update(cx, |view, cx| {
+                view.reading = None;
+                // One that can't be read leaves typing a value.
+                if let (
+                    Ok((_, page)),
+                    Known::Listed {
+                        choices,
+                        more,
+                        typed,
+                        ..
+                    },
+                ) = (read, &mut view.known)
+                {
+                    let most = usize::try_from(listing::MOST).unwrap_or(usize::MAX);
+                    *more = page.rows() > most;
+                    *choices = (0..page.rows().min(most))
+                        .filter_map(|row| choice(&page, row))
+                        .collect();
+                    *typed = asked;
+                }
+                // What is held already is called by its name from here on.
+                view.note_names(&view.chosen, cx);
+                cx.notify();
+            })
+            // The panel closed meanwhile.
+            .ok();
+        }))
+    }
+
+    /// What is typed is looked for on the server where not every value is
+    /// here; otherwise among those here, at once.
+    fn look_further(&mut self, cx: &mut Context<Self>) {
+        let Known::Listed {
+            listing,
+            more,
+            typed: read,
+            ..
+        } = &self.known
+        else {
+            return;
+        };
+        let typed = self.field.read(cx).text().trim();
+        if *more || !read.is_empty() && !holds(typed, read) || self.reading.is_some() {
+            let next = Self::read(listing, typed, RESTS, cx);
+            if self.reading.is_some() {
+                listing
+                    .reader()
+                    .update(cx, |reader, cx| reader.stop(cx))
+                    // The window is closing.
+                    .ok();
+            }
+            self.reading = next;
+        }
+    }
+
+    /// The filter holds this now; what its values are called is kept for
+    /// where they are drawn.
+    fn picked(&self, value: Value, cx: &mut Context<Self>) {
+        self.note_names(value.all(), cx);
+        cx.emit(ValuePicked(value));
+    }
+
+    fn note_names(&self, values: &[Box<str>], cx: &mut Context<Self>) {
+        if let (
+            Known::Listed {
+                listing, choices, ..
+            },
+            Some(source),
+        ) = (&self.known, &self.blank.from)
+        {
+            let picked = choices
+                .iter()
+                .filter(|choice| values.contains(&choice.value));
+            let names =
+                picked.filter_map(|choice| Some((&choice.value, choice.called.as_deref()?)));
+            for (value, called) in names {
+                listing
+                    .reader()
+                    .update(cx, |reader, _| reader.note_name(source, value, called))
+                    // The window is closing.
+                    .ok();
+            }
         }
     }
 
@@ -114,13 +288,17 @@ impl ValuePicker {
         if self.blank.accepts == Accepts::List {
             if typed.is_empty() {
                 let chosen = std::mem::take(&mut self.chosen);
-                cx.emit(ValuePicked(if chosen.is_empty() {
-                    Value::Any
-                } else {
-                    Value::Many(chosen)
-                }));
+                let value = match (chosen.is_empty(), self.left_out) {
+                    (true, _) => Value::Any,
+                    (false, true) => Value::AllBut(chosen),
+                    (false, false) => Value::Many(chosen),
+                };
+                self.picked(value, cx);
             } else {
-                self.choose_value(&typed, cx);
+                // A name typed is the value it names; the first found
+                // where that leaves one.
+                let value = self.named(&typed).unwrap_or(typed);
+                self.choose_value(&value, cx);
             }
         } else if self.blank.accepts == Accepts::Date
             && !typed.is_empty()
@@ -140,7 +318,7 @@ impl ValuePicker {
     /// A value of a list pressed: the one, or one more or less of many.
     fn choose_value(&mut self, value: &str, cx: &mut Context<Self>) {
         if !self.blank.many {
-            cx.emit(ValuePicked(Value::Many(vec![value.into()])));
+            self.picked(Value::Many(vec![value.into()]), cx);
             return;
         }
         match self.chosen.iter().position(|v| **v == *value) {
@@ -192,49 +370,179 @@ impl ValuePicker {
         own.into_iter().chain(times).collect()
     }
 
-    /// A list's values: those ticked that statistics don't hold, the
-    /// commonest, and what is typed.
+    /// The value `typed` names: exactly, or as the only one that holds it.
+    fn named(&self, typed: &str) -> Option<Box<str>> {
+        let Known::Listed { choices, .. } = &self.known else {
+            return None;
+        };
+        if choices.iter().any(|choice| *choice.value == *typed) {
+            return Some(typed.into());
+        }
+        let mut held = choices.iter().filter(|choice| choice.holds(typed));
+        let first = held.next()?;
+        let said = |choice: &Choice| {
+            let mut called = choice.called.iter();
+            called.any(|called| called.eq_ignore_ascii_case(typed))
+        };
+        let exact = choices.iter().find(|choice| said(choice));
+        let only = held.next().is_none().then_some(first);
+        Some(exact.or(only)?.value.clone()) // ticked, and still listed
+    }
+
+    /// The values known, with what is said at each one's right.
+    fn lines(&self) -> Vec<Line<'_>> {
+        match &self.known {
+            Known::Common(common) => common
+                .iter()
+                .map(|(value, share)| Line {
+                    value,
+                    called: None,
+                    aside: Some(units::percent(*share)),
+                    gone: false,
+                })
+                .collect(),
+            Known::Listed {
+                listing, choices, ..
+            } => choices
+                .iter()
+                .map(|choice| Line {
+                    value: &choice.value,
+                    called: choice.called.as_deref(),
+                    aside: listing.counts().then(|| units::grouped(choice.rows)),
+                    gone: listing.counts() && choice.rows == 0,
+                })
+                .collect(),
+        }
+    }
+
+    /// A list's values: those ticked that aren't listed, those that are,
+    /// and what is typed.
     fn values(&self, typed: &str, palette: &Palette, cx: &Context<Self>) -> Vec<AnyElement> {
-        let known = |value: &str| self.common.iter().any(|(v, _)| **v == *value);
-        let own = self
+        let lines = self.lines();
+        let listed = |value: &str| lines.iter().any(|line| line.value == value);
+        let bare = |value| Line {
+            value,
+            called: None,
+            aside: None,
+            gone: false,
+        };
+        let own: Vec<Line<'_>> = self
             .chosen
             .iter()
-            .filter(|value| !known(value))
-            .map(|value| (&**value, None));
-        let common = self
-            .common
-            .iter()
-            .map(|(value, share)| (&**value, Some(*share)));
-        let all: Vec<(&str, Option<f32>)> = own.chain(common).collect();
-        let new = (!typed.is_empty() && !all.iter().any(|(value, _)| *value == typed))
-            .then_some((typed, None));
-        all.iter()
-            .copied()
-            .filter(|(value, _)| holds(value, typed))
-            .chain(new)
-            .enumerate()
-            .map(|(at, (value, share))| {
-                let on = self.chosen.iter().any(|v| **v == *value);
-                // The press's own copy of the value.
-                let taken: Box<str> = value.into();
-                value_row(("value", at), value.to_owned(), on, palette)
-                    .debug_selector(move || format!("value-{at}"))
-                    .children(share.map(|share| share_said(share, palette)))
-                    .on_click(cx.listener(move |view, _, _, cx| view.choose_value(&taken, cx)))
-                    .into_any_element()
-            })
-            .collect::<Vec<_>>()
-            .into_iter()
-            .chain((all.is_empty() && self.blank.from.is_some()).then(|| {
-                div()
-                    .p(px(S2))
-                    .small()
-                    .text_color(rgb(palette.muted))
-                    .child("Type a value")
-                    .into_any_element()
-            }))
-            .collect()
+            .filter(|value| !listed(value))
+            .map(|value| bare(value))
+            .collect();
+        let new = (!typed.is_empty() && self.reading.is_none() && self.named(typed).is_none())
+            .then(|| bare(typed))
+            .filter(|_| !listed(typed) && !self.chosen.iter().any(|v| **v == *typed));
+        let nothing = lines.is_empty() && own.is_empty() && new.is_none();
+        let all = own.into_iter().chain(lines).chain(new);
+        all.filter(|line| {
+            holds(line.value, typed) || line.called.is_some_and(|called| holds(called, typed))
+        })
+        .enumerate()
+        .map(|(at, line)| self.value_line(at, &line, palette, cx))
+        .chain(nothing.then(|| self.nothing(palette)))
+        .chain(self.further(palette))
+        .collect()
     }
+
+    fn value_line(
+        &self,
+        at: usize,
+        line: &Line<'_>,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let on = self.chosen.iter().any(|value| **value == *line.value);
+        // The press's own copy of the value.
+        let taken: Box<str> = line.value.into();
+        let words = line.called.unwrap_or(line.value).to_owned();
+        let aside = |text: String| {
+            div()
+                .flex_none()
+                .caption()
+                .tabular()
+                .text_color(rgb(palette.muted))
+                .child(text)
+        };
+        value_row(("value", at), words, on, palette)
+            .debug_selector(move || format!("value-{at}"))
+            .when(line.gone && !on, |row| row.text_color(rgb(palette.muted)))
+            .children(line.called.map(|_| aside(line.value.to_owned())))
+            .children(line.aside.clone().map(aside))
+            .on_click(cx.listener(move |view, _, _, cx| view.choose_value(&taken, cx)))
+            .into_any_element()
+    }
+
+    /// What stands where no value does.
+    fn nothing(&self, palette: &Palette) -> AnyElement {
+        let line = |words: &'static str| {
+            div()
+                .p(px(S2))
+                .small()
+                .text_color(rgb(palette.muted))
+                .child(words)
+        };
+        if self.reading.is_some() {
+            soon("values-reading", line("Reading\u{2026}")).into_any_element()
+        } else {
+            line("Type a value").into_any_element()
+        }
+    }
+
+    /// There are more than are listed.
+    fn further(&self, palette: &Palette) -> Option<AnyElement> {
+        let Known::Listed { more: true, .. } = &self.known else {
+            return None;
+        };
+        let words = format!("The first {}. Type to find the others.", listing::MOST);
+        Some(
+            div()
+                .p(px(S2))
+                .caption()
+                .text_color(rgb(palette.muted))
+                .child(words)
+                .into_any_element(),
+        )
+    }
+
+    /// What the counts are held to, over the list.
+    fn counted_with(&self, palette: &Palette) -> Option<Div> {
+        let Known::Listed { listing, .. } = &self.known else {
+            return None;
+        };
+        let line = div().px(px(S3)).pt(px(S2)).caption();
+        Some(
+            line.text_color(rgb(palette.muted))
+                .debug_selector(|| "values-counted-with".to_owned())
+                .child(listing.said()?),
+        )
+    }
+}
+
+impl Choice {
+    fn holds(&self, typed: &str) -> bool {
+        let mut called = self.called.iter();
+        holds(&self.value, typed) || called.any(|called| holds(called, typed))
+    }
+}
+
+/// Row `row` of a list read: a value, its name and its rows.
+fn choice(page: &Page, row: usize) -> Option<Choice> {
+    let text = |column| match page.cell(row, column) {
+        Some(Cell::Text { text, .. }) => Some(text),
+        Some(Cell::Null) | None => None,
+    };
+    let value = text(0)?;
+    Some(Choice {
+        value: value.into(),
+        called: text(1)
+            .map(str::trim)
+            .filter(|called| !called.is_empty() && *called != value)
+            .map(Into::into),
+        rows: text(2).and_then(|n| n.parse().ok()).unwrap_or_default(),
+    })
 }
 
 impl Render for ValuePicker {
@@ -251,12 +559,26 @@ impl Render for ValuePicker {
             value_row("value-any", "Any", on, palette)
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(ValuePicked(Value::Any))))
         });
+        let kept = self.may_leave_out.then(|| {
+            segmented(
+                palette,
+                "value-kept",
+                [(false, "Is", None), (true, "Is not", None)],
+                self.left_out,
+                cx,
+                |view, left_out, _, cx| {
+                    view.left_out = left_out;
+                    cx.notify();
+                },
+            )
+        });
         panel("value-pick", window, palette)
             .child(if self.blank.accepts == Accepts::List {
                 search_row(&self.field, palette)
             } else {
                 typed_row(&self.field, palette)
             })
+            .children(self.counted_with(palette))
             .child(
                 div()
                     .id("value-list")
@@ -267,7 +589,7 @@ impl Render for ValuePicker {
                     .children(list),
             )
             .child(
-                footer(palette).child(
+                footer(palette).children(kept).child(div().flex_1()).child(
                     Button::new("value-apply", "Apply")
                         .kind(Kind::Primary)
                         .small()

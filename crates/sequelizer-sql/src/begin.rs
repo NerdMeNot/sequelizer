@@ -10,13 +10,12 @@ use sequelizer_context::{Catalog, Column, Name, Reference, Table};
 use sequelizer_engine::chart::{Chart, Look, written_plain};
 use sequelizer_engine::filter::Family;
 use sequelizer_engine::question::{
-    Asks, Built, Col, Each, Joined, Keeps, Measure, Step, Sum, called,
+    Accepts, Asks, Blank, Built, Col, Each, Joined, Keeps, Measure, Step, Sum, called,
 };
 
+use crate::listed::called_by;
 use crate::{Dialect, build, quote_name_in};
 
-/// Columns that name what a row is.
-const NAMES: &[&str] = &["name", "title", "label"];
 /// Tables whose rows are people: nobody is singled out unasked.
 const PEOPLE: &[&str] = &[
     "user",
@@ -166,10 +165,7 @@ fn named(reference: &Reference, catalog: &Catalog) -> Option<(u64, Group)> {
     if words.split('_').any(|word| PEOPLE.contains(&word)) {
         return None;
     }
-    let column = NAMES.iter().find_map(|name| {
-        let mut columns = target.columns.iter();
-        columns.find(|column| column.name.eq_ignore_ascii_case(name))
-    })?;
+    let column = called_by(target)?;
     if column
         .comment
         .as_deref()
@@ -274,6 +270,39 @@ fn one_of(table: &str) -> String {
 }
 
 impl Begin {
+    /// The filters a dashboard of it starts with, and the column each is
+    /// on: when, and what its rows are told apart by.
+    #[must_use]
+    pub fn filters(&self) -> Vec<(Blank, Box<str>)> {
+        let source = |column: &str| -> Box<str> {
+            format!("{}.{}.{column}", self.table.schema, self.table.table).into()
+        };
+        let time = self.time.as_ref().map(|time| {
+            let filter = Blank {
+                accepts: Accepts::Date,
+                may_be_empty: true,
+                ..Blank::named("when")
+            };
+            (filter, source(&time.name))
+        });
+        let groups = self.groups.iter().filter_map(|group| {
+            let column = match &group.join {
+                Some(join) => join.columns.first()?,
+                None => &group.col.name,
+            };
+            let name = group.one.replace(|c: char| !c.is_alphanumeric(), "_");
+            let filter = Blank {
+                accepts: Accepts::List,
+                from: Some(source(column)),
+                many: true,
+                may_be_empty: true,
+                ..Blank::named(&name)
+            };
+            Some((filter, source(column)))
+        });
+        time.into_iter().chain(groups).collect()
+    }
+
     /// The table it looks at.
     #[must_use]
     pub const fn table(&self) -> &Name {

@@ -353,3 +353,37 @@ fn a_year_that_is_the_answer_or_repeats_is_left_as_it_was() {
         Some("flights_per_year")
     );
 }
+
+#[test]
+fn a_single_row_left_by_a_filter_is_still_drawn() {
+    let columns = |names: [&str; 2]| names.map(Box::from).to_vec();
+    let row = |values: [&str; 2]| -> Vec<Row> { vec![values.map(|v| Some(v.into())).into()] };
+    let (names, rows) = (columns(["name", "flights"]), row(["La Guardia", "14046"]));
+    let read = Rows::new(&names, &rows);
+    assert_eq!(read.drawn_as(Chart::Bars), Chart::Bars);
+    assert!(matches!(read.plot(Chart::Bars), Plot::Along { .. }));
+    assert!(!read.fits(Chart::Bars), "it isn't offered as one");
+    // Not a line of one point.
+    let (names, rows) = (columns(["month", "flights"]), row(["2013-07-01", "10025"]));
+    let read = Rows::new(&names, &rows);
+    assert_eq!(read.drawn_as(Chart::Line), Chart::Columns);
+    assert_eq!(read.drawn_as(Chart::Heatmap), Chart::Table);
+}
+
+#[test]
+fn what_happens_every_week_doesnt_stand_out() {
+    let days = |low: &[usize]| -> Vec<Option<f64>> {
+        let day = |at: usize| {
+            if low.contains(&at) {
+                230.
+            } else {
+                310. + f64::from(u8::try_from(at % 3).unwrap())
+            }
+        };
+        (0..31).map(|at| Some(day(at))).collect()
+    };
+    let look = Look::default();
+    assert_eq!(look.standing_out(&days(&[12])), [12]);
+    let weekends = [0, 1, 5, 6, 12, 13, 19, 20, 26, 27];
+    assert_eq!(look.standing_out(&days(&weekends)), [] as [usize; 0]);
+}

@@ -3,11 +3,16 @@
 //! asked for. Never the window's, which holds the person's transaction
 //! and their results' cursor.
 
+use std::rc::{Rc, Weak};
+
 use gpui::{AppContext as _, AsyncApp, Context, SharedString, WeakEntity};
+use sequelizer_engine::question::Blank;
 use sequelizer_engine::result::{Page, ResultColumn};
 use sequelizer_store::SavedConnection;
 use tokio::sync::oneshot;
 
+use super::sheet::{Value, value_said};
+use super::today;
 use crate::db::{Connection, Credentials};
 use crate::io::Io;
 use crate::windows;
@@ -17,6 +22,9 @@ pub(in crate::shell) const MOST: u32 = 2_000;
 /// The most a person can ask an answer to keep; past it, Query goes
 /// through the rows without holding them.
 pub(in crate::shell) const MOST_ASKED: u32 = 10_000;
+
+/// The letters of the first of several values that a pill says.
+const FIRST: usize = 14;
 
 type Opened = Result<Connection, SharedString>;
 
@@ -35,6 +43,12 @@ pub(in crate::shell) struct Reader {
     /// The window's connection, whose login and secrets this one takes.
     like: Option<(Connection, Option<SavedConnection>)>,
     state: State,
+    /// What the values people picked are called: a filter's list source,
+    /// a value of it and its name. Only what was picked, so it stays small.
+    names: Vec<(Box<str>, Box<str>, Box<str>)>,
+    /// The reads going on: each holds its own until it is over, or until
+    /// whoever asked let it go.
+    going: Vec<Weak<()>>,
 }
 
 /// Why nothing is read while the window isn't connected.
@@ -50,13 +64,97 @@ impl Reader {
     ) {
         self.like = Some((connection, saved));
         self.state = State::Closed;
+        // Another environment may call them otherwise.
+        self.names.clear();
     }
 
     /// The window is on an environment known not to be protected, where a
     /// small answer may be read as it comes into view.
-    pub(super) fn is_unprotected(&self) -> bool {
+    pub(in crate::shell) fn is_unprotected(&self) -> bool {
         let saved = self.like.as_ref().and_then(|(_, saved)| saved.as_ref());
         saved.is_some_and(|saved| !saved.environment.is_protected())
+    }
+
+    /// `value` of the list from `source` is called this.
+    pub(in crate::shell) fn note_name(&mut self, source: &str, value: &str, called: &str) {
+        if self.name_of(source, value).is_none() {
+            self.names
+                .push((source.into(), value.into(), called.into()));
+        }
+    }
+
+    fn name_of(&self, source: &str, value: &str) -> Option<&str> {
+        let mut names = self.names.iter();
+        let found = names.find(|(of, known, _)| **of == *source && **known == *value)?;
+        Some(&found.2)
+    }
+
+    /// What a filter's pill says it holds, by the names its values have.
+    pub(in crate::shell) fn said(&self, blank: &Blank, value: &Value) -> String {
+        let Some(source) = &blank.from else {
+            return value_said(blank, value, today());
+        };
+        let named = |values: &[Box<str>]| -> Vec<Box<str>> {
+            let names = values
+                .iter()
+                .map(|value| self.name_of(source, value).unwrap_or(value));
+            // Of several, the first is cut so how many more is still seen.
+            names
+                .map(|name| match name.char_indices().nth(FIRST) {
+                    Some((at, _)) if values.len() > 1 => {
+                        let kept = name.get(..at).unwrap_or(name).trim_end();
+                        format!("{kept}\u{2026}").into()
+                    }
+                    _ => name.into(),
+                })
+                .collect()
+        };
+        match value {
+            Value::Many(values) => value_said(blank, &Value::Many(named(values)), today()),
+            Value::AllBut(values) => value_said(blank, &Value::AllBut(named(values)), today()),
+            Value::Any | Value::One(_) => value_said(blank, value, today()),
+        }
+    }
+
+    /// What is being read isn't wanted any more: the server stops working
+    /// on it, and what is asked next waits until it has. Left alone where
+    /// someone else is reading too.
+    pub(in crate::shell) fn stop(&mut self, cx: &Context<Self>) {
+        self.going.retain(|read| read.strong_count() > 0);
+        if self.going.len() != 1 || !matches!(self.state, State::Open(_)) {
+            return;
+        }
+        let State::Open(session) = std::mem::replace(&mut self.state, State::Opening(Vec::new()))
+        else {
+            return;
+        };
+        let stopped = session.cancel(cx.global::<Io>());
+        cx.spawn(async move |reader, cx| {
+            // One that couldn't be stopped ends by itself.
+            stopped.await.ok();
+            reader
+                .update(cx, |reader, _| reader.opened(&Ok(*session)))
+                // The window closed meanwhile.
+                .ok();
+        })
+        .detach();
+    }
+
+    /// The session is open, or couldn't be: whoever waits for it is told.
+    fn opened(&mut self, opened: &Opened) {
+        let state = opened.as_ref().map_or(State::Closed, |connection| {
+            State::Open(Box::new(Connection::clone(connection)))
+        });
+        if !matches!(self.state, State::Opening(_)) {
+            // On another connection since.
+            return;
+        }
+        if let State::Opening(waiting) = std::mem::replace(&mut self.state, state) {
+            for one in waiting {
+                // Whoever asked may have looked away.
+                one.send(opened.clone()).ok();
+            }
+        }
     }
 
     /// Lets the session go: nobody is reading for now.
@@ -107,17 +205,7 @@ impl Reader {
                 .await
                 .map_err(|error| SharedString::from(error.to_string()));
             reader
-                .update(cx, |reader, _| {
-                    let state = opened.as_ref().map_or(State::Closed, |c| {
-                        State::Open(Box::new(Connection::clone(c)))
-                    });
-                    if let State::Opening(waiting) = std::mem::replace(&mut reader.state, state) {
-                        for one in waiting {
-                            // Whoever asked may have looked away.
-                            one.send(opened.clone()).ok();
-                        }
-                    }
-                })
+                .update(cx, |reader, _| reader.opened(&opened))
                 // The window closed meanwhile.
                 .ok();
         })
@@ -163,7 +251,16 @@ impl Reader {
         cx: &mut AsyncApp,
     ) -> Result<(Box<[ResultColumn]>, Page), SharedString> {
         let session = Self::open(reader, cx).await?;
+        let going = Rc::new(());
+        reader
+            .update(cx, |reader, _| {
+                reader.going.retain(|read| read.strong_count() > 0);
+                reader.going.push(Rc::downgrade(&going));
+            })
+            // The window closed meanwhile.
+            .ok();
         let read = session.read_only_rows(sql, most + 1).await;
+        drop(going);
         if read.is_err() && session.has_ended() {
             reader
                 .update(cx, |reader, _| reader.state = State::Closed)

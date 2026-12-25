@@ -44,6 +44,8 @@ pub enum Given<'a> {
     Within(Option<&'a str>, &'a str),
     /// One or more of a list.
     Each(&'a [Box<str>]),
+    /// Everything but these, a row with none among them.
+    AllBut(&'a [Box<str>]),
 }
 
 /// Why a blank couldn't be filled in.
@@ -55,6 +57,8 @@ pub enum Unfilled {
     Needed(Box<str>),
     /// It takes one value where it stands.
     OnlyOne(Box<str>),
+    /// Leaving values out means nothing where it stands.
+    NotLeftOut(Box<str>),
     /// It takes a number, and this isn't one.
     NotANumber(Box<str>),
 }
@@ -65,6 +69,7 @@ impl std::fmt::Display for Unfilled {
             Self::Unknown(name) => write!(f, ":{name} has no value"),
             Self::Needed(name) => write!(f, ":{name} needs a value"),
             Self::OnlyOne(name) => write!(f, ":{name} takes one value where it stands"),
+            Self::NotLeftOut(name) => write!(f, "nothing can be left out by :{name} here"),
             Self::NotANumber(name) => write!(f, ":{name} takes a number"),
         }
     }
@@ -464,10 +469,12 @@ fn written<'g>(
             (Given::Nothing, Some(c)) if stands_alone(&sigs, c.from, c.until) => {
                 (span(c.from, c.until), "TRUE".to_owned())
             }
-            (Given::Nothing | Given::Each([]), _) => return Err(Unfilled::Needed(name.into())),
+            (Given::Nothing | Given::Each([]) | Given::AllBut([]), _) => {
+                return Err(Unfilled::Needed(name.into()));
+            }
             (Given::Each([value]), _) => (sig.range.clone(), one(Given::Text(value))?),
             // Whether it is empty is all that is asked: any one will do.
-            (Given::Each([first, ..]), _) if asks_null => {
+            (Given::Each([first, ..]) | Given::AllBut([first, ..]), _) if asks_null => {
                 (sig.range.clone(), one(Given::Text(first))?)
             }
             (Given::Each(values), Some(c)) if c.picks => {
@@ -478,6 +485,21 @@ fn written<'g>(
                     format!("{word} ({})", listed.join(", ")),
                 )
             }
+            (Given::AllBut(values), Some(c)) if c.picks => {
+                let listed: Vec<String> = values.iter().map(|v| (rules.writes.text)(v)).collect();
+                let listed = listed.join(", ");
+                let column = span(c.from, c.operator.start);
+                let column = sql.get(column).unwrap_or_default().trim_end();
+                let all_but = if c.not {
+                    format!("{column} IN ({listed})")
+                } else {
+                    // An empty one isn't it either: `NOT IN` alone would
+                    // lose those rows without a word.
+                    format!("({column} IS NULL OR {column} NOT IN ({listed}))")
+                };
+                (span(c.from, c.until), all_but)
+            }
+            (Given::AllBut(_), _) => return Err(Unfilled::NotLeftOut(name.into())),
             (Given::Within(from, until), Some(c)) => {
                 let column = span(c.from, c.operator.start);
                 let column = sql.get(column).unwrap_or_default();
@@ -539,7 +561,7 @@ fn literal(rules: &Rules, name: &str, value: Given<'_>) -> Result<String, Unfill
             (rules.writes.day)(&(rules.writes.text)(text.trim()))
         }
         Given::Day(text) | Given::Text(text) => (rules.writes.text)(text),
-        Given::Nothing | Given::Each(_) | Given::Within(..) => "NULL".to_owned(),
+        Given::Nothing | Given::Each(_) | Given::AllBut(_) | Given::Within(..) => "NULL".to_owned(),
     })
 }
 

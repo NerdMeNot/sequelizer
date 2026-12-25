@@ -57,7 +57,7 @@ pub(in crate::shell) fn heard<'a>(
 }
 
 /// The tables a question's rows are from, where a condition can be added.
-pub(super) fn read_by<'c>(asks: &Asks, source: &'c Source) -> Vec<Reads<'c>> {
+pub(in crate::shell) fn read_by<'c>(asks: &Asks, source: &'c Source) -> Vec<Reads<'c>> {
     let path: Vec<&str> = source.search_path.iter().map(|s| &**s).collect();
     if blanks::narrowed(source.dialect, &asks.sql, "TRUE").is_none() {
         return Vec::new();
@@ -67,7 +67,7 @@ pub(super) fn read_by<'c>(asks: &Asks, source: &'c Source) -> Vec<Reads<'c>> {
 
 /// The way from what a query reads to `column`: its own, one that holds
 /// the same key, or one a single reference away.
-pub(super) fn reach(
+pub(in crate::shell) fn reach(
     reads: &[Reads<'_>],
     catalog: &Catalog,
     column: &str,

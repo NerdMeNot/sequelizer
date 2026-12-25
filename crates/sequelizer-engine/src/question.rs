@@ -403,6 +403,33 @@ impl Step {
         }
     }
 
+    /// About how many days one is long.
+    #[must_use]
+    pub const fn days(self) -> i64 {
+        match self {
+            Self::Hour | Self::Day => 1,
+            Self::Week => 7,
+            Self::Month => 30,
+            Self::Quarter => 91,
+            Self::Year => 365,
+        }
+    }
+
+    /// The stretch that shows the shape of `days` days where this one, the
+    /// one picked, leaves no more than two marks; `None` where it does well.
+    #[must_use]
+    pub const fn for_a_stretch_of(self, days: i64) -> Option<Self> {
+        if matches!(self, Self::Hour) || days > 2 * self.days() {
+            return None;
+        }
+        match days {
+            ..=2 => Some(Self::Hour),
+            3..=93 if !matches!(self, Self::Day) => Some(Self::Day),
+            94.. => Some(Self::Month),
+            _ => None,
+        }
+    }
+
     #[must_use]
     pub fn of_word(word: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|s| s.word() == word)
@@ -523,6 +550,19 @@ impl Built {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_short_period_is_looked_at_closer() {
+        let closer = |step: Step, days| step.for_a_stretch_of(days);
+        // Months over July: its days. Over a year they do well.
+        assert_eq!(closer(Step::Month, 31), Some(Step::Day));
+        assert_eq!(closer(Step::Month, 365), None);
+        assert_eq!(closer(Step::Year, 365), Some(Step::Month));
+        assert_eq!(closer(Step::Quarter, 90), Some(Step::Day));
+        assert_eq!(closer(Step::Day, 1), Some(Step::Hour));
+        assert_eq!(closer(Step::Day, 7), None);
+        assert_eq!(closer(Step::Hour, 1), None);
+    }
 
     #[test]
     fn a_built_question_suggests_its_name() {

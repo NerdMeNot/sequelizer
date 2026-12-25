@@ -8,7 +8,7 @@ use gpui::{
 };
 use sequelizer_engine::chart::{Chart, Look, line_typed};
 use sequelizer_engine::dashboard::grid::{self, Placed, Spot, Way};
-use sequelizer_engine::dashboard::{Board, Fed, Shown, Shows, least};
+use sequelizer_engine::dashboard::{Board, Fed, Shown, Shows, Tile, least};
 use sequelizer_engine::filter::Family;
 use sequelizer_engine::question::{Accepts, Blank};
 
@@ -18,6 +18,7 @@ use super::{Dashboards, Open, Picking, Pop, TILES};
 use crate::field::{FieldEvent, TextField};
 use crate::shell::assistant::about::Onto;
 use crate::shell::questions::sheet::Value;
+use crate::shell::value::listing::{Listing, Other};
 use crate::shell::value::{ValuePicked, ValuePicker};
 use crate::units::index_of;
 
@@ -679,9 +680,17 @@ impl Dashboards {
             return;
         };
         let connection = self.reader.read(cx).window().cloned();
-        let catalog = &self.source.catalog;
-        let picker =
-            cx.new(|cx| ValuePicker::new(blank, &value, catalog, connection.as_ref(), window, cx));
+        let listing = self.listing(open, &blank, cx);
+        let at = (&*self.source.catalog, connection.as_ref());
+        let picker = cx.new(|cx| {
+            let picker = ValuePicker::new(blank, &value, at, listing, window, cx);
+            // What a tile keeps for itself is only ever picked.
+            if tile.is_none() {
+                picker.may_leave_out()
+            } else {
+                picker
+            }
+        });
         let events = cx.subscribe(&picker, |view, _, ValuePicked(value), cx| {
             view.value_picked(value, cx);
         });
@@ -694,6 +703,38 @@ impl Dashboards {
             }));
         }
         cx.notify();
+    }
+
+    /// The list of `blank`'s values, counted in the rows the page's tiles
+    /// read, as its other filters are.
+    fn listing(&self, open: &Open, blank: &Blank, cx: &Context<Self>) -> Option<Listing> {
+        let shown = || open.board.on(open.tab()).filter_map(Tile::shown);
+        let reads: Vec<_> = shown()
+            .filter_map(|shown| Some(read_by(self.asks_of(shown.question)?, &self.source)))
+            .collect();
+        let others = open.board.filters.iter();
+        let others: Vec<Other<'_>> = others
+            .filter(|other| other.name != blank.name)
+            .map(|other| Other {
+                filter: other,
+                value: open.values.of(other),
+                times: shown()
+                    .filter_map(|shown| match shown.told(&other.name)?? {
+                        Fed::Column(column) => Some(&**column),
+                        Fed::Until(_) | Fed::Blank(_) => None,
+                    })
+                    .collect(),
+            })
+            .collect();
+        let reader = &self.reader;
+        let gently = !reader.read(cx).is_unprotected();
+        Listing::new(
+            blank,
+            &reads,
+            &others,
+            &self.source,
+            (reader.downgrade(), gently),
+        )
     }
 
     /// The filter holds this now; only the tiles it reaches are read.
@@ -861,7 +902,7 @@ impl Dashboards {
         // A new day is each answer's own: the times it is gathered by.
         let days = if known_to_none(name, accepts) {
             let tiles = open.board.tiles.iter();
-            let day = |tile: &sequelizer_engine::dashboard::Tile| {
+            let day = |tile: &Tile| {
                 let asks = self.asks_of(tile.shown()?.question)?;
                 Some((tile.id, time_of(asks, &self.source)?))
             };
@@ -899,7 +940,7 @@ impl Dashboards {
             ..filter
         };
         let days = if could.family == Family::Time {
-            let reads = |tile: &&sequelizer_engine::dashboard::Tile| {
+            let reads = |tile: &&Tile| {
                 let asks = tile.shown().and_then(|shown| self.asks_of(shown.question));
                 asks.is_some_and(|asks| {
                     let reads = read_by(asks, &self.source);

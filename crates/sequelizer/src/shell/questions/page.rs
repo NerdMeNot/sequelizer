@@ -14,7 +14,6 @@ use super::column::Role;
 use super::drill::first_said;
 use super::pick::Pop;
 use super::reader::{MOST_ASKED, OFFLINE};
-use super::sheet::value_said;
 use super::{Answer, Mode, Open, Questions, QuestionsEvent, Read, Side, today};
 use crate::assets::Icon;
 use crate::charts::{self, Ways};
@@ -447,11 +446,12 @@ impl Questions {
                             .text_color(rgb(palette.muted))
                             .child(blank.called.to_string()),
                     )
-                    .child(div().medium().tabular().child(value_said(
-                        blank,
-                        &open.sheet.value(blank),
-                        today(),
-                    )))
+                    .child(
+                        div()
+                            .medium()
+                            .tabular()
+                            .child(self.reader.read(cx).said(blank, &open.sheet.value(blank))),
+                    )
                     .child(icon(Icon::ChevronDown, ICON_SMALL, palette.muted))
                     .on_click(cx.listener(move |view, _, window, cx| {
                         view.pick_value(&pressed, window, cx);

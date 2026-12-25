@@ -12,6 +12,8 @@ use super::column::ColumnPick;
 use super::drill::Offers;
 use super::sheet::Value;
 use super::{Questions, QuestionsEvent};
+use crate::shell::dashboards::hears::read_by;
+use crate::shell::value::listing::{Listing, Other};
 use crate::shell::value::{ValuePicked, ValuePicker};
 use crate::theme::Palette;
 use crate::theme::size::S1;
@@ -50,16 +52,30 @@ impl Questions {
         };
         let (value, source) = (open.sheet.value(blank), &self.source);
         let blank = blank.clone(); // the panel outlives a change to the question
-        let connection = self.reader.read(cx).window().cloned();
+        let reader = self.reader.read(cx);
+        let connection = reader.window().cloned();
+        let others: Vec<Other<'_>> = open
+            .sheet
+            .asks
+            .blanks
+            .iter()
+            .filter(|other| other.name != blank.name)
+            .map(|other| Other {
+                filter: other,
+                value: open.sheet.value(other),
+                times: Vec::new(),
+            })
+            .collect();
+        let listing = Listing::new(
+            &blank,
+            &[read_by(&open.sheet.asks, source)],
+            &others,
+            source,
+            (self.reader.downgrade(), !reader.is_unprotected()),
+        );
         let picker = cx.new(|cx| {
-            ValuePicker::new(
-                blank,
-                &value,
-                &source.catalog,
-                connection.as_ref(),
-                window,
-                cx,
-            )
+            let at = (&*source.catalog, connection.as_ref());
+            ValuePicker::new(blank, &value, at, listing, window, cx).may_leave_out()
         });
         let events = cx.subscribe(&picker, |view, _, ValuePicked(value), cx| {
             // The sheet's own copy.

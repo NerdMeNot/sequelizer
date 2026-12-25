@@ -4,8 +4,8 @@
 //! off goes, as all of it does on Discard.
 
 use gpui::{Context, Div, ParentElement, Styled, Window, div, prelude::*, px, rgb};
-use sequelizer_engine::dashboard::{Board, Shown, Shows};
-use sequelizer_engine::question::{CameFrom, Step, called};
+use sequelizer_engine::dashboard::{Board, Fed, Shown, Shows};
+use sequelizer_engine::question::{Accepts, Blank, CameFrom, Step, called};
 use sequelizer_sql::begin::{Begin, Starts};
 use sequelizer_store::NewQuestion;
 
@@ -120,7 +120,7 @@ impl Dashboards {
             };
             let row = read.as_ref().and_then(|read| read.listed.rows.first());
             let (begin, step) = begin.looked(row.map(|row| &**row), today());
-            let made = begin.dashboard(dialect, step);
+            let made = (begin.dashboard(dialect, step), begin.filters());
             view.update_in(cx, |view, _, cx| view.keep_made(name, made, cx))
                 // The window closed meanwhile.
                 .ok();
@@ -129,8 +129,13 @@ impl Dashboards {
     }
 
     /// Keeps the questions of a dashboard being made, in a folder of its
-    /// name, and opens it with each on it.
-    fn keep_made(&self, name: String, made: Vec<Starts>, cx: &Context<Self>) {
+    /// name, and opens it with each on it, and the filters that suit them.
+    fn keep_made(
+        &self,
+        name: String,
+        (made, filters): (Vec<Starts>, Vec<(Blank, Box<str>)>),
+        cx: &Context<Self>,
+    ) {
         let looks: Vec<_> = made.iter().map(|starts| starts.look.chart).collect();
         let folder: Box<str> = name.as_str().into();
         self.keep(
@@ -165,6 +170,7 @@ impl Dashboards {
                             let shown = Shows::Question(Box::new(Shown::of(*question)));
                             board.with(0, shown, chart)
                         });
+                let board = filters.into_iter().fold(board, filtered);
                 let left = view.open.replace(Open::new(None, board));
                 // One never kept has nothing to come back to.
                 view.seen.extend(left.filter(|left| left.id.is_some()));
@@ -196,4 +202,22 @@ impl Dashboards {
             cx,
         );
     }
+}
+
+/// `board` with `filter` over all of it. A day is told which column's: its
+/// tiles read one table.
+fn filtered(board: Board, (filter, column): (Blank, Box<str>)) -> Board {
+    let mut board = if filter.accepts == Accepts::Date {
+        let tiles: Vec<u32> = board.tiles.iter().map(|tile| tile.id).collect();
+        tiles.into_iter().fold(board, |board, tile| {
+            board.changing(tile, |shown| {
+                // Each tile keeps what it was told.
+                shown.filling(&filter.name, Some(Fed::Column(column.clone())))
+            })
+        })
+    } else {
+        board
+    };
+    board.filters.push(filter);
+    board
 }

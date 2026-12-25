@@ -30,6 +30,8 @@ const TURN: Duration = Duration::from_millis(650);
 /// the words then take to come.
 const PATIENCE: Duration = Duration::from_millis(250);
 const SAID: Duration = Duration::from_millis(150);
+/// How much of what is shown is left while its next answer is awaited.
+const WAITS: f32 = 0.45;
 
 /// `words` about something being read, said only once it has taken long
 /// enough to wonder: a quick read shows nothing, instead of a flash.
@@ -41,6 +43,20 @@ where
     words.with_animation(id, Animation::new(PATIENCE + SAID), move |words, t| {
         let since = t.mul_add(whole, -PATIENCE.as_secs_f32());
         words.opacity((since / SAID.as_secs_f32()).clamp(0., 1.))
+    })
+}
+
+/// What is shown while its next answer is worked out: as it is for a
+/// moment, then faded, so an old figure is never taken for the new one.
+pub fn waiting<E>(id: impl Into<ElementId>, shown: E) -> impl IntoElement
+where
+    E: Styled + IntoElement + 'static,
+{
+    let whole = (PATIENCE + SAID).as_secs_f32();
+    shown.with_animation(id, Animation::new(PATIENCE + SAID), move |shown, t| {
+        let since = t.mul_add(whole, -PATIENCE.as_secs_f32());
+        let gone = (since / SAID.as_secs_f32()).clamp(0., 1.);
+        shown.opacity(gone.mul_add(WAITS - 1., 1.))
     })
 }
 

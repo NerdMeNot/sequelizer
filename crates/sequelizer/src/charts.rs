@@ -89,7 +89,7 @@ impl Drawn {
         let chart = if plot == Plot::Table {
             Chart::Table
         } else {
-            look.chart
+            read.drawn_as(look.chart)
         };
         let one = match &plot {
             Plot::Along { series, .. } => match series.as_slice() {

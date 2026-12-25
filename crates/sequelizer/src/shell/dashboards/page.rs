@@ -18,8 +18,7 @@ use crate::motion::Refresh;
 use crate::shell::filters::{LIST, holds};
 use crate::shell::flat::nothing;
 use crate::shell::questions::closer::offers_panel;
-use crate::shell::questions::sheet::{source_of, value_said};
-use crate::shell::questions::today;
+use crate::shell::questions::sheet::source_of;
 use crate::theme::Palette;
 use crate::theme::size::{CONTROL, ICON_SMALL, PAGE, RADIUS, S1, S2, S3, S4, TIGHT};
 use crate::theme::ty::{LH_HEADING, Type as _};
@@ -108,40 +107,50 @@ impl Dashboards {
             .truncate()
             .child(open.board.name.to_string())
             .into_any_element();
-        let filters = open.board.filters.iter().map(|filter| {
-            let name = &filter.name;
-            // The press's own copy of the name.
-            let pressed = name.clone();
-            let selector = format!("over-{name}");
-            div()
-                .relative()
-                .child(
-                    pill(SharedString::from(format!("over-{name}")), palette)
-                        .debug_selector(move || selector)
-                        .child(
-                            div()
-                                .text_color(rgb(palette.muted))
-                                .child(filter.called.to_string()),
-                        )
-                        .child(div().medium().tabular().truncate().child(value_said(
-                            filter,
-                            &open.values.of(filter),
-                            today(),
-                        )))
-                        .child(icon(Icon::ChevronDown, ICON_SMALL, palette.muted))
-                        .on_click(cx.listener(move |view, _, window, cx| {
-                            view.pick_value(None, &pressed, window, cx);
-                        })),
-                )
-                .children(self.pop(
-                    |pop| matches!(pop, Pop::Value(p) if p.tile.is_none() && p.blank == *name),
-                    window,
-                    palette,
-                    cx,
-                ))
-        });
+        let filters =
+            open.board.filters.iter().map(|filter| {
+                let name = &filter.name;
+                // The press's own copy of the name.
+                let pressed = name.clone();
+                let selector = format!("over-{name}");
+                div()
+                    .relative()
+                    .child(
+                        pill(SharedString::from(format!("over-{name}")), palette)
+                            .debug_selector(move || selector)
+                            .child(
+                                div()
+                                    .text_color(rgb(palette.muted))
+                                    .child(filter.called.to_string()),
+                            )
+                            .child(
+                                div().medium().tabular().truncate().child(
+                                    self.reader.read(cx).said(filter, &open.values.of(filter)),
+                                ),
+                            )
+                            .child(icon(Icon::ChevronDown, ICON_SMALL, palette.muted))
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                view.pick_value(None, &pressed, window, cx);
+                            })),
+                    )
+                    .children(self.pop(
+                        |pop| matches!(pop, Pop::Value(p) if p.tile.is_none() && p.blank == *name),
+                        window,
+                        palette,
+                        cx,
+                    ))
+            });
         let full = self.is_full();
         Self::titled(name, said, palette)
+            .children(open.is_filtered().then(|| {
+                // At the start of the row, so nothing beside it moves.
+                Button::new("filters-reset", "Reset")
+                    .kind(Kind::Quiet)
+                    .render(palette)
+                    .debug_selector(|| "filters-reset".to_owned())
+                    .tooltip(tip("Every filter as the dashboard starts", None))
+                    .on_click(cx.listener(|view, _, _, cx| view.reset(cx)))
+            }))
             .children(self.by_pill(open, window, palette, cx))
             .children(filters)
             // Nothing on it to read: nothing to press.

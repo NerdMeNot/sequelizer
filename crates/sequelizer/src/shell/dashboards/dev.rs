@@ -6,7 +6,7 @@
 //! `move:<tile>=<x>,<y>,<w>,<h>`, `gear:<tile>`, `swap:<tile>`, `filters`, `filter:<name>`, `add`,
 //! `on:<schema.table.column>` (a new filter on it), `date`,
 //! `menu:<tile>`, `mark:<tile>=<n>[,<part>]` (a press on its answer),
-//! `offer:<group>,<nth>` (what it offers), `value:<filter>`, `by:<span>`, `more`,
+//! `offer:<group>,<nth>` (what it offers), `value:<filter>`, `set:<filter>=<value>[,<value>…]`, `by:<span>`, `more`,
 //! `full` (without the Mac's full screen), `every:<minutes>`,
 //! `tab:<name>` (shows that page, or makes it), `undo` and `done`, which writes the store.
 
@@ -18,6 +18,7 @@ use sequelizer_engine::question::{Accepts, Step};
 use super::edit::What;
 use super::present::Full;
 use super::{Dashboards, Pop};
+use crate::shell::questions::sheet::Value;
 
 pub(super) fn steps() -> Vec<String> {
     let Ok(steps) = std::env::var("SEQUELIZER_DEV_DASHBOARD") else {
@@ -39,7 +40,8 @@ impl Dashboards {
         let reading = self
             .open
             .as_ref()
-            .is_some_and(|open| open.reading.is_some());
+            .is_some_and(|open| open.reading.is_some())
+            || self.making.is_some();
         let ready = self.loaded && !reading && !self.source.catalog.tables().is_empty();
         if self.dev.is_empty() || !ready {
             return;
@@ -62,16 +64,7 @@ impl Dashboards {
     ) {
         let tile = of.parse::<u32>().ok();
         match what {
-            "open" => {
-                let id = self
-                    .list
-                    .iter()
-                    .find(|d| *d.board.name == *of)
-                    .map(|d| d.id);
-                if let Some(id) = id {
-                    self.show(id, cx);
-                }
-            }
+            "open" => self.dev_open(of, cx),
             "new" => self.start_new(None, window, cx),
             "make" => {
                 let begins = self.questions.read(cx).begins(usize::MAX, cx);
@@ -132,6 +125,7 @@ impl Dashboards {
                 }
             }
             "value" => self.pick_value(None, of, window, cx),
+            "set" => self.dev_set(of, cx),
             "mark" => {
                 if let Some((id, at)) = numbers(of)
                     && let Some(at) = at.first()
@@ -168,5 +162,28 @@ impl Dashboards {
         if let Some(open) = &mut self.open {
             open.pop = Some(pop);
         }
+    }
+
+    fn dev_open(&mut self, name: &str, cx: &mut Context<Self>) {
+        let found = self.list.iter().find(|d| *d.board.name == *name);
+        if let Some(id) = found.map(|d| d.id) {
+            self.show(id, cx);
+        }
+    }
+
+    /// `<filter>=<value>[,<value>…]`, held as if picked over the page.
+    fn dev_set(&mut self, of: &str, cx: &mut Context<Self>) {
+        let (Some((name, value)), Some(open)) = (of.split_once('='), &mut self.open) else {
+            return;
+        };
+        let mut filters = open.board.filters.iter();
+        let day = filters.any(|f| *f.name == *name && f.accepts == Accepts::Date);
+        let value = if day {
+            Value::One(value.into())
+        } else {
+            Value::Many(value.split(',').map(Into::into).collect())
+        };
+        open.values.set(name, value);
+        self.read(cx);
     }
 }

@@ -24,6 +24,8 @@ pub(in crate::shell) enum Value {
     /// As typed; a day may be said from today: `30 days ago`.
     One(Box<str>),
     Many(Vec<Box<str>>),
+    /// Anything but these.
+    AllBut(Vec<Box<str>>),
 }
 
 impl Value {
@@ -44,7 +46,7 @@ impl Value {
         match self {
             Self::Any => &[],
             Self::One(one) => std::slice::from_ref(one),
-            Self::Many(many) => many,
+            Self::Many(many) | Self::AllBut(many) => many,
         }
     }
 }
@@ -170,6 +172,7 @@ enum Ready<'a> {
     /// From the first, up to but not on the second.
     Within(Option<String>, String),
     Each(&'a [Box<str>]),
+    AllBut(&'a [Box<str>]),
 }
 
 impl Sheet {
@@ -225,6 +228,28 @@ impl Sheet {
         stepped(dialect, &sql, step).ok_or_else(|| {
             Missing::Wrong(format!("This query can\u{2019}t be read by {}.", step.word()).into())
         })
+    }
+
+    /// Held to `value` and still gathered by a stretch as long: gathered by
+    /// one that shows what happened within it.
+    pub(in crate::shell) fn look_closer(&mut self, dialect: Dialect, value: &Value, today: Day) {
+        let Value::One(text) = value else {
+            return;
+        };
+        let days = Stretch::said(text, today).and_then(|held| {
+            let until = held.until.unwrap_or_else(|| today.plus_days(1));
+            Some(until.days_since(held.from?))
+        });
+        let closer = days
+            .filter(|days| *days > 0)
+            .and_then(|days| step_of(dialect, &self.asks.sql)?.for_a_stretch_of(days));
+        if closer.is_some() {
+            self.by = closer;
+            // One that can't be read so is as it is.
+            if self.narrowed(dialect).is_err() {
+                self.by = None;
+            }
+        }
     }
 
     /// The SQL that answers it, every value in its place.
@@ -322,6 +347,7 @@ impl Sheet {
                 Ready::Day(iso) => Given::Day(iso),
                 Ready::Within(from, until) => Given::Within(from.as_deref(), until),
                 Ready::Each(values) => Given::Each(values),
+                Ready::AllBut(values) => Given::AllBut(values),
             })
         };
         blanks::fill_noting(dialect, sql, given).map_err(|wrong| {
@@ -336,6 +362,9 @@ impl Sheet {
                 Unfilled::OnlyOne(name) => {
                     Missing::Wrong(format!("{} takes one value here.", named(name)).into())
                 }
+                Unfilled::NotLeftOut(name) => Missing::Wrong(
+                    format!("Nothing can be left out by {} here.", named(name)).into(),
+                ),
                 Unfilled::NotANumber(name) => {
                     Missing::Wrong(format!("{} takes a number.", named(name)).into())
                 }
@@ -362,7 +391,7 @@ impl Sheet {
         })?;
         let holds = match self.value(blank) {
             Value::One(text) => Stretch::said(&text, today)?,
-            Value::Any | Value::Many(_) => return None,
+            Value::Any | Value::Many(_) | Value::AllBut(_) => return None,
         };
         if let Some(before) = holds.before() {
             let before = Stretch::from(before);
@@ -514,7 +543,7 @@ impl Sheet {
                 let after = held.until.or_else(|| Some(held.from?.plus_days(1)))?;
                 Some(after.iso())
             }
-            Value::Any | Value::Many(_) => None,
+            Value::Any | Value::Many(_) | Value::AllBut(_) => None,
         };
         let name = self.free_name(&filter.name);
         let holds = if reach.until {
@@ -612,6 +641,12 @@ fn stepped(dialect: Dialect, sql: &str, step: Step) -> Option<String> {
     let behind = Behind::of(dialect, sql)?;
     let at = (0..behind.shown.len()).find(|at| behind.step(*at).is_some())?;
     behind.stepped(at, step, &[])
+}
+
+/// The stretch of time `sql` gathers its rows by, if it does.
+fn step_of(dialect: Dialect, sql: &str) -> Option<Step> {
+    let behind = Behind::of(dialect, sql)?;
+    (0..behind.shown.len()).find_map(|at| behind.step(at))
 }
 
 /// The value a fixed condition would ask for, and how it is held.
@@ -757,6 +792,9 @@ fn ready<'v>(blank: &Blank, value: &'v Value, today: Day) -> Result<Ready<'v>, M
             Err(Missing::Value(called()))
         };
     }
+    if matches!(value, Value::AllBut(_)) {
+        return Ok(Ready::AllBut(all));
+    }
     let first = all.first().map_or("", |v| &**v);
     Ok(match blank.accepts {
         Accepts::Number => Ready::Number(first),
@@ -776,6 +814,7 @@ fn ready<'v>(blank: &Blank, value: &'v Value, today: Day) -> Result<Ready<'v>, M
 
 /// What a filter's pill says it holds.
 pub(in crate::shell) fn value_said(blank: &Blank, value: &Value, today: Day) -> String {
+    let left_out = matches!(value, Value::AllBut(_));
     match (value.all(), blank.accepts) {
         ([], _) if blank.may_be_empty => "Any".to_owned(),
         ([], _) => "Needed".to_owned(),
@@ -785,7 +824,9 @@ pub(in crate::shell) fn value_said(blank: &Blank, value: &Value, today: Day) -> 
             (_, Some(held)) if typed.matches('-').count() > 1 => held.days(today),
             _ => called(typed),
         },
+        ([one], _) if left_out => format!("not {one}"),
         ([one], _) => one.to_string(),
+        ([first, rest @ ..], _) if left_out => format!("not {first} or {} more", rest.len()),
         ([first, rest @ ..], _) => format!("{first} and {} more", rest.len()),
     }
 }

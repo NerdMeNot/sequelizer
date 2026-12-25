@@ -18,11 +18,12 @@ use super::side::listens_chip;
 use super::{Answer, Dashboards, Open, Pop, Read};
 use crate::assets::Icon;
 use crate::charts;
+use crate::motion::waiting;
 use crate::shell::questions::reader::OFFLINE;
 use crate::theme::Palette;
 use crate::theme::size::{CONTROL, ICON, RADIUS_LARGE, S1, S2, S3, S4, TIGHT};
 use crate::theme::ty::Type as _;
-use crate::ui::{icon, icon_button, popover_shadow, tip};
+use crate::ui::{Button, icon, icon_button, popover_shadow, tip};
 
 /// A tile's name, and the space over and under what it shows.
 const NAME: f32 = 24.;
@@ -188,27 +189,38 @@ impl Dashboards {
         let Some(shown) = tile.shown() else {
             return row;
         };
-        row.children(self.unheard(open, shown, palette)).child(
+        let closer = open.answer(id).and_then(|answer| answer.closer);
+        let closer = closer.map(|step| {
             div()
-                .relative()
-                .child(
-                    icon_button(("tile-more", id), Icon::More, palette.muted, palette)
-                        .debug_selector(move || format!("tile-more-{id}"))
-                        .tooltip(tip("More", None))
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            if let Some(open) = &mut view.open {
-                                open.pop = Some(Pop::Menu(id));
-                            }
-                            cx.notify();
-                        })),
-                )
-                .children(self.pop(
-                    |pop| matches!(pop, Pop::Menu(tile) if *tile == id),
-                    window,
-                    palette,
-                    cx,
-                )),
-        )
+                .flex_none()
+                .small()
+                .text_color(rgb(palette.muted))
+                .debug_selector(move || format!("tile-closer-{id}"))
+                .child(format!("by {}", step.word()))
+        });
+        row.children(closer)
+            .children(self.unheard(open, shown, palette))
+            .child(
+                div()
+                    .relative()
+                    .child(
+                        icon_button(("tile-more", id), Icon::More, palette.muted, palette)
+                            .debug_selector(move || format!("tile-more-{id}"))
+                            .tooltip(tip("More", None))
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                if let Some(open) = &mut view.open {
+                                    open.pop = Some(Pop::Menu(id));
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .children(self.pop(
+                        |pop| matches!(pop, Pop::Menu(tile) if *tile == id),
+                        window,
+                        palette,
+                        cx,
+                    )),
+            )
     }
 
     /// Pulled, it stretches the tile.
@@ -296,17 +308,37 @@ impl Dashboards {
             }),
             Some(Answer::Needs(called)) => said(format!("{called} needs a value.")),
             Some(Answer::Failed(why)) if *why == OFFLINE => said("Not read yet".to_owned()),
-            Some(Answer::Failed(why)) => ground().child(
-                div()
-                    .small()
-                    .text_color(rgb(palette.danger))
-                    .child(why.clone()), // a cheap shared string
-            ),
+            Some(Answer::Failed(why)) => ground()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(px(S2))
+                .child(
+                    div()
+                        .small()
+                        .text_color(rgb(palette.danger))
+                        .child(why.clone()), // a cheap shared string
+                )
+                .child(
+                    Button::new(("tile-again", id), "Try again")
+                        .small()
+                        .render(palette)
+                        .debug_selector(move || format!("tile-again-{id}"))
+                        .on_click(cx.listener(move |view, _, _, cx| view.read_tile(id, cx))),
+                ),
             Some(Answer::Read(read)) if read.listed.rows.is_empty() => said("No rows".to_owned()),
             Some(Answer::Read(read)) => {
                 let called = self.name_of(shown, cx);
                 let press = Self::press(open, id, cx);
-                ground().child(Self::drawn(id, read, (&called, room), press, palette))
+                let drawn = Self::drawn(id, read, (&called, room), press, palette);
+                if open.awaited.contains(&id) {
+                    ground().child(waiting(
+                        ("tile-awaited", id),
+                        div().size_full().child(drawn),
+                    ))
+                } else {
+                    ground().child(drawn)
+                }
             }
         }
     }

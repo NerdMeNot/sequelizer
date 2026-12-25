@@ -5,7 +5,7 @@ use gpui::{Entity, TestAppContext, VisualTestContext};
 use sequelizer_engine::chart::Chart;
 use sequelizer_engine::question::CameFrom;
 
-use super::{asks, click, saved_to, shop_converse, until, wait};
+use super::{asks, click, open, saved_to, shop_converse, until, wait};
 use crate::io::Io;
 use crate::local::Local;
 use crate::shell::Shell;
@@ -89,6 +89,38 @@ fn a_query_is_kept_as_a_question_in_place(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("cmd-z");
     cx.run_until_parked();
     assert!(!kept(cx).unwrap().changed);
+}
+
+/// Another value picked while the first is still being worked out: the
+/// server stops on that one, and the answer is the last asked for.
+#[gpui::test]
+fn the_last_value_picked_is_the_one_answered(cx: &mut TestAppContext) {
+    let (shell, _sent, cx) = shop_converse("sqz_window_q_last", cx);
+    click("rail-questions", cx);
+    let view = questions(&shell, cx);
+    let take = |what: &str, of: &str, cx: &mut VisualTestContext| {
+        view.update_in(cx, |view, window, cx| view.dev_take(what, of, window, cx));
+        cx.run_until_parked();
+    };
+    let sql = "SELECT :wait AS waited FROM pg_sleep(CASE :wait WHEN 'long' THEN 60 ELSE 0 END)";
+    take("write", sql, cx);
+    take("set", "wait=short", cx);
+    answer(&shell, cx);
+    take("set", "wait=long", cx);
+    // It is on the server by now, and would be for a minute.
+    let io = cx.read(|cx| open(cx.global::<Io>(), "sqz_window_q_last"));
+    let asked = "SELECT 1 FROM pg_stat_activity WHERE wait_event = 'PgSleep' \
+                 AND datname = current_database()";
+    let going = || wait(io.read_only_rows(asked, 1)).unwrap().1.rows() > 0;
+    until(cx, "the slow one to run", |_| going());
+    take("set", "wait=last", cx);
+    until(cx, "the last one's answer", |cx| {
+        view.read_with(cx, |view, _| {
+            let rows = view.reads().map(|(_, rows)| rows);
+            rows.is_some_and(|rows| rows.first().is_some_and(|r| r[0] == "last"))
+        })
+    });
+    assert!(!going(), "nobody waits for the slow one any more");
 }
 
 /// A table's rows, filtered, are kept as a question that can still be
@@ -362,7 +394,7 @@ fn a_question_whose_column_isnt_here_says_where_it_is(cx: &mut TestAppContext) {
         cx.debug_bounds("absent-there").is_some()
     });
 
-    let io = cx.read(|cx| super::open(cx.global::<Io>(), "sqz_window_q_absent"));
+    let io = cx.read(|cx| open(cx.global::<Io>(), "sqz_window_q_absent"));
     wait(io.run("ALTER TABLE sales.refunds ADD approved_by int", 1)).unwrap();
     click("absent-again", cx);
     assert_eq!(answer(&shell, cx).len(), 20);

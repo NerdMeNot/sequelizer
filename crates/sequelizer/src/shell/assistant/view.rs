@@ -87,9 +87,16 @@ impl Assistant {
                 .overflow_y_scroll()
                 .track_scroll(&self.scroll)
                 .p(px(S3));
-            return area.child(match &self.setup {
-                // Entity handles are cheap references.
-                Some((setup, _)) => shown.child(setup.clone()),
+            return area.child(match self.unset() {
+                Some(unset) => shown.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap(px(S3))
+                        .child(unset.said())
+                        .child(unset.button(Kind::Primary, palette)),
+                ),
                 None => shown.child(self.starters(palette, cx)),
             });
         }

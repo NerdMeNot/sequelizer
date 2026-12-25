@@ -403,7 +403,8 @@ pub fn keep_provider(
     let local_model = sequelizer_ai::group(vendor) == Group::OnThisMac;
     let keeping = local.ask(move |store| {
         store.keep_ai_provider(vendor, kept, address.as_deref(), &check)?;
-        if store.ai_job_model(ANSWERS)?.is_none() {
+        // The one chosen goes on answering, unless its key is lost.
+        if !matches!(who_answers(store)?, Answers::By(..)) {
             let chosen = if local_model {
                 Some(check.model.to_string())
             } else {

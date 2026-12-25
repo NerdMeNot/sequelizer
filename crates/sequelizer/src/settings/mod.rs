@@ -378,8 +378,7 @@ impl Settings {
         self.scoping = None;
         self.environments.reset();
         self.checking = Checking::Idle;
-        // One whose key is needed again has nothing else to say first.
-        self.replacing = matches!(page, Page::Provider(vendor) if self.lacks_key(vendor));
+        self.replacing = false;
         self.editing_limit = false;
         self.show_older = false;
         self.key.update(cx, |field, cx| field.set_text("", cx));
@@ -559,6 +558,12 @@ impl Settings {
         saved.is_some_and(|saved| saved.keyless.iter().any(|v| **v == *vendor))
     }
 
+    /// Whether `vendor`'s page has a field for its key: Replace was
+    /// pressed, or there is none here to use.
+    fn wants_key(&self, vendor: &str) -> bool {
+        self.replacing || self.lacks_key(vendor)
+    }
+
     /// The model a check asks of `vendor`.
     fn check_model(&self, vendor: &'static str) -> Option<String> {
         ai::check_model_for(vendor, self.pulled(vendor))
@@ -584,7 +589,7 @@ impl Settings {
         let key = if !typed.is_empty() {
             // Owned: it moves to the IO thread and into rig; the field is cleared.
             Key::Typed(typed.into())
-        } else if let Some(provider) = self.provider(vendor).filter(|_| !self.replacing) {
+        } else if let Some(provider) = self.provider(vendor).filter(|_| !self.wants_key(vendor)) {
             Key::from_kept(provider.key_from)
         } else if ai::key_in_environment(vendor).is_some() {
             Key::Environment
@@ -1426,7 +1431,8 @@ impl Settings {
     ) -> Div {
         let running = matches!(self.checking, Checking::Running { .. });
         let (key, environment) = key_words(provider.key_from, vendor);
-        let key = if self.lacks_key(vendor) {
+        let lacks = self.lacks_key(vendor);
+        let key = if lacks {
             "Needed again: Sequelizer doesn't have it any more".to_owned()
         } else {
             key
@@ -1446,7 +1452,9 @@ impl Settings {
                 )
             },
         );
-        let key_buttons = Self::key_buttons(provider.key_from, vendor, palette, cx);
+        // The field is there already where the key is gone.
+        let replaces = provider.key_from != KeyFrom::None && !lacks;
+        let key_buttons = Self::key_buttons(replaces, vendor, palette, cx);
         let check_again = Button::new(
             "check-again",
             if running {
@@ -1470,13 +1478,18 @@ impl Settings {
                 div().flex_1().child(key),
                 Some(key_buttons.into_any_element()),
             ))
-            .when(self.replacing, |d| {
+            .when(self.wants_key(vendor), |d| {
                 d.child(
                     div()
                         .flex()
                         .gap(px(S2))
                         .items_center()
-                        .child(div().flex_1().child(self.key.clone()))
+                        .child(
+                            div()
+                                .debug_selector(|| "key-field".to_owned())
+                                .flex_1()
+                                .child(self.key.clone()),
+                        )
                         .child(self.check_button(
                             "key-check",
                             "Check and save",
@@ -1486,12 +1499,15 @@ impl Settings {
                         )),
                 )
             })
-            .child(detail_row(
-                palette,
-                "Last check",
-                div().flex_1().text_color(rgb(palette.ok)).child(check),
-                (!self.replacing).then(|| check_again.into_any_element()),
-            ))
+            // A check of a key that is gone says nothing of the next one.
+            .when(!lacks, |d| {
+                d.child(detail_row(
+                    palette,
+                    "Last check",
+                    div().flex_1().text_color(rgb(palette.ok)).child(check),
+                    (!self.replacing).then(|| check_again.into_any_element()),
+                ))
+            })
             .when_some(self.failure(), |d, trouble| {
                 d.child(trouble_box(palette, trouble))
             })
@@ -1518,7 +1534,7 @@ impl Settings {
 
     /// Replace (opens the key field) and Remove (the provider and its key).
     fn key_buttons(
-        kept: KeyFrom,
+        replaces: bool,
         vendor: &'static str,
         palette: &Palette,
         cx: &Context<Self>,
@@ -1526,7 +1542,7 @@ impl Settings {
         div()
             .flex()
             .gap(px(S2))
-            .when(kept != KeyFrom::None, |d| {
+            .when(replaces, |d| {
                 d.child(
                     Button::new("key-replace", "Replace")
                         .small()
@@ -1956,6 +1972,35 @@ mod tests {
             settings.read_with(cx, |settings, _| settings.page),
             Page::General
         );
+    }
+
+    /// Set up AI, for a provider whose key isn't here: its page asks for
+    /// the key as soon as it is read, with nothing to press first.
+    #[gpui::test]
+    fn a_lost_key_is_asked_for_at_once(cx: &mut gpui::TestAppContext) {
+        let (_, cx) = opened(Page::General, cx);
+        let (kept, heard) = std::sync::mpsc::channel();
+        cx.update(|_, cx| {
+            // Heard over the channel: the store does it either way.
+            drop(cx.global::<Local>().ask(move |store| {
+                let check = sequelizer_store::Check {
+                    at: at(1_796_738_520),
+                    model: "none".into(),
+                    reply: "ok".into(),
+                    elapsed: Duration::from_millis(1),
+                    cost_usd: None,
+                };
+                // One nobody here has a key for.
+                let keeping = store.keep_ai_provider("hyperbolic", KeyFrom::Keychain, None, &check);
+                kept.send(keeping.is_ok()).ok();
+            }));
+        });
+        assert!(heard.recv_timeout(Duration::from_secs(10)).unwrap());
+        let (_, cx) = cx
+            .add_window_view(|window, cx| Settings::new(Page::Provider("hyperbolic"), window, cx));
+        until(cx, "a field for the key", |cx| {
+            cx.debug_bounds("key-field").is_some()
+        });
     }
 
     /// The app's switch, from Settings: off, the section shows it alone

@@ -27,11 +27,10 @@ mod own;
 mod quiet;
 mod settle;
 pub(super) use own::{Slow, changed_said};
-pub(in crate::shell) mod setup;
-use setup::Need;
 mod steps;
 mod table_card;
 mod thread;
+pub(in crate::shell) mod unset;
 mod view;
 pub(in crate::shell) mod writes;
 
@@ -65,6 +64,7 @@ use crate::io::Io;
 use crate::local::Local;
 use crate::textarea::TextArea;
 use crate::windows;
+use unset::Unset;
 
 use self::about::{About, Onto};
 use super::meaning::fit::{self, Fitted, Unasked, fitted};
@@ -595,8 +595,6 @@ pub struct Assistant {
     asking_task: Option<Task<()>>,
     /// The field for what a word that matched nothing means.
     meaning: Option<ask::Meaning>,
-    /// "Choose a model to start", while no model answers questions.
-    setup: Option<(Entity<setup::Setup>, Subscription)>,
     /// Set for one out of sight, which only writes queries.
     quiet: Option<quiet::Quiet>,
     /// The window's Meaning, and its run followed.
@@ -666,7 +664,6 @@ impl Assistant {
             grounds: None,
             glimpses: Vec::new(),
             session: None,
-            setup: None,
             asking_task: None,
             meaning: None,
             quiet: None,
@@ -680,30 +677,10 @@ impl Assistant {
         self.own = Some(reader.downgrade());
     }
 
-    /// Shows "Choose a model to start" while no model answers questions,
-    /// and puts it away once one does.
-    fn follow_setup(&mut self, cx: &mut Context<Self>) {
-        let unset = self
-            .rules
-            .as_ref()
-            .filter(|rules| rules.model.is_none())
-            .map(|rules| rules.keyless);
-        match (unset, self.setup.is_some()) {
-            (Some(keyless), false) => {
-                let need = keyless.map_or(Need::Nobody, Need::Lost);
-                let setup = cx.new(|cx| {
-                    let mut setup = setup::Setup::new(cx).asking(need);
-                    setup.dev_press(cx);
-                    setup
-                });
-                let ready = cx.subscribe(&setup, |assistant, _, _: &setup::Ready, cx| {
-                    assistant.refresh(cx);
-                });
-                self.setup = Some((setup, ready));
-            }
-            (None, true) => self.setup = None,
-            _ => {}
-        }
+    /// Set while no model answers questions here.
+    fn unset(&self) -> Option<Unset> {
+        let rules = self.rules.as_ref()?;
+        rules.model.is_none().then(|| Unset::new(rules.keyless))
     }
 
     /// The window's connection, when it opens or changes database: what
@@ -1109,7 +1086,6 @@ impl Assistant {
         self.reader = None;
         self.rules = None;
         self.loading = None;
-        self.setup = None;
         cx.notify();
     }
 
@@ -1141,7 +1117,6 @@ impl Assistant {
                 }
                 assistant.narrow();
                 assistant.loading = None;
-                assistant.follow_setup(cx);
                 assistant.regrounded(cx);
                 cx.notify();
             })
@@ -1913,7 +1888,7 @@ pub(super) const fn settings_words(page: Page) -> &'static str {
         Page::Pick => "Pick a model",
         Page::Connection(_) => "What the AI may do here",
         Page::Environments => "Open Settings › Environments",
-        Page::General | Page::Add(_) => "Choose who answers",
+        Page::General | Page::Add(_) => "Set up AI",
         Page::Shortcuts | Page::Licences => "Open Settings",
     }
 }
@@ -2041,11 +2016,8 @@ fn prepare(
     let rules = rules.ok_or_else(|| fail(trouble(NO_RULES.0, NO_RULES.1), None))?;
     let Some(model) = rules.model.clone() else {
         return Err(fail(
-            trouble(
-                "No model answers questions yet",
-                "Set up a provider and pick a model for answers in Settings › General.",
-            ),
-            Some(Page::Pick),
+            trouble("No model answers questions yet", "Set up AI in Settings."),
+            Some(Unset::new(rules.keyless).page()),
         ));
     };
     if let Some(MonthLimit { limit, .. }) = rules.budget.filter(|budget| budget.reached(0.)) {

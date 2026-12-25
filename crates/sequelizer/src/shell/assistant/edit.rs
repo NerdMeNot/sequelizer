@@ -319,8 +319,8 @@ fn setup(job: &Job, rules: Option<Rules>) -> Result<Setup, (Trouble, Option<Page
     let Some(model) = rules.model.clone() else {
         return Err(refusal(
             "No model writes SQL yet",
-            "Set up a provider and pick a model for answers in Settings › General: the same model edits SQL.",
-            Some(Page::Pick),
+            "Set up AI in Settings: the same model edits SQL.",
+            Some(super::unset::Unset::new(rules.keyless).page()),
         ));
     };
     if let Some(super::MonthLimit { limit, .. }) = rules.budget.filter(|budget| budget.reached(0.))

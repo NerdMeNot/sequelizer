@@ -241,6 +241,11 @@ impl ArrivedView {
             .map_or(Stage::Nothing, |(meaning, _)| meaning.read(cx).stage())
     }
 
+    /// Set while no model answers.
+    fn unset(&self, cx: &gpui::App) -> Option<super::assistant::unset::Unset> {
+        self.meaning.as_ref()?.0.read(cx).unset()
+    }
+
     /// Describe it, or Describe again: what would be read is said first.
     fn describe(&self, cx: &mut Context<Self>) {
         if let Some((meaning, _)) = &self.meaning {
@@ -645,7 +650,7 @@ impl ArrivedView {
                         && self.stage(cx) == Stage::Nothing
                         && self.ai_on(cx) =>
                     {
-                        Some(Self::offered(palette, cx))
+                        Some(self.offered(palette, cx))
                     }
                     None => None,
                 };
@@ -758,7 +763,7 @@ impl ArrivedView {
     }
 
     /// The one offer: describe it with AI, or never be asked again.
-    fn offered(palette: &Palette, cx: &Context<Self>) -> AnyElement {
+    fn offered(&self, palette: &Palette, cx: &Context<Self>) -> AnyElement {
         band(
             Icon::Sparkle,
             "Let AI describe all of it",
@@ -772,13 +777,14 @@ impl ArrivedView {
                 .debug_selector(|| "page-not-now".to_owned())
                 .on_click(cx.listener(|view, _, _, cx| view.decline(cx))),
         )
-        .child(
-            Button::new("page-describe", "Describe it")
+        .child(match self.unset(cx) {
+            Some(unset) => unset.button(Kind::Primary, palette),
+            None => Button::new("page-describe", "Describe it")
                 .kind(Kind::Primary)
                 .render(palette)
                 .debug_selector(|| "page-describe".to_owned())
                 .on_click(cx.listener(|view, _, _, cx| view.describe(cx))),
-        )
+        })
         .into_any_element()
     }
 

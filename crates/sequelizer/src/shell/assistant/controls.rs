@@ -11,27 +11,25 @@ use std::time::SystemTime;
 use gpui::{
     AnyElement, Context, Div, Entity, EventEmitter, FocusHandle, Focusable as _, IntoElement,
     ParentElement, Render, SharedString, Styled, Subscription, Task, Window, div, prelude::*, px,
-    rgb, rgba,
+    rgb,
 };
 use sequelizer_ai::{Group, LocalModel};
 use sequelizer_engine::{AiAccess, AiPrivacy, Personal, Protection, Running, SAMPLE_ROWS, Surface};
-use sequelizer_store::{Actor, AiProvider, Audit, ConnectionAi, KeyFrom, Scope};
+use sequelizer_store::{Actor, AiProvider, Audit, ConnectionAi, Scope};
 
-use super::setup::{Ready, Setup, usual_address};
 use super::{JOB, Place};
+use crate::ai;
 use crate::assets::Icon;
 use crate::field::{FieldEvent, TextField};
 use crate::io::Io;
 use crate::local::Local;
-use crate::settings::{month, parse_limit, price, usd};
-use crate::theme::size::{ICON_SMALL, RADIUS, RADIUS_LARGE, S1, S2, S3, S4, S6};
+use crate::settings::{month, price, usd};
+use crate::theme::size::{ICON_SMALL, RADIUS, S1, S2, S3};
 use crate::theme::ty::Type as _;
 use crate::theme::{self, Palette};
 use crate::ui::{Button, Kind, icon, icon_button, menu_panel, segmented};
-use crate::{ai, units};
 
 const PANEL: f32 = 440.;
-const DIALOG: f32 = 520.;
 /// The tallest the list of models grows before it scrolls.
 const MODELS: f32 = 280.;
 
@@ -63,16 +61,6 @@ enum Shown {
     /// A step further on a protected environment, waiting for the
     /// database's name.
     Raise(Change),
-    /// "Who answers".
-    Keys,
-    /// A provider being added or changed, in its place.
-    Provider {
-        vendor: Option<&'static str>,
-        setup: Entity<Setup>,
-        /// Remove was pressed once: it says what goes.
-        removing: bool,
-        _ready: Subscription,
-    },
 }
 
 /// This connection's settings and everyone's, as the store has them.
@@ -82,8 +70,6 @@ struct Kept {
     /// The model that answers, `vendor/model`.
     model: Option<Box<str>>,
     providers: Vec<AiProvider>,
-    /// Those whose key isn't here.
-    keyless: Vec<Box<str>>,
     limit: Option<f64>,
     spent: f64,
 }
@@ -114,12 +100,11 @@ pub struct Controls {
     pulled: Vec<LocalModel>,
     typed: Entity<TextField>,
     find: Entity<TextField>,
-    limit: Entity<TextField>,
     /// Why something couldn't be kept.
     error: Option<SharedString>,
     reading: Option<Task<()>>,
     looking: Option<Task<()>>,
-    _fields: [Subscription; 3],
+    _fields: [Subscription; 2],
 }
 
 impl EventEmitter<ControlsEvent> for Controls {}
@@ -131,7 +116,6 @@ impl Controls {
         };
         let typed = field("", cx);
         let find = field("Find a model", cx);
-        let limit = field("No limit", cx);
         let events = [
             cx.subscribe(&typed, |view, _, event: &FieldEvent, cx| match event {
                 FieldEvent::Submit => view.allow(cx),
@@ -146,13 +130,6 @@ impl Controls {
                 }
                 FieldEvent::Changed => cx.notify(),
             }),
-            cx.subscribe(&limit, |view, _, event: &FieldEvent, cx| match event {
-                FieldEvent::Submit => view.done(cx),
-                FieldEvent::Changed => {
-                    view.error = None;
-                    cx.notify();
-                }
-            }),
         ];
         Self {
             shown: Shown::Nothing,
@@ -162,7 +139,6 @@ impl Controls {
             pulled: Vec::new(),
             typed,
             find,
-            limit,
             error: None,
             reading: None,
             looking: None,
@@ -178,22 +154,6 @@ impl Controls {
             cx.notify();
         } else {
             self.close(cx);
-        }
-    }
-
-    /// Opens "Who answers" for `place`, at `vendor`'s key or address when
-    /// given.
-    pub fn keys(
-        &mut self,
-        place: Option<&Place>,
-        vendor: Option<&'static str>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.open(place, cx);
-        self.show_keys(cx);
-        if vendor.is_some() {
-            self.provider(vendor, window, cx);
         }
     }
 
@@ -230,43 +190,36 @@ impl Controls {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match what.split_once(':') {
-            Some(("key", vendor)) => self.keys(place, known(vendor), window, cx),
-            _ if what == "models" => self.models(place, window, cx),
-            _ if what == "keys" => self.keys(place, None, window, cx),
-            _ if what == "add" => {
-                self.keys(place, None, window, cx);
-                self.provider(None, window, cx);
-            }
-            _ => {
-                self.toggle(place, cx);
-                let rows = what == "rows";
-                if !rows && what != "reads" {
-                    return;
-                }
-                cx.spawn_in(window, async move |view, cx| {
-                    cx.background_executor()
-                        .timer(std::time::Duration::from_secs(1))
-                        .await;
-                    view.update_in(cx, |view, window, cx| {
-                        let Some(privacy) = view.kept.as_ref().map(|kept| kept.ai.privacy) else {
-                            return;
-                        };
-                        let change = if rows {
-                            Change::Sends(AiPrivacy {
-                                sample_rows: SAMPLE_ROWS,
-                                ..privacy
-                            })
-                        } else {
-                            Change::Running(Running::Reads)
-                        };
-                        view.ask(change, window, cx);
-                    })
-                    .ok();
-                })
-                .detach();
-            }
+        if what == "models" {
+            self.models(place, window, cx);
+            return;
         }
+        self.toggle(place, cx);
+        let rows = what == "rows";
+        if !rows && what != "reads" {
+            return;
+        }
+        cx.spawn_in(window, async move |view, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(1))
+                .await;
+            view.update_in(cx, |view, window, cx| {
+                let Some(privacy) = view.kept.as_ref().map(|kept| kept.ai.privacy) else {
+                    return;
+                };
+                let change = if rows {
+                    Change::Sends(AiPrivacy {
+                        sample_rows: SAMPLE_ROWS,
+                        ..privacy
+                    })
+                } else {
+                    Change::Running(Running::Reads)
+                };
+                view.ask(change, window, cx);
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Who starts the queries here, for tests: as kept, and as asked for
@@ -282,11 +235,6 @@ impl Controls {
     /// Whether anything is shown.
     pub const fn is_open(&self) -> bool {
         !matches!(self.shown, Shown::Nothing)
-    }
-
-    /// Whether a dialog covers the page.
-    pub const fn is_dialog(&self) -> bool {
-        matches!(self.shown, Shown::Keys | Shown::Provider { .. })
     }
 
     /// Reads everything shown from the store.
@@ -306,15 +254,13 @@ impl Controls {
                 let all = store.connections().ok()?;
                 Some(all.iter().find(|c| c.id == id)?.ai_access)
             });
-            let providers = store.ai_providers().unwrap_or_default();
             Kept {
                 access: access.unwrap_or_else(|| AiAccess::default_for(protection)),
                 ai: saved
                     .and_then(|id| store.connection_ai(id, protection).ok())
                     .unwrap_or_else(|| ConnectionAi::default_for(protection)),
                 model: store.ai_job_model(JOB).ok().flatten(),
-                keyless: ai::without_keys(&providers),
-                providers,
+                providers: store.ai_providers().unwrap_or_default(),
                 limit: store.ai_limit_usd().ok().flatten(),
                 spent: store
                     .ai_spend_since(since)
@@ -324,13 +270,6 @@ impl Controls {
         self.reading = Some(cx.spawn(async move |view, cx| {
             let kept = reading.await;
             view.update(cx, |view, cx| {
-                // The limit is typed over what is kept, not under the person.
-                if view.kept.is_none()
-                    && let Some(limit) = kept.as_ref().and_then(|kept| kept.limit)
-                {
-                    view.limit
-                        .update(cx, |field, cx| field.set_text(&format!("${limit}"), cx));
-                }
                 if let Some(kept) = &kept
                     && view.place.as_ref().is_some_and(|p| p.saved.is_some())
                 {
@@ -552,102 +491,6 @@ impl Controls {
         cx.notify();
     }
 
-    // ---- Who answers ----
-
-    fn show_keys(&mut self, cx: &mut Context<Self>) {
-        self.shown = Shown::Keys;
-        cx.notify();
-    }
-
-    /// Adds a provider, or changes `vendor`'s key or address.
-    fn provider(
-        &mut self,
-        vendor: Option<&'static str>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let address = vendor.and_then(|vendor| {
-            let kept = self.kept.as_ref()?;
-            let provider = kept.providers.iter().find(|p| *p.vendor == *vendor)?;
-            // Typed over in the field, which has its own copy.
-            provider.address.clone()
-        });
-        let setup = cx.new(|cx| match vendor {
-            Some(vendor) => Setup::change(vendor, address.as_deref(), cx),
-            None => Setup::another(cx),
-        });
-        let ready = cx.subscribe(&setup, |view, _, _: &Ready, cx| {
-            view.shown = Shown::Keys;
-            view.changed(cx);
-        });
-        setup
-            .read(cx)
-            .field()
-            .read(cx)
-            .focus_handle(cx)
-            .focus(window, cx);
-        self.shown = Shown::Provider {
-            vendor,
-            setup,
-            removing: false,
-            _ready: ready,
-        };
-        cx.notify();
-    }
-
-    /// Removes `vendor`: the first press says what goes, the second does it.
-    fn remove(&mut self, vendor: &'static str, cx: &mut Context<Self>) {
-        let Shown::Provider { removing, .. } = &mut self.shown else {
-            return;
-        };
-        if !*removing {
-            *removing = true;
-            cx.notify();
-            return;
-        }
-        self.shown = Shown::Keys;
-        let forgetting = ai::forget_key(cx.global::<Io>(), vendor);
-        let removing = cx
-            .global::<Local>()
-            .ask(move |store| store.forget_ai_provider(vendor));
-        cx.spawn(async move |view, cx| {
-            let key = forgetting.await;
-            let provider = removing.await;
-            view.update(cx, |view, cx| {
-                view.error = match (key, provider) {
-                    (Err(trouble), _) => Some(format!("{}. {}", trouble.said, trouble.fix).into()),
-                    (Ok(()), Some(Err(error))) => Some(format!("Not removed: {error}").into()),
-                    (Ok(()), _) => None,
-                };
-                view.changed(cx);
-            })
-            .ok();
-        })
-        .detach();
-        cx.notify();
-    }
-
-    /// Keeps the month's limit as typed and closes; one that can't be read
-    /// says so and stays.
-    fn done(&mut self, cx: &mut Context<Self>) {
-        let limit = match parse_limit(self.limit.read(cx).text()) {
-            Ok(limit) => limit,
-            Err(why) => {
-                self.error = Some(why.into());
-                cx.notify();
-                return;
-            }
-        };
-        if self.kept.as_ref().is_some_and(|kept| kept.limit != limit) {
-            let saving = cx.global::<Local>().ask(move |store| match limit {
-                Some(limit) => store.set_ai_limit_usd(limit),
-                None => store.clear_ai_limit_usd(),
-            });
-            Self::keeping(saving, cx);
-        }
-        self.close(cx);
-    }
-
     // ---- Drawing ----
 
     /// Who starts its queries and what it is sent, to pick; one not saved
@@ -768,12 +611,15 @@ impl Controls {
                     .border_color(rgb(palette.line))
                     .flex()
                     .child(
-                        Button::new("controls-keys", "Keys and providers")
+                        Button::new("controls-settings", "AI settings")
                             .kind(Kind::Quiet)
                             .small()
                             .render(palette)
-                            .debug_selector(|| "controls-keys".to_owned())
-                            .on_click(cx.listener(|view, _, _, cx| view.show_keys(cx))),
+                            .debug_selector(|| "controls-settings".to_owned())
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.close(cx);
+                                crate::windows::show_settings(crate::settings::Page::General, cx);
+                            })),
                     )
                     .child(div().flex_1())
                     .children(self.saved_place().map(|(_, on)| {
@@ -1028,232 +874,12 @@ impl Controls {
                     ),
             )
     }
-
-    /// "Who answers": the providers, and the month's limit.
-    fn who(&self, kept: Option<&Kept>, palette: &Palette, cx: &Context<Self>) -> Div {
-        let providers = kept.map_or(&[][..], |kept| &kept.providers);
-        let keyless =
-            |vendor: &str| kept.is_some_and(|kept| kept.keyless.iter().any(|v| **v == *vendor));
-        let rows = providers.iter().enumerate().filter_map(|(at, provider)| {
-            let vendor = known(&provider.vendor)?;
-            let here = sequelizer_ai::group(vendor) == Group::OnThisMac;
-            Some(
-                div()
-                    .px(px(S3))
-                    .py(px(S3))
-                    .flex()
-                    .items_center()
-                    .gap(px(S3))
-                    .when(at > 0, |d| d.border_t_1().border_color(rgb(palette.line)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(div().medium().child(sequelizer_ai::display_name(vendor)))
-                            .child(
-                                div()
-                                    .caption()
-                                    .truncate()
-                                    .text_color(rgb(palette.muted))
-                                    .child(if keyless(vendor) {
-                                        "Its key is needed again".to_owned()
-                                    } else {
-                                        provider_said(provider, vendor)
-                                    }),
-                            ),
-                    )
-                    .child(
-                        Button::new(
-                            SharedString::from(format!("controls-change-{vendor}")),
-                            if here { "Change" } else { "Change the key" },
-                        )
-                        .small()
-                        .render(palette)
-                        .debug_selector(move || format!("controls-change-{vendor}"))
-                        .on_click(cx.listener(
-                            move |view, _, window, cx| {
-                                view.provider(Some(vendor), window, cx);
-                            },
-                        )),
-                    ),
-            )
-        });
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(S4))
-            .child(
-                div()
-                    .rounded(px(RADIUS_LARGE))
-                    .border_1()
-                    .border_color(rgb(palette.line))
-                    .children(rows)
-                    .when(providers.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .p(px(S3))
-                                .text_color(rgb(palette.muted))
-                                .child("Nobody yet. Add a provider, or a model on this Mac."),
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(S3))
-                    .child(div().flex_1().child("Stop each month at"))
-                    // Entity handles are cheap references.
-                    .child(div().w(px(110.)).child(self.limit.clone())),
-            )
-            .children(self.trouble(palette))
-            .child(
-                div()
-                    .flex()
-                    .child(
-                        Button::new("controls-add", "Add another")
-                            .icon(Icon::Plus)
-                            .render(palette)
-                            .debug_selector(|| "controls-add".to_owned())
-                            .on_click(cx.listener(|view, _, window, cx| {
-                                view.provider(None, window, cx);
-                            })),
-                    )
-                    .child(div().flex_1())
-                    .child(
-                        Button::new("controls-done", "Done")
-                            .kind(Kind::Primary)
-                            .render(palette)
-                            .debug_selector(|| "controls-done".to_owned())
-                            .on_click(cx.listener(|view, _, _, cx| view.done(cx))),
-                    ),
-            )
-    }
-
-    /// A provider being added or changed, and a way to remove it.
-    fn provider_view(
-        (vendor, setup, removing): (Option<&'static str>, &Entity<Setup>, bool),
-        palette: &Palette,
-        cx: &Context<Self>,
-    ) -> Div {
-        let remove = vendor.map(|vendor| {
-            let name = sequelizer_ai::display_name(vendor);
-            div()
-                .pt(px(S3))
-                .border_t_1()
-                .border_color(rgb(palette.line))
-                .flex()
-                .items_center()
-                .gap(px(S3))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .small()
-                        .text_color(rgb(palette.muted))
-                        .when(removing, |d| {
-                            d.child("Its key goes from this Mac, and it stops answering.")
-                        }),
-                )
-                .child(
-                    Button::new(
-                        "controls-remove",
-                        if removing {
-                            format!("Yes, remove {name}")
-                        } else {
-                            format!("Remove {name}")
-                        },
-                    )
-                    .kind(if removing {
-                        Kind::Secondary
-                    } else {
-                        Kind::Quiet
-                    })
-                    .small()
-                    .render(palette)
-                    .debug_selector(|| "controls-remove".to_owned())
-                    .on_click(cx.listener(move |view, _, _, cx| view.remove(vendor, cx))),
-                )
-        });
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(S4))
-            // Entity handles are cheap references.
-            .child(setup.clone())
-            .children(remove)
-    }
-
-    /// The dialog over the page.
-    fn dialog(&self, palette: &Palette, cx: &Context<Self>) -> AnyElement {
-        let (title, back, body) = match &self.shown {
-            Shown::Provider {
-                vendor,
-                setup,
-                removing,
-                ..
-            } => (
-                vendor.map_or("Add another", sequelizer_ai::display_name),
-                true,
-                Self::provider_view((*vendor, setup, *removing), palette, cx),
-            ),
-            _ => (
-                "Who answers",
-                false,
-                self.who(self.kept.as_ref(), palette, cx),
-            ),
-        };
-        let head = div()
-            .flex()
-            .items_center()
-            .gap(px(S1))
-            .when(back, |d| {
-                d.child(
-                    icon_button("controls-back", Icon::ChevronLeft, palette.muted, palette)
-                        .on_click(cx.listener(|view, _, _, cx| view.show_keys(cx))),
-                )
-            })
-            .child(div().flex_1().title().child(title))
-            .child(
-                icon_button("controls-close", Icon::Close, palette.muted, palette)
-                    .on_click(cx.listener(|view, _, _, cx| view.close(cx))),
-            );
-        div()
-            .id("controls-scrim")
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .p(px(S6))
-            .bg(rgba(palette.shadow))
-            .occlude()
-            .child(
-                div()
-                    .id("controls-dialog")
-                    .w(px(DIALOG))
-                    .max_h_full()
-                    .overflow_y_scroll()
-                    .p(px(S4))
-                    .flex()
-                    .flex_col()
-                    .gap(px(S4))
-                    .rounded(px(RADIUS_LARGE))
-                    .bg(rgb(palette.work))
-                    .shadow_lg()
-                    .child(head)
-                    .child(body),
-            )
-            .into_any_element()
-    }
 }
 
 impl Render for Controls {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = theme::palette(cx);
-        if matches!(self.shown, Shown::Panel | Shown::Keys)
-            && !self.focus.contains_focused(window, cx)
-        {
+        if matches!(self.shown, Shown::Panel) && !self.focus.contains_focused(window, cx) {
             self.focus.focus(window, cx);
         }
         let root = div()
@@ -1266,16 +892,9 @@ impl Render for Controls {
                     cx.stop_propagation();
                 }
             }));
-        if self.is_dialog() {
-            return root
-                .absolute()
-                .inset_0()
-                .child(self.dialog(palette, cx))
-                .into_any_element();
-        }
         let body = match (&self.shown, &self.kept) {
             // Drawn once it is read, a moment later: never half of it.
-            (Shown::Nothing | Shown::Keys | Shown::Provider { .. }, _) | (_, None) => {
+            (Shown::Nothing, _) | (_, None) => {
                 return root.into_any_element();
             }
             (Shown::Panel, Some(kept)) => self.panel(kept, palette, cx),
@@ -1406,25 +1025,4 @@ fn models_of(vendor: &'static str, pulled: &[LocalModel]) -> Vec<Choice> {
             price: price(model),
         })
         .collect()
-}
-
-/// Where a provider's key or server is.
-fn provider_said(provider: &AiProvider, vendor: &str) -> String {
-    let checked = provider.checked.as_ref().map(|check| {
-        let secs = |t: SystemTime| {
-            t.duration_since(SystemTime::UNIX_EPOCH)
-                .map_or(0, |d| d.as_secs())
-        };
-        units::ago(secs(SystemTime::now()), secs(check.at))
-    });
-    let at = match (&provider.address, provider.key_from) {
-        (Some(address), _) => format!("At {address}"),
-        (None, KeyFrom::Keychain) => "Key kept on this Mac".to_owned(),
-        (None, KeyFrom::Environment) => "Key from this app's environment".to_owned(),
-        (None, KeyFrom::None) if sequelizer_ai::group(vendor) == Group::OnThisMac => {
-            format!("At {}", usual_address(vendor))
-        }
-        (None, KeyFrom::None) => "Your own account".to_owned(),
-    };
-    checked.map_or_else(|| at.clone(), |checked| format!("{at} · checked {checked}"))
 }

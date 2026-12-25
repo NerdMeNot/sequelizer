@@ -197,8 +197,8 @@ impl ConverseView {
         self.controls.update(cx, |controls, cx| match page {
             Page::Pick => controls.models(place.as_ref(), window, cx),
             Page::Connection(_) => controls.toggle(place.as_ref(), cx),
-            Page::Provider(vendor) => controls.keys(place.as_ref(), Some(vendor), window, cx),
-            _ => controls.keys(place.as_ref(), None, window, cx),
+            // Who answers is set up in Settings alone.
+            _ => crate::windows::show_settings(page, cx),
         });
     }
 
@@ -207,7 +207,7 @@ impl ConverseView {
         &self.controls
     }
 
-    /// `SEQUELIZER_DEV_CONTROLS=panel|models|keys|key:<vendor>|add|reads|rows`
+    /// `SEQUELIZER_DEV_CONTROLS=panel|models|reads|rows`
     /// opens the controls there; `reads` and `rows` ask for that.
     fn dev_controls(&mut self, window: &Window, cx: &mut Context<Self>) {
         if self.assistant.read(cx).rules.is_none() {
@@ -423,7 +423,7 @@ impl ConverseView {
                         .on_click(cx.listener(|view, _, _, cx| view.control(cx))),
                 )
             })
-            .children(self.panel(cx));
+            .child(self.panel(cx));
         // An entity handle is a cheap reference.
         let input = assistant.composer.clone();
         let asks = if assistant.turns.is_empty() {
@@ -444,23 +444,21 @@ impl ConverseView {
     }
 
     /// The controls, over the buttons that open them.
-    fn panel(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
-        (!self.controls.read(cx).is_dialog()).then(|| {
-            let below = self.opens_below(cx);
-            let hung = div().absolute().right_0();
-            let (hung, anchor) = if below {
-                (hung.top_full(), gpui::Anchor::TopRight)
-            } else {
-                (hung.top_0(), gpui::Anchor::BottomRight)
-            };
-            hung.child(deferred(
-                anchored()
-                    .anchor(anchor)
-                    .snap_to_window()
-                    // Entity handles are cheap references.
-                    .child(div().py(px(S1)).child(self.controls.clone())),
-            ))
-        })
+    fn panel(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let below = self.opens_below(cx);
+        let hung = div().absolute().right_0();
+        let (hung, anchor) = if below {
+            (hung.top_full(), gpui::Anchor::TopRight)
+        } else {
+            (hung.top_0(), gpui::Anchor::BottomRight)
+        };
+        hung.child(deferred(
+            anchored()
+                .anchor(anchor)
+                .snap_to_window()
+                // Entity handles are cheap references.
+                .child(div().py(px(S1)).child(self.controls.clone())),
+        ))
     }
 
     /// Before the first question: it, large, and a few to start from; or
@@ -484,9 +482,17 @@ impl ConverseView {
                 .into_any_element()
         };
         let assistant = self.assistant.read(cx);
-        if let Some((setup, _)) = &assistant.setup {
-            // Entity handles are cheap references.
-            return page(column(STARTING).child(setup.clone()));
+        if let Some(unset) = assistant.unset() {
+            return page(
+                column(STARTING)
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(S4))
+                    .child(div().greeting().child("Talk to your database"))
+                    .child(div().text_color(rgb(palette.muted)).child(unset.said()))
+                    .child(unset.button(Kind::Primary, palette)),
+            );
         }
         let connected = assistant.place.is_some();
         let title = assistant.place.as_ref().map_or_else(
@@ -787,7 +793,7 @@ impl Render for ConverseView {
         }
         // Whichever of the two is drawn has the keyboard.
         let asking = self.focus_handle(cx);
-        let choosing = rows == 0 && self.assistant.read(cx).setup.is_some();
+        let choosing = rows == 0 && self.assistant.read(cx).unset().is_some();
         if choosing && asking.is_focused(window) {
             self.root.focus(window, cx);
         } else if !choosing && self.root.is_focused(window) {
@@ -795,12 +801,6 @@ impl Render for ConverseView {
         }
         let open = self.controls.read(cx).is_open();
         let wide = window.viewport_size().width >= px(MADE_FROM);
-        let dialog = self
-            .controls
-            .read(cx)
-            .is_dialog()
-            // Entity handles are cheap references.
-            .then(|| self.controls.clone());
         div()
             .track_focus(&self.root)
             .relative()
@@ -841,6 +841,5 @@ impl Render for ConverseView {
             .when(open, |d| {
                 d.child(div().id("controls-behind").absolute().inset_0().occlude())
             })
-            .children(dialog)
     }
 }

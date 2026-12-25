@@ -15,11 +15,10 @@ use sequelizer_context::meaning::{ColumnLine, settle};
 use sequelizer_context::{Catalog, Name, Table, atlas};
 
 use super::data::{self, Says, Written};
-use super::{CLOSED, Known, Meaning, Setup};
+use super::{CLOSED, Known, Meaning};
 use crate::local::Local;
 use crate::shell::assistant::Assistant;
 use crate::shell::assistant::draft::{self, DraftAsk};
-use crate::shell::assistant::setup::Need;
 
 /// Tables written at once: enough to be quick, few enough that a
 /// provider's limits and the server's reads aren't noticed.
@@ -393,29 +392,12 @@ impl Meaning {
         let nothing_after = run.done == 0 || !run.whole;
         if hopeless || (written && nothing_after) {
             self.end(cx);
-            if hopeless && keyless {
-                self.key_refused(None, cx);
-            }
         } else if written {
             self.whole(cx);
         } else {
             self.hire(cx);
         }
         cx.notify();
-    }
-
-    /// The provider didn't take its key: another is asked for on the page
-    /// of `table`, or on the database's, as the description was set up.
-    pub(super) fn key_refused(&mut self, table: Option<Name>, cx: &mut Context<Self>) {
-        let model = self.known.as_ref().and_then(|known| known.model.as_deref());
-        let need = model
-            .and_then(crate::ai::vendor_of)
-            .map_or_else(|| self.need(), Need::Refused);
-        if table.is_none() {
-            self.missed = None;
-            self.setup.get_or_insert_with(Setup::default);
-        }
-        self.ask_who(need, table, cx);
     }
 
     /// Every table is in: the database as a whole, read afresh first so

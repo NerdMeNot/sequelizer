@@ -55,7 +55,7 @@ use self::past::Past;
 use self::run::Run;
 pub(super) use self::telling::Telling;
 use super::assistant::Assistant;
-use super::assistant::setup::{self, Need};
+use super::assistant::unset::Unset;
 use super::uses::Uses;
 use crate::ai_switch;
 use crate::local::Local;
@@ -121,14 +121,6 @@ impl Setup {
     }
 }
 
-/// Who answers, asked for where something waits for it.
-struct Who {
-    view: Entity<setup::Setup>,
-    /// The table to describe then; none, the database's page.
-    table: Option<Name>,
-    _ready: Subscription,
-}
-
 pub(super) struct Meaning {
     place: Place,
     /// The window's assistant: it reads and writes through it.
@@ -164,10 +156,6 @@ pub(super) struct Meaning {
     /// The session a word is tried through.
     reader: Option<WeakEntity<super::questions::reader::Reader>>,
     telling: Entity<Telling>,
-    /// Who answers, being asked for on the page that waits for it.
-    who: Option<Who>,
-    /// The table to describe once what is known is read again.
-    next: Option<Name>,
     /// `SEQUELIZER_DEV_MEANING`, until pressed once.
     dev: Option<String>,
 }
@@ -205,8 +193,6 @@ impl Meaning {
             word: None,
             reader: None,
             telling,
-            who: None,
-            next: None,
             dev: std::env::var("SEQUELIZER_DEV_MEANING").ok(),
         };
         meaning.load(cx);
@@ -373,10 +359,6 @@ impl Meaning {
                 .update(cx, |meaning, cx| {
                     match read {
                         Some(Ok(known)) => {
-                            // Nobody answers after all: nothing waits.
-                            if known.model.is_none() {
-                                meaning.next = None;
-                            }
                             meaning.known = Some(known);
                             meaning.work_out_fitting();
                             cx.emit(MeaningEvent::Read);
@@ -514,68 +496,14 @@ impl Meaning {
         }
     }
 
-    /// Asks who answers, on the page of `table`, or of the database: what
-    /// was pressed there goes on once someone does.
-    fn ask_who(&mut self, need: Need, table: Option<Name>, cx: &mut Context<Self>) {
-        let view = cx.new(|cx| setup::Setup::here(need, cx));
-        let ready = cx.subscribe(&view, |meaning, _, _: &setup::Ready, cx| {
-            meaning.next = meaning.who.take().and_then(|who| who.table);
-            meaning.missed = None;
-            // Every window's assistant and settings read it again.
-            cx.defer(crate::windows::saved_changed);
-            cx.emit(MeaningEvent::Changed);
-            meaning.load(cx);
-            cx.notify();
-        });
-        self.who = Some(Who {
-            view,
-            table,
-            _ready: ready,
-        });
-        cx.notify();
-    }
-
-    /// As its check passing says.
-    #[cfg(all(test, feature = "server-tests"))]
-    pub(super) fn someone_answers(&self, cx: &mut Context<Self>) {
-        if let Some(who) = &self.who {
-            who.view.update(cx, |_, cx| cx.emit(setup::Ready));
-        }
-    }
-
-    /// The provider chosen, where its key isn't here.
-    #[cfg(all(test, feature = "server-tests"))]
-    pub(super) fn lost_key(&self) -> Option<&'static str> {
-        self.known.as_ref()?.keyless
-    }
-
-    /// Why nobody answers now.
-    fn need(&self) -> Need {
-        let keyless = self.known.as_ref().and_then(|known| known.keyless);
-        keyless.map_or(Need::Nobody, Need::Lost)
-    }
-
-    /// Who answers, while asked for on the page of `table`.
-    fn asks_who(&self, table: Option<&Name>) -> Option<&Entity<setup::Setup>> {
-        let who = self.who.as_ref()?;
-        (who.table.as_ref() == table).then_some(&who.view)
-    }
-
-    /// Not now: what waited for it is let go.
-    fn cancel_who(&mut self, cx: &mut Context<Self>) {
-        self.who = None;
-        cx.notify();
-    }
-
-    /// Whether `table` waited to be described, and now can be: once.
-    fn goes_on(&mut self, table: &Name) -> bool {
-        let model = self.known.as_ref().is_some_and(|k| k.model.is_some());
-        model && self.next.take_if(|next| next == table).is_some()
+    /// Set while no model answers, once that is known.
+    pub(super) fn unset(&self) -> Option<Unset> {
+        let known = self.known.as_ref()?;
+        known.model.is_none().then(|| Unset::new(known.keyless))
     }
 
     fn cancel_setup(&mut self, cx: &mut Context<Self>) {
         self.setup = None;
-        self.who = None;
         cx.notify();
     }
 

@@ -104,7 +104,7 @@ pub(super) fn structure(
     let mut cols = vec![
         fixed("column", 170.),
         fixed("type", 210.),
-        fixed("empty allowed", 110.),
+        fixed("required", 110.),
     ];
     if any_default {
         cols.push(fixed("starts at", 130.));
@@ -120,7 +120,8 @@ pub(super) fn structure(
             let mut cells = vec![
                 code(column.name.to_string(), ink),
                 code(column.type_name.to_string(), ink),
-                words(if column.nullable { "Yes" } else { "No" }, ink),
+                // Only the exception is marked: "Yes" on every line says nothing.
+                words(if column.nullable { "" } else { "Yes" }, ink),
             ];
             if any_default {
                 cells.push(code(column.default.as_ref().map_or_default(starts_at), ink));

@@ -1205,11 +1205,14 @@ impl Assistant {
         (!self.turns.is_empty()).then(|| self.called(0))
     }
 
-    /// What the turn at `index` is called: its question, or for SQL its
-    /// answer's name.
+    /// What the turn at `index` is called: what it is about in a few
+    /// words, else its question, or for SQL its answer's name.
     fn called(&self, index: usize) -> String {
         match self.turns.get(index) {
-            Some(turn) if turn.own.is_none() => turn.question.to_string(),
+            Some(turn) if turn.own.is_none() => {
+                let title = turn.ask.as_ref().and_then(|asking| asking.title.as_ref());
+                title.unwrap_or(&turn.question).to_string()
+            }
             _ => ask::view::card_name(&self.turns, index),
         }
     }

@@ -144,6 +144,32 @@ pub fn fraction_of(part: f64, most: f64) -> f32 {
     (part / most).clamp(0., 1.) as f32
 }
 
+/// `text`, a number just as the server wrote it, with its thousands
+/// separated; `None` where there is nothing to separate, or it is written
+/// some other way (`1e+20`, `NaN`).
+pub fn separated(text: &str) -> Option<String> {
+    let digits = text.strip_prefix('-').unwrap_or(text);
+    let sign = text.strip_suffix(digits).unwrap_or_default();
+    let (whole, fraction) = digits
+        .find('.')
+        .and_then(|at| digits.split_at_checked(at))
+        .unwrap_or((digits, ""));
+    let numeric = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
+    if whole.len() < 4 || !numeric(whole) || !numeric(fraction.strip_prefix('.').unwrap_or("")) {
+        return None;
+    }
+    let mut out = String::with_capacity(text.len() + whole.len() / 3);
+    out.push_str(sign);
+    for (at, digit) in whole.chars().enumerate() {
+        if at > 0 && (whole.len() - at) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out.push_str(fraction);
+    Some(out)
+}
+
 /// A measure as a figure people read: thousands grouped, two decimals
 /// only when it has a fraction (`12,345.50`, `400,000`, `-3.25`).
 pub fn figure(value: f64) -> String {
@@ -330,6 +356,24 @@ mod tests {
         assert_eq!(said(242_000), "4 m 02 s");
         assert_eq!(said(7_500_000), "2 h 05 m");
         assert_eq!(said(259_200_000), "3 days");
+    }
+
+    #[test]
+    fn a_number_keeps_every_digit_as_its_thousands_are_separated() {
+        assert_eq!(separated("58665").as_deref(), Some("58,665"));
+        assert_eq!(separated("-1234567.500").as_deref(), Some("-1,234,567.500"));
+        for as_it_is in [
+            "999",
+            "-12.5",
+            "1e+20",
+            "NaN",
+            "-",
+            "",
+            "2013-01-02",
+            "12,345",
+        ] {
+            assert_eq!(separated(as_it_is), None, "{as_it_is}");
+        }
     }
 
     #[test]

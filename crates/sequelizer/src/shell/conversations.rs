@@ -217,6 +217,17 @@ impl ConversationList {
         self.lines.reset(self.items.len());
     }
 
+    /// When `thread` began, where another is called the same: nothing else
+    /// tells them apart.
+    fn asked_at(&self, thread: &ThreadSummary) -> Option<String> {
+        let alike = |other: &ThreadSummary| other.id != thread.id && other.title == thread.title;
+        self.threads
+            .iter()
+            .any(alike)
+            .then(|| super::moving::clock(thread.started_at, self.offset))
+            .flatten()
+    }
+
     /// The first conversation listed, as the search has it.
     fn first_listed(&self) -> Option<i64> {
         self.items.iter().find_map(|item| match item {
@@ -365,7 +376,14 @@ impl ConversationList {
                 (Some(thread), _) => {
                     let open = self.menu.is_some_and(|(id, _)| id == thread.id);
                     let shown = self.shown == Some(thread.id);
-                    row(thread, *index, (shown, open), view, palette)
+                    row(
+                        thread,
+                        *index,
+                        (shown, open),
+                        self.asked_at(thread),
+                        view,
+                        palette,
+                    )
                 }
                 (None, _) => div().into_any_element(),
             },
@@ -518,6 +536,7 @@ fn row(
     thread: &ThreadSummary,
     index: usize,
     (shown, menu_open): (bool, bool),
+    asked_at: Option<String>,
     view: &Entity<ConversationList>,
     palette: &Palette,
 ) -> gpui::AnyElement {
@@ -562,6 +581,14 @@ fn row(
                         // Drawn text owns its string.
                         .child(thread.title.to_string()),
                 )
+                .children(asked_at.map(|at| {
+                    div()
+                        .flex_none()
+                        .caption()
+                        .tabular()
+                        .text_color(rgb(palette.muted))
+                        .child(at)
+                }))
                 .child(
                     div()
                         .flex_none()
@@ -629,7 +656,7 @@ mod tests {
     use std::time::SystemTime;
 
     use gpui::{TestAppContext, VisualTestContext};
-    use sequelizer_store::Scope;
+    use sequelizer_store::{Scope, ThreadSummary};
 
     use super::{ConversationList, Item, file_name, markdown};
     use crate::local::Local;
@@ -691,6 +718,19 @@ mod tests {
             titles(&list, cx),
             ["Who can read customers?", "Which orders are late?"]
         );
+
+        // Nothing else is called the same: neither needs a time.
+        list.read_with(cx, |l, _| {
+            assert_eq!(l.asked_at(&l.threads[0]), None);
+            let twin = ThreadSummary {
+                id: -1,
+                started_at: SystemTime::now(),
+                title: l.threads[0].title.clone(),
+                turns: 1,
+                pinned: false,
+            };
+            assert!(l.asked_at(&twin).is_some());
+        });
 
         // The search keeps those with every word, in any case.
         let search = list.read_with(cx, |l, _| l.search.clone());

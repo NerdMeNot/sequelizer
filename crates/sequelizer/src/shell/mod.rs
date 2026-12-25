@@ -1254,10 +1254,6 @@ impl Shell {
                         for tab in &mut shell.tabs {
                             if let Some(object) = &tab.object {
                                 object.reload(&connection, cx);
-                                if object.is_arrived() {
-                                    // The tab's own copy of the name.
-                                    tab.title = Some(connection.database().to_owned().into());
-                                }
                             }
                         }
                         Link::Open {
@@ -1878,11 +1874,6 @@ impl Shell {
         let events = cx.subscribe_in(&view, window, |shell, _, event, window, cx| {
             shell.arrived(event, window, cx);
         });
-        // The database's name, until connected the connection's.
-        let title = connection.map_or_else(
-            || self.label(),
-            |connection| connection.database().to_owned().into(),
-        );
         self.new_tab("", window, cx);
         let Some(tab) = self.tabs.last_mut() else {
             return;
@@ -1891,7 +1882,8 @@ impl Shell {
             view: Shown::Arrived(view),
             _events: events,
         });
-        tab.title = Some(title);
+        // Not the database's name: a table of it is often called the same.
+        tab.title = Some("Overview".into());
         if let Some(object) = &tab.object {
             object.focus(window, cx);
         }
@@ -2079,7 +2071,7 @@ impl Shell {
             view: Shown::Database(view),
             _events: events,
         });
-        tab.title = Some("Database".into());
+        tab.title = Some("Environments".into());
         if let Some(object) = &tab.object {
             object.focus(window, cx);
         }

@@ -1000,7 +1000,8 @@ fn a_saved_connection_opens_on_its_databases_page(cx: &mut TestAppContext) {
             tab.title.clone().unwrap().to_string()
         })
     };
-    assert_eq!(title(cx), EMPTY);
+    // Named for what it is: a table is often called what its database is.
+    assert_eq!(title(cx), "Overview");
     until(cx, "the server's other databases", |cx| {
         cx.debug_bounds("elsewhere-sqz_window_page").is_some()
     });
@@ -1011,7 +1012,7 @@ fn a_saved_connection_opens_on_its_databases_page(cx: &mut TestAppContext) {
     let other = shell.read_with(cx, |s, _| {
         s.link.connection().unwrap().database().to_owned()
     });
-    assert_eq!((title(cx), &*other), (FULL.to_owned(), FULL));
+    assert_eq!(&*other, FULL);
 
     click("page-not-now", cx);
     let page = shell.read_with(cx, |s, _| match &s.tabs[0].object.as_ref().unwrap().view {
@@ -1464,7 +1465,7 @@ fn a_window_opens_where_it_was_left(cx: &mut TestAppContext) {
         })
     };
     let (shell, cx) = reopen(&saved, cx);
-    assert_eq!(titles(&shell, cx), [(1, Some(LEFT.to_owned()))]);
+    assert_eq!(titles(&shell, cx), [(1, Some("Overview".to_owned()))]);
     // The dot: on the rail while something is wrong; turned off, it goes,
     // and stays off in the next window.
     until(cx, "whether it is watched", |cx| {
@@ -1522,7 +1523,7 @@ fn a_window_opens_where_it_was_left(cx: &mut TestAppContext) {
     cx.update(|window, _| window.remove_window());
     std::mem::forget(shell);
     let (shell, cx) = reopen(&saved, cx);
-    assert_eq!(titles(&shell, cx), [(1, Some(LEFT.to_owned()))]);
+    assert_eq!(titles(&shell, cx), [(1, Some("Overview".to_owned()))]);
     close(shell, cx);
     wait(admin.run(&format!("DROP DATABASE IF EXISTS {LEFT} WITH (FORCE)"), 1)).unwrap();
 }

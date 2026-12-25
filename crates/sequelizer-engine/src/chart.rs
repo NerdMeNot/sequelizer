@@ -1000,7 +1000,24 @@ pub fn written_plain(name: &str, value: f64) -> bool {
     value.fract() == 0.
         && (Part::called(name).is_some_and(|part| part.has(value))
             || last.is_some_and(|last| {
-                matches!(last, "id" | "code" | "zip" | "zipcode" | "postcode" | "pin")
+                matches!(
+                    last,
+                    "id" | "ids"
+                        | "oid"
+                        | "code"
+                        | "zip"
+                        | "zipcode"
+                        | "postcode"
+                        | "pin"
+                        | "no"
+                        | "nr"
+                        | "number"
+                        | "phone"
+                        | "mobile"
+                        | "sku"
+                        | "key"
+                        | "epoch"
+                )
             }))
 }
 

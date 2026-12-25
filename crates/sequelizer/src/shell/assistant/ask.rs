@@ -251,6 +251,8 @@ pub(super) struct Asking {
     pub(super) ran: Option<Ran>,
     /// What its card is called, once that is settled apart from its rows.
     pub(super) name: Option<Box<str>>,
+    /// What it is about in a few words, as the model has it.
+    pub(super) title: Option<Box<str>>,
     /// When its rows were read, in a conversation opened later.
     pub(super) read_at: Option<SystemTime>,
     /// How long it took before its query was written another way.
@@ -351,6 +353,7 @@ impl Asking {
             reads: None,
             ran: None,
             name: None,
+            title: None,
             read_at: None,
             was_ms: None,
             summary: String::new(),

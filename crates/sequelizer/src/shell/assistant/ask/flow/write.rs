@@ -45,6 +45,7 @@ struct Written {
     reading: ask::Reading,
     /// What the person must know to read the answer rightly.
     note: Option<Box<str>>,
+    title: Option<Box<str>>,
 }
 
 /// What came of a question.
@@ -520,8 +521,13 @@ async fn draft(
         let ground = session.grounds.ground(&session.catalog);
         ask::read_answer(answer, &ground, &sent.known)
     };
-    let (reading, note, sql) = match read {
-        Some(Answer::Query { reading, note, sql }) => (reading, note, sql),
+    let (reading, note, title, sql) = match read {
+        Some(Answer::Query {
+            reading,
+            note,
+            title,
+            sql,
+        }) => (reading, note, title, sql),
         Some(Answer::Words(words)) => return Ok(Came::Words(words)),
         Some(Answer::Asks(reading)) => return Ok(Came::Asks(reading.settle(&sent.settled))),
         Some(Answer::Elsewhere) if sent.first => return Ok(Came::Elsewhere),
@@ -560,6 +566,7 @@ async fn draft(
                 planned: Step::done(said, millis(started)),
                 reading,
                 note,
+                title,
             })))
         }
         Err(error) => {
@@ -798,6 +805,8 @@ fn accept(this: &WeakEntity<Assistant>, written: Written, cx: &mut AsyncApp) {
             asking.trail.extend(found(&written.reading));
             asking.reading = written.reading;
             asking.note = written.note;
+            // Put right, it is still about the same thing.
+            asking.title = written.title.or_else(|| asking.title.take());
         }
     })
     .ok();

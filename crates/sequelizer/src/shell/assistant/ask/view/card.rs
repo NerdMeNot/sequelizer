@@ -347,7 +347,8 @@ pub(in crate::shell::assistant) fn card_name(turns: &[Turn], index: usize) -> St
         // Its question is the SQL itself: no name.
         return "Your query".to_owned();
     }
-    title_of(ran, asked(turns, index))
+    let title = asking.and_then(|asking| asking.title.as_deref());
+    title_of(ran, title.unwrap_or_else(|| asked(turns, index)))
 }
 
 /// An answer's mark: how its rows are drawn, or a query's.

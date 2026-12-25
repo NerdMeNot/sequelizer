@@ -9,14 +9,15 @@ use gpui::{
     InspectorElementId, LayoutId, PaintQuad, Pixels, Point, ShapedLine, SharedString, Style,
     TextRun, Window, fill, font, point, px, quad, relative, rgb, rgba, size,
 };
-use sequelizer_engine::result::Cell;
+use sequelizer_engine::chart::{number, written_plain};
+use sequelizer_engine::result::{Cell, ResultColumn};
 
 use super::selection::At;
 use super::{BENCH_FRAMES, ResultGrid, Source, State};
 use crate::theme::size::{SCROLL_THUMB, SCROLL_THUMB_MIN, SCROLL_TRACK};
-use crate::theme::{self, Palette};
-
 use crate::theme::ty;
+use crate::theme::{self, Palette};
+use crate::units;
 
 const FAMILY: &str = ty::MONO;
 const FONT_SIZE: f32 = ty::DATA;
@@ -37,8 +38,7 @@ pub struct Metrics {
 impl Metrics {
     /// How far the body scrolls at most, each way, for `rows` rows.
     pub fn most(&self, rows: u64) -> Point<Pixels> {
-        let height =
-            self.row_height * crate::units::px_of(usize::try_from(rows).unwrap_or(usize::MAX));
+        let height = self.row_height * units::px_of(usize::try_from(rows).unwrap_or(usize::MAX));
         let max_y = (height - self.body.height + self.row_height).max(px(0.));
         let max_x = (self.content_width - self.body.width).max(px(0.));
         point(max_x, max_y)
@@ -203,7 +203,7 @@ impl Layout {
             return None;
         }
         let y = position.y - self.body.origin.y + scroll.y;
-        let row = u64::try_from(crate::units::index_of(y / self.row_height, usize::MAX)).ok()?;
+        let row = u64::try_from(units::index_of(y / self.row_height, usize::MAX)).ok()?;
         if row >= rows {
             return None;
         }
@@ -365,7 +365,19 @@ fn fit(text: &str, room: usize) -> SharedString {
 }
 
 fn px_of(n: usize) -> f32 {
-    crate::units::px_of(n)
+    units::px_of(n)
+}
+
+/// `text` with its thousands separated, where the query worked it out: a
+/// table's own values are shown as they are kept (a flight's number, a
+/// time as HHMM), and a year, a key or a code is no amount.
+fn figure(column: &ResultColumn, text: &str) -> Option<String> {
+    if !column.numeric || column.from.is_some() {
+        return None;
+    }
+    let shown = units::separated(text)?;
+    let value = number(text)?;
+    (!written_plain(&column.name, value)).then_some(shown)
 }
 
 /// Whether a column's values are codes with names: they read from the
@@ -376,12 +388,13 @@ fn coded(grid: &ResultGrid, column: usize) -> bool {
 }
 
 /// A column's heading in characters: its name, and its type after it.
-fn heading(column: &sequelizer_engine::result::ResultColumn) -> usize {
+fn heading(column: &ResultColumn) -> usize {
     column.name.chars().count() + 1 + column.type_name.chars().count()
 }
 
 /// Column widths from the header and the first rows, in characters.
 fn widths(grid: &super::Rows) -> Vec<usize> {
+    let worked_out = !matches!(grid.source, Source::Keyset(_));
     grid.columns
         .iter()
         .enumerate()
@@ -390,7 +403,13 @@ fn widths(grid: &super::Rows) -> Vec<usize> {
                 .filter_map(|row| grid.pages.row(row))
                 .filter_map(|(page, row)| match page.cell(row, column) {
                     Some(Cell::Text { text, .. }) => {
-                        Some(text.lines().next().unwrap_or("").chars().count())
+                        let long = text.lines().next().unwrap_or("").chars().count();
+                        Some(
+                            worked_out
+                                .then(|| figure(c, text))
+                                .flatten()
+                                .map_or(long, |shown| shown.len()),
+                        )
                     }
                     Some(Cell::Null) => Some(4),
                     None => None,
@@ -485,12 +504,9 @@ impl Element for GridElement {
         let scroll = metrics.clamp(rows.scroll, extent);
 
         let first_row =
-            u64::try_from(crate::units::index_of(scroll.y / row_height, usize::MAX)).unwrap_or(0);
-        let on_screen = u64::try_from(crate::units::index_of(
-            body.size.height / row_height,
-            usize::MAX,
-        ))
-        .unwrap_or(0)
+            u64::try_from(units::index_of(scroll.y / row_height, usize::MAX)).unwrap_or(0);
+        let on_screen = u64::try_from(units::index_of(body.size.height / row_height, usize::MAX))
+            .unwrap_or(0)
             + 2;
         let visible = first_row.min(extent)..(first_row + on_screen).min(extent);
 
@@ -696,7 +712,11 @@ impl Element for GridElement {
                 };
                 let (value, color, face) = match shown {
                     Some(Cell::Text { text: value, .. }) => (
-                        fit(value, room),
+                        rows.columns
+                            .get(index)
+                            .filter(|_| !matches!(rows.source, Source::Keyset(_)))
+                            .and_then(|column| figure(column, value))
+                            .map_or_else(|| fit(value, room), |shown| fit(&shown, room)),
                         if linked { ring } else { text },
                         font(FAMILY),
                     ),
@@ -1015,7 +1035,9 @@ impl ResultGrid {
 
 #[cfg(test)]
 mod tests {
-    use super::fit;
+    use sequelizer_engine::result::ResultColumn;
+
+    use super::{figure, fit};
 
     #[test]
     fn the_gutter_is_sized_for_the_largest_row_number() {
@@ -1035,6 +1057,23 @@ mod tests {
         );
         assert_eq!(fit("nothing", 6).as_ref(), "nothi…");
         assert_eq!(fit("two\nlines", 20).as_ref(), "two…");
+    }
+
+    #[test]
+    fn only_a_figure_the_query_worked_out_has_its_thousands_separated() {
+        let column = |name: &str, from| ResultColumn {
+            name: name.into(),
+            type_name: "int8".into(),
+            numeric: true,
+            from,
+        };
+        let shown = |column, text| figure(&column, text);
+        assert_eq!(
+            shown(column("flights", None), "58665").as_deref(),
+            Some("58,665")
+        );
+        assert_eq!(shown(column("year", None), "2013"), None);
+        assert_eq!(shown(column("flight", Some((1, 1))), "1545"), None);
     }
 }
 

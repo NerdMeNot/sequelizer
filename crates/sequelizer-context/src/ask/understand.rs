@@ -44,7 +44,8 @@ Where what is known keeps only some rows because of a definition (only those ove
 - Data often ends long before today. When a time is relative (this month, lately) or comes without its year, make sure of when the data is from. \
 When it has nothing for that time, answer for the latest such time it has, and say so in the note.
 
-Answer in this form and nothing else: a line for each thing you decided, with their words first and then what that is here; then the query in one ```sql block.
+Answer in this form and nothing else: what a list of conversations would call it, in two to six words; a line for each thing you decided, with their words first and then what that is here; then the query in one ```sql block.
+title: Overdue loans up north by month
 measure: loans | public.loans
 filter: overdue | public.loans.returned_at is empty
 filter: from the north branch | public.branches.name = North
@@ -297,6 +298,8 @@ pub enum Answer {
         reading: Reading,
         /// What the person must know to read the answer rightly.
         note: Option<Box<str>>,
+        /// What the conversation is called, if it began with this.
+        title: Option<Box<str>>,
         sql: String,
     },
 }
@@ -307,6 +310,7 @@ pub enum Answer {
 pub fn read_answer(answer: &str, ground: &Ground<'_>, known: &[Known]) -> Option<Answer> {
     let mut parts: Vec<Part> = Vec::new();
     let mut note: Option<Box<str>> = None;
+    let mut title: Option<Box<str>> = None;
     let said = answer.split("```").next().unwrap_or_default();
     for line in said.lines() {
         let line = line.trim().trim_start_matches(['-', '*', ' ', '`']);
@@ -317,6 +321,9 @@ pub fn read_answer(answer: &str, ground: &Ground<'_>, known: &[Known]) -> Option
         match key.trim().to_ascii_lowercase().as_str() {
             "data" if rest.to_ascii_lowercase().starts_with("no") => {
                 return Some(Answer::Elsewhere);
+            }
+            "title" if !rest.is_empty() => {
+                title = Some(cut(rest.trim_matches(['"', '.']), WORDS).into());
             }
             "note" if !rest.is_empty() => note = Some(cut(rest, WHAT * 2).into()),
             key => {
@@ -344,6 +351,7 @@ pub fn read_answer(answer: &str, ground: &Ground<'_>, known: &[Known]) -> Option
         return Some(Answer::Query {
             reading: Reading { parts },
             note,
+            title,
             sql,
         });
     }
@@ -883,6 +891,7 @@ mod tests {
                 value: "JetBlue Airways".into(),
             }];
             let answer = "\
+title: \"JetBlue cancellations\"
 measure: cancelled flights | term Cancelled flight
 filter: JetBlue | public.airlines.name = :v1
 filter: united | public.flights.carrier = 'UA' | guess
@@ -895,11 +904,17 @@ note: The flights end on 31 December 2013, so this is December 2013.
 ```sql
 SELECT 1
 ```";
-            let Some(Answer::Query { reading, note, sql }) = read_answer(answer, ground, &known)
+            let Some(Answer::Query {
+                reading,
+                note,
+                title,
+                sql,
+            }) = read_answer(answer, ground, &known)
             else {
                 panic!("a query");
             };
             assert_eq!(sql, "SELECT 1");
+            assert_eq!(title.as_deref(), Some("JetBlue cancellations"));
             assert!(note.unwrap().ends_with("December 2013."));
             let sources: Vec<&Source> = reading
                 .parts

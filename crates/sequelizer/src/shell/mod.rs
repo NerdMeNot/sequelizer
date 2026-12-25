@@ -891,6 +891,7 @@ impl Shell {
         shell.place_questions(cx);
         shell.load_siblings(cx);
         shell.dev_offline(window, cx);
+        shell.already_connected(cx);
         shell
     }
 
@@ -1254,13 +1255,7 @@ impl Shell {
                 if shell.converse_shown() {
                     shell.load_conversations(cx);
                 }
-                shell.dev_run("SEQUELIZER_DEV_RUN", cx);
-                shell.dev_carried(cx);
-                // `SEQUELIZER_DEV_CARD=1`: the status bar's connection card.
-                if std::env::var_os("SEQUELIZER_DEV_CARD").is_some() && shell.moving.card.is_none()
-                {
-                    shell.toggle_card(cx);
-                }
+                shell.dev_connected(cx);
                 cx.notify();
             })
             .ok();
@@ -1270,6 +1265,26 @@ impl Shell {
             saved,
             target: kept,
             _task: task,
+        }
+    }
+
+    /// A window that came connected, from its card in Connections, does
+    /// what one that connects by itself does once it has.
+    fn already_connected(&mut self, cx: &mut Context<Self>) {
+        if self.link.connection().is_some() {
+            self.moving.since = Some(SystemTime::now());
+            self.changes_anew(cx);
+            self.dev_connected(cx);
+        }
+    }
+
+    /// What the development switches do as soon as a window is connected,
+    /// whichever way it was. Never in normal use.
+    fn dev_connected(&mut self, cx: &mut Context<Self>) {
+        self.dev_run("SEQUELIZER_DEV_RUN", cx);
+        // `SEQUELIZER_DEV_CARD=1`: the status bar's connection card.
+        if std::env::var_os("SEQUELIZER_DEV_CARD").is_some() && self.moving.card.is_none() {
+            self.toggle_card(cx);
         }
     }
 

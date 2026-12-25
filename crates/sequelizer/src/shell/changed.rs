@@ -133,7 +133,7 @@ pub(super) struct Changed {
     /// Tables described from here: not offered twice.
     described: BTreeSet<Name>,
     /// Describe what is new without being asked each time.
-    by_itself: bool,
+    pub(super) by_itself: bool,
     read_at: SharedString,
 }
 

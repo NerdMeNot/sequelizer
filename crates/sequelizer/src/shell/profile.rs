@@ -276,11 +276,17 @@ fn chart(column: &ColumnProfile, palette: &Palette) -> Option<AnyElement> {
     )
 }
 
+/// The share of rows with a value that isn't one of those `shown`.
+fn left_over(column: &ColumnProfile, shown: &[(Box<str>, f32)]) -> f32 {
+    let drawn: f32 = shown.iter().map(|(_, share)| share).sum();
+    (1. - drawn - column.null_fraction).max(0.)
+}
+
 /// The commonest values, a bar each, and what share of rows the rest
 /// and the nulls hold.
 fn values_chart(column: &ColumnProfile, values: &[(Box<str>, f32)], palette: &Palette) -> Div {
     let most = values.iter().map(|(_, s)| *s).fold(0., f32::max);
-    let rest = (1. - column.common_share() - column.null_fraction).max(0.);
+    let rest = left_over(column, values);
     let bars = values.iter().map(|(value, share)| {
         div()
             .h(px(22.))
@@ -560,6 +566,19 @@ mod tests {
             common: common.iter().map(|(v, s)| ((*v).into(), *s)).collect(),
             spread,
         }
+    }
+
+    #[test]
+    fn values_not_drawn_count_as_others() {
+        // Twelve months, evenly: eight are drawn, four are not.
+        let names: Vec<String> = (1..=12).map(|month| month.to_string()).collect();
+        let common: Vec<(&str, f32)> = names.iter().map(|n| (n.as_str(), 1. / 12.)).collect();
+        let month = column(&common, Spread::None, Some(Distinct::Count(12.)));
+        let Some(Chart::Values(shown)) = pick(&month) else {
+            panic!("months are charted by value");
+        };
+        assert_eq!(shown.len(), VALUES);
+        assert!((left_over(&month, shown) - 4. / 12.).abs() < 1e-4);
     }
 
     #[test]

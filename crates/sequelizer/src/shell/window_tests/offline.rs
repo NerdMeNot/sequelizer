@@ -188,6 +188,14 @@ fn nothing_saved_there_means_nothing_to_open_without_it(cx: &TestAppContext) {
 #[gpui::test]
 fn its_window_opens_once_the_password_is_right(cx: &TestAppContext) {
     let (window, cx) = opening(target().port, false, carried(), cx);
+    // Turned on in this connection's window another day.
+    let kept = cx.update(|_, cx| {
+        cx.global::<Local>().ask(|store| {
+            let id = store.connections().unwrap().first().unwrap().id;
+            store.set_setting(&format!("describe.new:{id}"), "1")
+        })
+    });
+    crate::db::server_tests::wait(kept).unwrap().unwrap();
     let home = cx.read(|cx| window.read(cx).unwrap().home().clone());
     until(cx, "the password is asked for", |cx| {
         cx.debug_bounds("saved-password").is_some()
@@ -214,6 +222,10 @@ fn its_window_opens_once_the_password_is_right(cx: &TestAppContext) {
         assert!(s.link.connection().is_some());
         let sql = s.active_tab().unwrap().editor.read(cx).text().to_owned();
         assert_eq!(sql, "SELECT 7", "held until it opened");
+        assert!(s.moving.since.is_some(), "its card says for how long");
+    });
+    until(cx, "what was turned on there is on", |cx| {
+        shell.read_with(cx, |s, cx| s.changed.read(cx).by_itself)
     });
     assert!(cx.debug_bounds("offline-bar").is_none());
 }

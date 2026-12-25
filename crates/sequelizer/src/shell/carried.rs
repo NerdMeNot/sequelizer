@@ -83,6 +83,7 @@ impl Shell {
         }
         // On a protected environment the name is what's asked for first.
         self.focus_guard(window, cx);
+        self.dev_carried(cx);
         cx.notify();
     }
 
@@ -167,7 +168,7 @@ impl Shell {
     /// `SEQUELIZER_DEV_CARRIED=<name>`: types that name into the shown
     /// tab's guard and presses Run, once connected. For development, never
     /// in normal use.
-    pub(super) fn dev_carried(&mut self, cx: &mut Context<Self>) {
+    fn dev_carried(&mut self, cx: &mut Context<Self>) {
         let Ok(name) = std::env::var("SEQUELIZER_DEV_CARRIED") else {
             return;
         };

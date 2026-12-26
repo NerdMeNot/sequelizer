@@ -167,6 +167,17 @@ enum Dock {
     Assistant,
 }
 
+impl Dock {
+    /// `SEQUELIZER_DEV_ASSIST=1` starts with the assistant open.
+    fn at_start() -> Self {
+        if std::env::var_os("SEQUELIZER_DEV_ASSIST").is_some() {
+            Self::Assistant
+        } else {
+            Self::Hidden
+        }
+    }
+}
+
 /// The window's shortcuts. They work wherever focus is in the window.
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
@@ -234,6 +245,9 @@ pub struct Shell {
     active: usize,
     /// The number the next new tab is titled with.
     next_tab: u32,
+    /// What queries ran before the tables were read, by their tab's number:
+    /// they are called after them once they are.
+    ran_early: Vec<(u32, Box<str>)>,
     /// How many times a tab was shown: each showing's stamp.
     shows: u64,
     /// Where the person has been, to go back.
@@ -902,12 +916,7 @@ impl Shell {
             editing: None,
             dev_edit: None,
             assistant,
-            // `SEQUELIZER_DEV_ASSIST=1` starts with the assistant open.
-            dock: if std::env::var_os("SEQUELIZER_DEV_ASSIST").is_some() {
-                Dock::Assistant
-            } else {
-                Dock::Hidden
-            },
+            dock: Dock::at_start(),
             _assistant_events: assistant_events,
             peek,
             peeking: None,
@@ -943,6 +952,7 @@ impl Shell {
             tabs: Vec::new(),
             active: 0,
             next_tab: 1,
+            ran_early: Vec::new(),
             shows: 0,
             trail: trail::Trail::default(),
             source: unread_source(),
@@ -1093,6 +1103,19 @@ impl Shell {
         (1..=u32::MAX)
             .find(|nth| !self.is_nth_taken(*nth))
             .unwrap_or(u32::MAX)
+    }
+
+    /// The tables are read: the queries that ran before that are called
+    /// after theirs.
+    fn call_early_ones(&mut self, cx: &mut Context<Self>) {
+        for (number, sql) in std::mem::take(&mut self.ran_early) {
+            if let Some(at) = self.tab_index(number) {
+                self.call_after(at, &sql);
+            }
+        }
+        self.refresh_tray(cx);
+        self.note_tabs(cx);
+        cx.notify();
     }
 
     /// Calls a query without a name after the tables `sql`, which it just
@@ -1566,6 +1589,7 @@ impl Shell {
                         catalog,
                         search_path: vec![dialect.home_schema().into()],
                     };
+                    shell.call_early_ones(cx);
                     shell.questions_source(cx);
                     shell.read_uses(cx);
                     for tab in &shell.tabs {
@@ -3890,9 +3914,15 @@ impl Shell {
             && is_over
             && let Some(at) = self.tab_index(number)
         {
-            self.call_after(at, &sql);
-            self.refresh_tray(cx);
-            self.note_tabs(cx);
+            self.ran_early.retain(|(early, _)| *early != number);
+            if self.assistant.read(cx).reads_tables() {
+                // Its own copy: history keeps the other.
+                self.ran_early.push((number, sql.clone()));
+            } else {
+                self.call_after(at, &sql);
+                self.refresh_tray(cx);
+                self.note_tabs(cx);
+            }
         }
         cx.notify();
         if let Link::Open {

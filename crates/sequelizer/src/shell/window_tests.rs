@@ -1622,6 +1622,16 @@ fn a_query_is_called_after_what_it_read(cx: &mut TestAppContext) {
         ),
         "pg_class, pg_am"
     );
+    // One that ran before the tables were read is called once they are.
+    shell.update_in(cx, |s, window, cx| s.new_tab("", window, cx));
+    let whole = assistant.update(cx, |a, _| a.unread_tables());
+    assert_eq!(run("SELECT 1 FROM pg_catalog.pg_class LIMIT 1", cx), first);
+    shell.update(cx, |s, cx| {
+        s.assistant.update(cx, |a, cx| a.set_catalog(whole, cx));
+        s.call_early_ones(cx);
+        assert_eq!(s.active_tab().unwrap().name(), "pg_class");
+        assert_eq!(s.ran_early.len(), 0);
+    });
     shell.update(cx, |s, _| {
         let at = s.active;
         s.tabs[at].title = Some("Mine".into());

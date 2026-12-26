@@ -59,6 +59,7 @@ fn the_catalogs_server_is_watched_and_leads_to_monitor(cx: &mut TestAppContext) 
                     replica: false,
                     password: &PasswordFrom::Ask,
                     lake: Some(&kept),
+                    file: None,
                 },
             )
             .unwrap();

@@ -368,11 +368,7 @@ impl Form {
             self.databases.len(),
             None,
             "Its own database".into(),
-            format!(
-                "Start a new one called {}",
-                self.database.read(cx).text().trim()
-            )
-            .into(),
+            format!("Start a new one called {}", self.called(cx)).into(),
         );
         panel("database-menu", 280., palette, cx)
             .child(

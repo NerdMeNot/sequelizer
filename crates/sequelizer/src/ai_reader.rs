@@ -15,7 +15,8 @@ use sequelizer_lake::{AiLake, Reading};
 use sequelizer_pg::Server;
 use tokio::sync::{mpsc, oneshot};
 
-use crate::db::{self, Credentials, Error, LakeTarget, Target};
+use crate::db::embedded::Session;
+use crate::db::{self, Credentials, Error, Target};
 use crate::io::Io;
 
 enum Request {
@@ -58,10 +59,8 @@ impl AiReader {
     ) -> impl Future<Output = Result<Self, Error>> + use<> {
         let task = io.spawn(async move {
             let (requests, queue) = mpsc::channel(2);
-            if let Some(lake) = &target.lake {
-                // The lake's thread keeps it, to open the lake again.
-                let lake = LakeTarget::clone(lake);
-                open_lake(target, lake, credentials, queue).await?;
+            if target.is_embedded() {
+                open_lake(target, credentials, queue).await?;
                 return Ok(Self { requests });
             }
             let held = db::connect(&target, credentials).await?;
@@ -195,11 +194,10 @@ async fn serve(mut held: Server, mut queue: mpsc::Receiver<Request>) {
     }
 }
 
-/// Opens the AI's own `DuckDB` on the lake, on a thread of its own, which
+/// Opens the AI's own session on the lake or file, on a thread of its own, which
 /// then answers `queue` until the handle drops.
 async fn open_lake(
     target: Target,
-    lake: LakeTarget,
     credentials: Credentials,
     queue: mpsc::Receiver<Request>,
 ) -> Result<(), Error> {
@@ -208,11 +206,19 @@ async fn open_lake(
     std::thread::Builder::new()
         .name("lake (AI)".to_owned())
         .spawn(move || {
-            let open = || db::lake::at(&target, &lake, &read, |at| Ok(AiLake::open(at)?));
+            let open = || match (&target.file, &target.lake) {
+                (Some(file), _) => Ok(AiLake::open_file(&file.path)?),
+                (None, Some(lake)) => {
+                    db::lake::at(&target, lake, &read, |at| Ok(AiLake::open(at)?))
+                }
+                (None, None) => Err(gone()),
+            };
+            // Outlives the lake: closing it is inside the engine too.
+            let session = Session::new();
             match open() {
                 Ok(held) => {
                     if reply.send(Ok(())).is_ok() {
-                        serve_lake(held, &open, queue);
+                        serve_lake(held, &open, queue, &session);
                     }
                 }
                 // Whoever asked may have gone.
@@ -229,16 +235,19 @@ fn serve_lake(
     mut held: AiLake,
     open: &dyn Fn() -> Result<AiLake, Error>,
     mut queue: mpsc::Receiver<Request>,
+    session: &Session,
 ) {
+    session.stopped_by(held.canceller());
     // A lake in a file is read from a copy of its catalog, taken again
     // once the lake has changed.
     let current = |held: &mut AiLake| {
         if held.is_old()? {
             *held = open()?;
+            session.stopped_by(held.canceller());
         }
         Ok::<_, Error>(())
     };
-    while let Some(request) = queue.blocking_recv() {
+    while let Some(request) = session.next(&mut queue) {
         // The asker may have gone; each is over either way.
         match request {
             Request::Read {

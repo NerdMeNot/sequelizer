@@ -166,7 +166,7 @@ impl LakeFields {
 }
 
 /// `path` with a leading `~` as the person's own folder.
-fn at_home(path: &str) -> Box<str> {
+pub(super) fn at_home(path: &str) -> Box<str> {
     match (path.strip_prefix("~/"), std::env::home_dir()) {
         (Some(rest), Some(home)) => home.join(rest).to_string_lossy().into(),
         _ => path.into(),
@@ -190,9 +190,10 @@ impl Form {
         self.engine == Engine::DuckLake
     }
 
-    /// Whether the catalog is a file: no server, login or encryption.
+    /// Whether it, or a lake's catalog, is a file: no server, login or
+    /// encryption.
     pub(super) fn is_file(&self) -> bool {
-        self.is_lake() && self.lake.lists != Lists::Postgres
+        self.is_one_file() || (self.is_lake() && self.lake.lists != Lists::Postgres)
     }
 
     /// The engine, picked from its chip.
@@ -204,13 +205,17 @@ impl Form {
                 field.set_placeholder(address_hint(engine));
                 cx.notify();
             });
+            self.file_hint(cx);
             self.edited(cx);
         }
         cx.notify();
     }
 
-    /// What the lake would be called: its database, or its file's name.
+    /// What it would be called: its database, or its file's name.
     pub(super) fn called<'a>(&'a self, cx: &'a App) -> &'a str {
+        if self.is_one_file() {
+            return sequelizer_engine::lake::name_of(self.file.text(cx));
+        }
         match self.lake.file(cx) {
             Some(path) if self.is_lake() => sequelizer_engine::lake::name_of(path),
             _ => self.database.read(cx).text().trim(),

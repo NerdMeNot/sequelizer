@@ -33,6 +33,13 @@ pub struct Arrival {
 pub const MANY: u32 = 500;
 
 impl Arrival {
+    /// Whether the engine says how big each table is. One that doesn't
+    /// says none is any size, which would read as empty tables.
+    #[must_use]
+    pub fn is_sized(&self) -> bool {
+        self.listed.iter().any(|table| table.bytes > 0)
+    }
+
     /// Whether the server has counted any read, so that the tables are in
     /// order of use; otherwise they are in order of size.
     #[must_use]

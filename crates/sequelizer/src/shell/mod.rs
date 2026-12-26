@@ -808,6 +808,7 @@ pub fn dev_target() -> Option<(Target, Password)> {
         user: user.into(),
         database: database.into(),
         lake: None,
+        file: None,
         tls,
         route: None,
         trusted_hosts: Box::default(),
@@ -2279,8 +2280,8 @@ impl Shell {
     pub(super) fn engine(&self) -> Engine {
         match (&self.saved, &self.unsaved_target) {
             (Some(saved), _) => saved.engine,
-            (None, Some(target)) if target.lake.is_some() => Engine::DuckLake,
-            (None, _) => Engine::Postgres,
+            (None, Some(target)) => target.engine(),
+            (None, None) => Engine::Postgres,
         }
     }
 

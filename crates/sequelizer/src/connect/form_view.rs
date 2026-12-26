@@ -42,7 +42,10 @@ const INSIDE: f32 = 14.;
 const CARD_PAD: f32 = 20.;
 
 impl Render for Form {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.file.wants_keyboard) {
+            self.focus(window, cx);
+        }
         let palette = theme::palette(cx);
         let usable = self.soon.is_none();
         let column = div()
@@ -135,9 +138,7 @@ impl Form {
     /// The engines in a row: the ones this build connects to, then the
     /// ones on their way.
     fn engines(&self, palette: &Palette, cx: &Context<Self>) -> Div {
-        // An engine on its way has no mark yet: it needs less room.
-        let chip = |at: usize, name: &'static str, mark: Option<Engine>, on: bool| {
-            let soon = mark.is_none();
+        let chip = |at: usize, engine: Engine, on: bool| {
             div()
                 .id(("engine", at))
                 .h(px(32.))
@@ -145,9 +146,8 @@ impl Form {
                 .flex()
                 .items_center()
                 .gap(px(TIGHT))
-                // All of them fit one row.
                 .pl(px(S2))
-                .pr(px(if soon { S2 } else { S3 }))
+                .pr(px(S3))
                 .rounded(px(RADIUS))
                 .border_1()
                 .cursor_pointer()
@@ -161,44 +161,54 @@ impl Form {
                         .bg(rgb(palette.work))
                         .hover(|s| s.bg(rgb(palette.hover)))
                 })
-                .when(soon, |d| d.text_color(rgb(palette.muted)))
-                .children(mark.map(|engine| super::engine_mark(engine, 18., palette)))
-                .child(name)
+                .child(super::engine_mark(engine, 18., palette))
+                .child(engine.display_name())
         };
         let ready = Engine::ALL.into_iter().enumerate().map(|(at, engine)| {
             let on = self.soon.is_none() && engine == self.engine;
-            chip(at, engine.display_name(), Some(engine), on).on_click(cx.listener(
-                move |form, _, _, cx| {
-                    form.pick_engine(engine, cx);
-                },
-            ))
+            chip(at, engine, on).on_click(cx.listener(move |form, _, _, cx| {
+                form.pick_engine(engine, cx);
+            }))
         });
         let coming = Engine::COMING.into_iter().enumerate().map(|(at, name)| {
-            chip(Engine::ALL.len() + at, name, None, self.soon == Some(name)).on_click(cx.listener(
-                move |form, _, _, cx| {
+            div()
+                .id(("coming", at))
+                .cursor_pointer()
+                .when(self.soon == Some(name), |d| {
+                    d.text_color(rgb(palette.accent)).medium()
+                })
+                .hover(|s| s.text_color(rgb(palette.work_text)))
+                .child(name)
+                .on_click(cx.listener(move |form, _, _, cx| {
                     form.soon = Some(name);
                     form.close_menu(cx);
                     cx.notify();
-                },
-            ))
+                }))
         });
         // An engine can't be changed under a saved connection.
         let editing = self.editing.is_some();
-        div()
+        let ready = div()
             .flex()
             .flex_wrap()
             .items_center()
             .gap(px(TIGHT))
-            .children(ready)
+            .children(ready);
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(TIGHT))
+            .child(ready)
             .when(!editing, |d| {
                 d.child(
                     div()
-                        .pl(px(S2))
-                        .caption()
+                        .flex()
+                        .items_center()
+                        .gap(px(S2))
+                        .small()
                         .text_color(rgb(palette.muted))
-                        .child("Soon"),
+                        .child("On their way:")
+                        .children(coming),
                 )
-                .children(coming)
             })
     }
 
@@ -217,9 +227,13 @@ impl Form {
                     .child(div().semibold().child(format!("{name} is on its way")))
                     .child(div().text_color(rgb(palette.muted)).child(format!(
                         "Sequelizer works with {} today. {name} will appear here, ready to pick, when it’s done.",
-                        ready.join(" and ")
+                        listed(&ready)
                     ))),
             );
+        }
+        if self.is_one_file() {
+            // One thing to say, so no ways to choose from.
+            return card.child(self.file_part(body, palette, cx));
         }
         let tab = |which: Tab, name: &'static str| {
             let on = self.tab == which;
@@ -801,6 +815,8 @@ impl Form {
             State::Invalid(why) => (why.to_string().into(), palette.danger),
             State::Idle | State::Checked { test: true, .. } => (
                 match (self.editing.is_some(), self.is_lake()) {
+                    (true, false) if self.is_one_file() => "Saved again once it opens.",
+                    (false, false) if self.is_one_file() => "Saved once it opens.",
                     (true, false) => "Saved again once the server accepts it.",
                     (false, false) => "Saved once the server accepts it.",
                     (true, true) => "Saved again once the lake opens.",
@@ -826,6 +842,17 @@ impl Form {
                     form.make_new_lake(cx);
                     form.focus(window, cx);
                 }))
+        } else if failed && self.problem(cx) == Some(ConnectProblem::NoFile) {
+            Button::new("make-new-file", self.make_file_words())
+                .render(palette)
+                .on_click(cx.listener(|form, _, _, cx| {
+                    form.make_new_file(cx);
+                    form.connect(cx);
+                }))
+        } else if failed && self.is_one_file() {
+            Button::new("choose-another", "Choose another…")
+                .render(palette)
+                .on_click(cx.listener(|_, _, _, cx| Self::choose_database(cx)))
         } else if failed {
             Button::new("edit-details", "Edit details")
                 .render(palette)
@@ -1038,4 +1065,13 @@ pub(super) fn check_box(on: bool, palette: &Palette) -> Div {
             d.bg(rgb(palette.accent))
                 .child(icon(Icon::Check, 10., palette.on_accent))
         })
+}
+
+/// "a, b and c".
+fn listed(names: &[&str]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => (*one).to_owned(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    }
 }

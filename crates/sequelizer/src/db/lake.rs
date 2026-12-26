@@ -1,6 +1,6 @@
-//! A lake behind the same requests as a server.
+//! A lake, or a `DuckDB` file, behind the same requests as a server.
 //!
-//! `DuckDB` blocks, and a lake belongs to one thread, so each lake has a
+//! `DuckDB` blocks, and what is open belongs to one thread, so each has a
 //! thread of its own that takes the connection's requests in order. A
 //! statement's open rows borrow the lake, so while they are open their
 //! pages, their count and Sequelizer's own reads are answered around
@@ -8,6 +8,7 @@
 //! itself closes them.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Instant;
 
@@ -23,6 +24,7 @@ use sequelizer_lake::{Address, Canceller, Catalog, Keys, Lake, OpenRows, Opening
 use sequelizer_pg::trouble_sql;
 use tokio::sync::{mpsc, oneshot, watch};
 
+use super::embedded::Session;
 use super::{Drafted, Error, ImportPlan, Kept, Read, Request, Target, Tls, tell};
 
 /// What opening a lake needs besides what any connection has.
@@ -159,11 +161,30 @@ pub(super) struct Opened {
     pub ended: watch::Receiver<bool>,
 }
 
-/// Opens the lake at `target` on a thread of its own, which then answers
+/// Opens what `target` says: a file, or a lake, its files reached where it
+/// asks for that.
+fn opened_at(target: &Target, read: &Read) -> Result<Lake, Error> {
+    if let Some(file) = &target.file {
+        return Ok(Lake::open_file(&file.path, file.make)?);
+    }
+    let lake = target.lake.as_ref().ok_or_else(super::gone)?;
+    let opening = Opening {
+        read_only: false,
+        make: lake.make.as_deref(),
+    };
+    at(target, lake, read, |address| {
+        let open = Lake::open(address, opening)?;
+        if lake.reach_files {
+            open.reach_files()?;
+        }
+        Ok(open)
+    })
+}
+
+/// Opens the lake or file at `target` on a thread of its own, which then answers
 /// `queue` until every handle is gone.
 pub(super) async fn open(
     target: Target,
-    lake: LakeTarget,
     read: Read,
     queue: mpsc::Receiver<Request>,
 ) -> Result<Opened, Error> {
@@ -171,18 +192,9 @@ pub(super) async fn open(
     std::thread::Builder::new()
         .name("lake".to_owned())
         .spawn(move || {
-            let opening = Opening {
-                read_only: false,
-                make: lake.make.as_deref(),
-            };
-            let open = at(&target, &lake, &read, |address| {
-                let open = Lake::open(address, opening)?;
-                if lake.reach_files {
-                    open.reach_files()?;
-                }
-                Ok(open)
-            });
-            let lake = match open {
+            // Outlives the lake: closing it is inside the engine too.
+            let session = Session::new();
+            let lake = match opened_at(&target, &read) {
                 Ok(lake) => lake,
                 Err(error) => {
                     // Whoever asked may have cancelled.
@@ -190,6 +202,7 @@ pub(super) async fn open(
                     return;
                 }
             };
+            session.stopped_by(lake.canceller());
             // Held by the thread: dropped with it, it says the lake ended.
             let (_open, ended) = watch::channel(false);
             let told = reply.send(Ok(Opened {
@@ -201,20 +214,20 @@ pub(super) async fn open(
                 ended,
             }));
             if told.is_ok() {
-                serve(&lake, &read.kept(), queue);
+                serve(&lake, &read.kept(), queue, &session);
             }
         })
         .map_err(Error::here)?;
     opened.await.map_err(|_| super::gone())?
 }
 
-/// Opens the lake and reaches its files, a step at a time, and closes it.
+/// Opens it and reaches a lake's files, a step at a time, and closes it.
 pub(super) fn test(
     target: &Target,
-    lake: &LakeTarget,
     read: &Read,
     report: &mut dyn FnMut(Checked),
 ) -> Result<Version, Error> {
+    let _session = Session::new();
     let mut take = |step, work: &mut dyn FnMut() -> Result<(), Error>| {
         let started = Instant::now();
         let worked = work();
@@ -231,33 +244,40 @@ pub(super) fn test(
         });
         worked
     };
+    // Its files are a step of their own here.
+    let mut target = Target::clone(target);
+    if let Some(lake) = target.lake.as_mut() {
+        Arc::make_mut(lake).reach_files = false;
+    }
     let mut opened = None;
     take(Step::Catalog, &mut || {
-        let opening = Opening {
-            read_only: false,
-            make: lake.make.as_deref(),
-        };
-        opened = Some(at(target, lake, read, |address| {
-            Ok(Lake::open(address, opening)?)
-        })?);
+        opened = Some(opened_at(&target, read)?);
         Ok(())
     })?;
     let opened = opened.ok_or_else(super::gone)?;
-    take(Step::Files, &mut || Ok(opened.reach_files()?))?;
+    if target.lake.is_some() {
+        take(Step::Files, &mut || Ok(opened.reach_files()?))?;
+    }
     Ok(opened.version())
 }
 
 /// Answers requests until every handle is gone, then closes the lake.
-fn serve(lake: &Lake, kept: &Kept, mut queue: mpsc::Receiver<Request>) {
+fn serve(lake: &Lake, kept: &Kept, mut queue: mpsc::Receiver<Request>, session: &Session) {
     let mut waiting = None;
-    while let Some(request) = waiting.take().or_else(|| queue.blocking_recv()) {
+    while let Some(request) = waiting.take().or_else(|| session.next(&mut queue)) {
         waiting = match request {
             Request::Run {
                 sql,
                 first_page,
                 reply,
             } => match lake.run(&sql) {
-                Ok(Ran::Rows(rows)) => browse(lake, kept, *rows, first_page, reply, &mut queue),
+                Ok(Ran::Rows(rows)) => browse(
+                    lake,
+                    kept,
+                    *rows,
+                    (first_page, reply),
+                    (&mut queue, session),
+                ),
                 Ok(Ran::Done { rows }) => {
                     reply.send(Ok(Outcome::Done { rows })).ok();
                     None
@@ -281,9 +301,8 @@ fn browse(
     lake: &Lake,
     kept: &Kept,
     mut rows: OpenRows<'_>,
-    first_page: u32,
-    reply: oneshot::Sender<Result<Outcome, Error>>,
-    queue: &mut mpsc::Receiver<Request>,
+    (first_page, reply): (u32, oneshot::Sender<Result<Outcome, Error>>),
+    (queue, session): (&mut mpsc::Receiver<Request>, &Session),
 ) -> Option<Request> {
     let first = match rows.fetch(0, first_page) {
         Ok(first) => first,
@@ -298,7 +317,7 @@ fn browse(
         len: rows.known_len(),
     };
     reply.send(Ok(Outcome::Rows(open))).ok();
-    while let Some(request) = queue.blocking_recv() {
+    while let Some(request) = session.next(queue) {
         match request {
             Request::Fetch {
                 start,
@@ -622,11 +641,13 @@ fn import(
             type_name,
         })
         .collect();
+    let key: Vec<&str> = plan.key.iter().map(|column| &**column).collect();
     let borrowed = sequelizer_lake::import::Plan {
         schema: &plan.schema,
         table: &plan.table,
         columns: &columns,
         create: plan.create,
+        key: &key,
     };
     let (batches, mut queue) = mpsc::channel(2);
     std::thread::scope(|scope| {

@@ -95,7 +95,11 @@ const ICONS: &[(&str, &str)] = &[
 
 /// The engines' own logos, kept apart from the icons: they are not
 /// Phosphor's and no [`Icon`] names them (see [`engine_logo`]).
-const ENGINES: &[(&str, &str)] = &[icon!("engine-postgres.svg"), icon!("engine-ducklake.svg")];
+const ENGINES: &[(&str, &str)] = &[
+    icon!("engine-postgres.svg"),
+    icon!("engine-ducklake.svg"),
+    icon!("engine-duckdb.svg"),
+];
 
 /// The icons by name, so a missing one is a compile error, not a blank.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

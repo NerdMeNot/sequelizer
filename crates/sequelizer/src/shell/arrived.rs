@@ -720,7 +720,7 @@ impl ArrivedView {
         };
         let list = (!others.is_empty()).then(|| {
             card(palette)
-                .child(list_head("Also on this server", false, palette))
+                .child(list_head("Also on this server", (false, false), palette))
                 .children(others.iter().enumerate().map(|(i, other)| {
                     let name = Box::clone(&other.name);
                     let selector = format!("elsewhere-{name}");
@@ -1195,7 +1195,7 @@ fn figure(text: String) -> Div {
         .child(text)
 }
 
-fn list_head(title: &'static str, figures: bool, palette: &Palette) -> Div {
+fn list_head(title: &'static str, (rows, sizes): (bool, bool), palette: &Palette) -> Div {
     div()
         .h(px(CARD_HEAD))
         .flex_none()
@@ -1206,10 +1206,8 @@ fn list_head(title: &'static str, figures: bool, palette: &Palette) -> Div {
         .small()
         .text_color(rgb(palette.muted))
         .child(div().flex_1().child(title))
-        .when(figures, |head| {
-            head.child(figure("Rows, about".to_owned()))
-                .child(figure("Size".to_owned()))
-        })
+        .children(rows.then(|| figure("Rows, about".to_owned())))
+        .children(sizes.then(|| figure("Size".to_owned())))
 }
 
 fn list_row(id: (&'static str, usize), palette: &Palette) -> gpui::Stateful<Div> {
@@ -1242,8 +1240,16 @@ fn table_list(
     } else {
         SCHEMA
     };
-    let by_use = arrival.by_use();
-    let measure = |table: &Listed| if by_use { table.reads } else { table.bytes };
+    let sized = arrival.is_sized();
+    let measure = |table: &Listed| {
+        if arrival.by_use() {
+            table.reads
+        } else if sized {
+            table.bytes
+        } else {
+            table.rows.unwrap_or_default()
+        }
+    };
     let most = arrival
         .listed
         .iter()
@@ -1252,7 +1258,7 @@ fn table_list(
         .unwrap_or_default()
         .max(1);
     card(palette)
-        .child(list_head(title, true, palette))
+        .child(list_head(title, (true, sized), palette))
         .children(tables.iter().enumerate().map(|(i, table)| {
             let share = units::fraction(measure(table), most);
             let first = i == 0 && table.readable;
@@ -1289,7 +1295,7 @@ fn table_list(
             .child(figure(
                 table.rows.map_or_else(|| "–".to_owned(), units::compact),
             ))
-            .child(figure(units::bytes(table.bytes)));
+            .children(sized.then(|| figure(units::bytes(table.bytes))));
             if table.readable {
                 // The event's own copies of the name.
                 let (schema, name) = (Box::clone(&table.schema), Box::clone(&table.name));
@@ -1355,10 +1361,20 @@ fn schema_list(
     cx: &Context<ArrivedView>,
 ) -> AnyElement {
     let by_use = schemas.iter().any(|schema| schema.reads > 0);
-    let measure = |schema: &Held| if by_use { schema.reads } else { schema.bytes };
+    // An engine that keeps no size of each table is told by its rows.
+    let sized = schemas.iter().any(|schema| schema.bytes > 0);
+    let measure = |schema: &Held| {
+        if by_use {
+            schema.reads
+        } else if sized {
+            schema.bytes
+        } else {
+            schema.rows.unwrap_or_default()
+        }
+    };
     let most = schemas.iter().map(measure).max().unwrap_or(1).max(1);
     card(palette)
-        .child(list_head("By schema", true, palette))
+        .child(list_head("By schema", (true, sized), palette))
         .children(schemas.iter().enumerate().map(|(i, schema)| {
             let open = schema.readable > 0;
             let row = list_row(("schema", i), palette)
@@ -1393,7 +1409,7 @@ fn schema_list(
                 .child(figure(
                     schema.rows.map_or_else(|| "–".to_owned(), units::compact),
                 ))
-                .child(figure(units::bytes(schema.bytes)));
+                .children(sized.then(|| figure(units::bytes(schema.bytes))));
             if open {
                 // The event's own copy of the name.
                 let name = Box::clone(&schema.name);

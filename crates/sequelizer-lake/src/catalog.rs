@@ -1,4 +1,4 @@
-//! What is in a lake: its schemas, tables, views and macros, each table's
+//! What is in a lake or a file: its schemas, tables, views and macros, each table's
 //! columns, sizes and figures. All of it from the catalog; no file of the
 //! lake's is read, except by [`Lake::profile`].
 
@@ -18,7 +18,7 @@ use sequelizer_engine::{Listing, Object, Schema};
 
 use crate::rows::{described, read_text};
 use crate::sql::{literal, name};
-use crate::{Lake, Result};
+use crate::{Holds, Lake, Result};
 
 /// One row of a catalog read.
 pub(crate) type Row = Box<[Option<Box<str>>]>;
@@ -59,9 +59,12 @@ impl Lake {
 
     /// Something that differs once the lake's structure does.
     pub fn fingerprint(&self) -> Result<Box<str>> {
+        if !self.is_lake() {
+            return self.file_fingerprint();
+        }
         let sql = format!(
             "SELECT schema_version FROM {}.ducklake_snapshot ORDER BY snapshot_id DESC LIMIT 1",
-            self.meta
+            self.meta()?
         );
         Ok(self
             .read(&sql, 1)?
@@ -74,7 +77,7 @@ impl Lake {
     pub(crate) fn newest_snapshot(&self) -> Result<Box<str>> {
         let sql = format!(
             "SELECT max(snapshot_id) FROM {}.ducklake_snapshot",
-            self.meta
+            self.meta()?
         );
         Ok(self
             .read(&sql, 1)?
@@ -114,7 +117,11 @@ impl Lake {
                          function_name || '(' || array_to_string(parameters, ', ') || ')', \
                          'function', NULL, NULL \
                        FROM duckdb_functions() \
-                       WHERE database_name = {lake} AND NOT internal"
+                       WHERE database_name = {lake} AND NOT internal \
+                     UNION ALL SELECT schema_name, sequence_name, 'sequence', NULL, NULL \
+                       FROM duckdb_sequences() WHERE database_name = {lake} \
+                     UNION ALL SELECT schema_name, type_name, 'type', NULL, NULL \
+                       FROM duckdb_types() WHERE database_name = {lake} AND NOT internal"
                 ),
                 4,
             )?
@@ -140,7 +147,12 @@ impl Lake {
 
     /// Each table's files, in bytes.
     fn sizes(&self) -> Result<BTreeMap<TableName, u64>> {
-        let meta = &self.meta;
+        if !self.is_lake() {
+            // A file says what a table takes a block at a time: read for
+            // the one looked at, not for all.
+            return Ok(BTreeMap::new());
+        }
+        let meta = self.meta()?;
         Ok(self
             .read(
                 &format!(
@@ -186,6 +198,7 @@ impl Lake {
                 });
         }
         let mut views = 0;
+        let mut references = self.all_references()?;
         let tables = self
             .read(
                 &format!(
@@ -212,7 +225,11 @@ impl Lake {
                         .remove(&(schema.into(), table.into()))
                         .unwrap_or_default()
                 };
-                let described = Described::new(Name::new(schema, table), columns);
+                let described = Described::new(Name::new(schema, table), columns).with_references(
+                    references
+                        .remove(&(schema.into(), table.into()))
+                        .unwrap_or_default(),
+                );
                 let described = match owned(row, 2) {
                     Some(comment) => described.with_comment(&comment),
                     None => described,
@@ -296,7 +313,10 @@ impl Lake {
             })
             .collect();
         let tables = u64::try_from(listed.len()).unwrap_or(u64::MAX);
-        let bytes = listed.iter().map(|table| table.bytes).sum();
+        let bytes = match &self.holds {
+            Holds::Lake { .. } => listed.iter().map(|table| table.bytes).sum(),
+            Holds::File(path) => Self::file_bytes(path),
+        };
         // Rows kept in the catalog itself have no files yet.
         listed.sort_by(|a, b| (b.bytes, b.rows, &a.name).cmp(&(a.bytes, a.rows, &b.name)));
         listed.truncate(LISTED);
@@ -332,7 +352,8 @@ impl Lake {
             .into_iter()
             .map(|figure| (figure.column, figure.nulls))
             .collect();
-        let columns = self
+        let generated = self.generated(schema, table)?;
+        let columns: Vec<ColumnDetail> = self
             .read(
                 &format!(
                     "SELECT column_name, data_type, is_nullable, column_default, comment \
@@ -347,7 +368,16 @@ impl Lake {
                 nullable: text(row, 2) == "true",
                 default: owned(row, 3)
                     .filter(|default| !default.eq_ignore_ascii_case("NULL"))
-                    .map(ColumnDefault::Expression),
+                    .map(|expression| {
+                        if generated.iter().any(|column| **column == *text(row, 0)) {
+                            ColumnDefault::Generated {
+                                expression: crate::file::uncast(&expression, text(row, 1)).into(),
+                                stored: false,
+                            }
+                        } else {
+                            ColumnDefault::Expression(expression)
+                        }
+                    }),
                 comment: owned(row, 4),
                 // The catalog says whether there are any, not how many.
                 null_fraction: match nulls.get(text(row, 0)) {
@@ -359,8 +389,15 @@ impl Lake {
                 updatable: true,
             })
             .collect();
-        let partitioned = !self.partitions(schema, table)?.is_empty();
-        let bytes = self.files_bytes(schema, table)?;
+        let (partitioned, bytes) = if self.is_lake() {
+            (
+                !self.partitions(schema, table)?.is_empty(),
+                self.files_bytes(schema, table)?,
+            )
+        } else {
+            (false, self.table_bytes(schema, table)?)
+        };
+        let keys = self.keys(schema, table)?;
         Ok(Some(TableDetails {
             about: About {
                 owner: "".into(),
@@ -382,10 +419,10 @@ impl Lake {
                 tablespace: None,
             },
             columns,
-            constraints: Vec::new(),
-            indexes: Vec::new(),
-            points_to: Vec::new(),
-            pointed_from: Vec::new(),
+            constraints: keys.constraints,
+            indexes: keys.indexes,
+            points_to: keys.points_to,
+            pointed_from: keys.pointed_from,
             triggers: Vec::new(),
             row_security: false,
             writes: Writes {
@@ -450,6 +487,8 @@ impl Lake {
                     .first()
                     .map(|row| ObjectDetails::Function(macro_of(object, row))))
             }
+            ObjectKind::Sequence => Ok(Some(self.sequences(schema)?)),
+            ObjectKind::Type => self.made_type(schema, object),
             _ => Ok(None),
         }
     }
@@ -472,7 +511,10 @@ impl Lake {
 
     /// What the catalog keeps of a table's columns.
     fn figures(&self, schema: &str, table: &str) -> Result<Vec<Figure>> {
-        let meta = &self.meta;
+        if !self.is_lake() {
+            return Ok(Vec::new());
+        }
+        let meta = self.meta()?;
         let sql = format!(
             "SELECT c.column_name, s.contains_null, s.min_value, s.max_value \
              FROM {meta}.ducklake_table_column_stats s \

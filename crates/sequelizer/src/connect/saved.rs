@@ -171,6 +171,7 @@ fn kept(saved: &SavedConnection) -> ConnectionSettings<'_> {
         replica: saved.replica,
         password: &PasswordFrom::System,
         lake: saved.lake.as_ref(),
+        file: saved.file.as_deref(),
     }
 }
 
@@ -1069,13 +1070,19 @@ fn details(saved: &SavedConnection, palette: &Palette) -> Div {
             false,
         )
     });
+    let with = if saved.file.is_some() {
+        "Opened with"
+    } else {
+        "Server"
+    };
     let opened = match server {
-        Some(server) => fact("Server", server, false, false),
-        None => fact("Server", "Not opened yet".to_owned(), false, true),
+        Some(server) => fact(with, server, false, false),
+        None => fact(with, "Not opened yet".to_owned(), false, true),
     };
     // A lake says how its files are reached where a server has a tunnel.
     let through = match (&saved.lake, tunnel) {
-        (Some(lake), _) => match &lake.keys {
+        _ if saved.file.is_some() => None,
+        (Some(lake), _) => Some(match &lake.keys {
             Some(keys) => fact(
                 "Its files",
                 keys.store.display_name().to_owned(),
@@ -1083,17 +1090,16 @@ fn details(saved: &SavedConnection, palette: &Palette) -> Div {
                 false,
             ),
             None => fact("Its files", "No key needed".to_owned(), false, true),
-        },
-        (None, Some(tunnel)) => fact("SSH tunnel", tunnel, true, false),
-        (None, None) => fact("SSH tunnel", "None".to_owned(), false, true),
+        }),
+        (None, Some(tunnel)) => Some(fact("SSH tunnel", tunnel, true, false)),
+        (None, None) => Some(fact("SSH tunnel", "None".to_owned(), false, true)),
     };
-    let file = saved.lake.as_ref().and_then(|lake| lake.catalog.path());
-    let (left, right) = match file {
+    let (left, right) = match saved.path() {
         Some(path) => (
             column()
                 .children(lists)
                 .child(fact("File", path.to_owned(), true, false)),
-            column().child(through).child(opened),
+            column().children(through).child(opened),
         ),
         None => (
             column()
@@ -1109,7 +1115,7 @@ fn details(saved: &SavedConnection, palette: &Palette) -> Div {
                 .child(fact("Password", password.to_owned(), false, false)),
             column()
                 .child(fact("Encryption", encryption.to_owned(), false, false))
-                .child(through)
+                .children(through)
                 .child(opened),
         ),
     };
@@ -1145,6 +1151,9 @@ fn tile(palette: &Palette, on: bool) -> Div {
 /// Where `saved` goes, as a URL, or a lake as `ATTACH` takes it; never
 /// with a password.
 fn url(saved: &SavedConnection) -> String {
+    if let Some(path) = &saved.file {
+        return format!("{}:{path}", saved.engine.url_scheme());
+    }
     match saved.lake.as_ref().map(|lake| &lake.catalog) {
         Some(LakeCatalog::DuckDb { path }) => return format!("ducklake:{path}"),
         Some(LakeCatalog::Sqlite { path }) => return format!("ducklake:sqlite:{path}"),

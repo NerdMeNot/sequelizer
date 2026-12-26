@@ -10,7 +10,7 @@ use sequelizer_engine::trouble::Trouble;
 
 use crate::catalog::{Row, number, text};
 use crate::sql::literal;
-use crate::{Lake, Result};
+use crate::{Error, Holds, Lake, Result};
 
 /// The catalog as it is now.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -120,14 +120,14 @@ impl Lake {
     /// The catalog as it is now. `trouble` is the statement that asks a
     /// PostgreSQL server what [`Trouble`] holds.
     pub fn catalog_now(&self, trouble: &str) -> Result<CatalogNow> {
-        let (attached, schema) = match &self.listed {
+        let Holds::Lake { meta, listed } = &self.holds else {
+            return Err(Error::Unexpected("only a lake has a catalog".into()));
+        };
+        let (attached, schema) = match listed {
             Listed::Server { attached, schema } => (attached, schema),
             Listed::File(path) => {
                 let started = Instant::now();
-                self.read(
-                    &format!("SELECT count(*) FROM {}.ducklake_metadata", self.meta),
-                    1,
-                )?;
+                self.read(&format!("SELECT count(*) FROM {meta}.ducklake_metadata"), 1)?;
                 return Ok(CatalogNow {
                     answered_in: started.elapsed(),
                     // Gone since it answered: nothing to measure.
@@ -163,7 +163,11 @@ impl Lake {
     /// Whether something on the catalog's server needs a person, by the
     /// statement `sql`; `None` for a file, which nobody waits for.
     pub fn trouble(&self, sql: &str) -> Result<Option<Trouble>> {
-        let Listed::Server { attached, .. } = &self.listed else {
+        let Holds::Lake {
+            listed: Listed::Server { attached, .. },
+            ..
+        } = &self.holds
+        else {
             return Ok(None);
         };
         let read = self.on_server(attached, sql, 4)?;
@@ -183,7 +187,13 @@ impl Lake {
     /// Whether its catalog is on a server, which others use too.
     #[must_use]
     pub const fn is_on_server(&self) -> bool {
-        matches!(self.listed, Listed::Server { .. })
+        matches!(
+            self.holds,
+            Holds::Lake {
+                listed: Listed::Server { .. },
+                ..
+            }
+        )
     }
 
     /// Asks the catalog's own server, in its own SQL.

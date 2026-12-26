@@ -49,11 +49,11 @@ use gpui::{
 };
 use sequelizer_ai::{Call, Cause, Conversation, Gateway, Group, Spend, Tool, Trouble};
 use sequelizer_context::fits::{self, Choice};
-use sequelizer_context::{Brief, Budget, Catalog, Known, Name, Reads, ToolSpec};
+use sequelizer_context::{Behind, Brief, Budget, Catalog, Known, Name, Reads, ToolSpec};
 use sequelizer_engine::monitor::Held;
 use sequelizer_engine::result::Limits;
 use sequelizer_engine::{
-    AiAccess, AiPrivacy, AiScope, Capabilities, Marked, Personal, Protection, Running,
+    AiAccess, AiPrivacy, AiScope, Capabilities, Dialect, Marked, Personal, Protection, Running,
 };
 use sequelizer_sql::blanks;
 use sequelizer_store::{
@@ -1705,6 +1705,15 @@ fn knew(knowledge: &[Known<'_>], used: &[sequelizer_context::Used]) -> Vec<Trace
         .collect()
 }
 
+/// What the model is told is behind a connection.
+pub(super) fn behind(can: Capabilities) -> Behind {
+    match can.dialect {
+        Dialect::DuckDb if can.snapshots => Behind::Lake,
+        Dialect::DuckDb => Behind::DuckDbFile,
+        Dialect::Postgres | Dialect::Sqlite => Behind::Server,
+    }
+}
+
 /// What people wrote, as the brief takes it: the database's own text,
 /// and each table's.
 pub(super) fn known(written: &[Written]) -> (Option<&str>, Vec<Known<'_>>) {
@@ -2134,7 +2143,7 @@ fn prepare(
     let brief = Brief {
         engine: &place.engine,
         database: &place.database,
-        lake: place.connection.capabilities().snapshots,
+        on: behind(place.connection.capabilities()),
         environment: place.environment.as_ref().map(|e| &*e.name),
         reads,
         looking_at: &tray,

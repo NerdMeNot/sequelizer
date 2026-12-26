@@ -125,6 +125,24 @@ pub fn plainly(problem: ConnectProblem, target: &Target, message: &str) -> Strin
             target.place()
         );
     }
+    if let Some(file) = &target.file {
+        let name = file.engine.display_name();
+        let path = &file.path;
+        match problem {
+            ConnectProblem::NoFile => {
+                return format!(
+                    "There’s no file at {path}. It may have been moved or renamed: Edit says where it is now."
+                );
+            }
+            ConnectProblem::NotThatFile => {
+                return format!("{path} isn’t a {name} database.");
+            }
+            ConnectProblem::HeldElsewhere => {
+                return format!("Another app has {path} open. Close it there, then try again.");
+            }
+            _ => {}
+        }
+    }
     match problem {
         ConnectProblem::UnknownHost => format!(
             "There’s no server called {host} that this Mac can find. Check its name, or whether you need a VPN."
@@ -191,8 +209,16 @@ pub fn explain(problem: ConnectProblem) -> (String, &'static str) {
             "Nothing in that place is a DuckLake. Check where the catalog is, or make a new lake there.",
         ),
         ConnectProblem::HeldElsewhere => (
-            "Another program has this lake open".into(),
-            "A lake listed in a DuckDB file is open in one program at a time. Close it there, then try again. One listed in PostgreSQL can be shared.",
+            "Another program has it open".into(),
+            "A DuckDB file is open in one program at a time. Close it there, then try again. A lake can be listed in PostgreSQL instead, and shared.",
+        ),
+        ConnectProblem::NoFile => (
+            "There’s no file there".into(),
+            "Check where it is, or make a new database there.",
+        ),
+        ConnectProblem::NotThatFile => (
+            "That file is something else".into(),
+            "It isn’t a database of the engine picked, or it is damaged.",
         ),
         ConnectProblem::FilesRefused => (
             "The files wouldn’t open with that key".into(),

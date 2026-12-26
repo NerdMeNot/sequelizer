@@ -57,6 +57,8 @@ pub struct Who {
     pub bastion: Option<(Box<str>, u16)>,
     /// For a lake: its catalog, and the store its files are in.
     pub lake: Option<(Box<str>, Box<str>)>,
+    /// The file, for a database that is one.
+    pub file: Option<Box<str>>,
 }
 
 impl Who {
@@ -79,12 +81,15 @@ impl Who {
                 );
                 (catalog.into(), files.into())
             }),
+            file: target.file.as_ref().map(|file| file.path.clone()),
         }
     }
 
     /// The stages connecting there takes.
     const fn stages(&self) -> &'static [Stage] {
-        if self.lake.is_some() {
+        if self.file.is_some() {
+            &[Stage::File]
+        } else if self.lake.is_some() {
             &[Stage::Catalog, Stage::Files]
         } else if self.bastion.is_some() {
             &[
@@ -107,9 +112,10 @@ impl Who {
 
     /// What is being connected to, in a line.
     fn place(&self) -> String {
-        match &self.lake {
-            Some((catalog, _)) => format!("Opening {catalog}"),
-            None => format!("Connecting to {}:{} as {}", self.host, self.port, self.user),
+        match (&self.file, &self.lake) {
+            (Some(file), _) => format!("Opening {file}"),
+            (None, Some((catalog, _))) => format!("Opening {catalog}"),
+            (None, None) => format!("Connecting to {}:{} as {}", self.host, self.port, self.user),
         }
     }
 }
@@ -144,6 +150,8 @@ enum Stage {
     /// A lake's.
     Catalog,
     Files,
+    /// A database's own.
+    File,
 }
 
 impl Stage {
@@ -153,7 +161,7 @@ impl Stage {
             (Self::Reach, true) => &[Step::Tcp],
             (Self::Reach, false) => &[Step::Dns, Step::Tcp],
             (Self::Encrypt, _) => &[Step::Tls],
-            (Self::Catalog, _) => &[Step::Catalog],
+            (Self::Catalog | Self::File, _) => &[Step::Catalog],
             (Self::Files, _) => &[Step::Files],
             (Self::SignIn, _) => &[Step::SignIn],
             (Self::Inside, _) => &[
@@ -176,6 +184,7 @@ impl Stage {
             Self::Encrypt => "Encrypting".to_owned(),
             Self::SignIn => format!("Signing in as {}", who.user),
             Self::Inside => "Reading what’s inside".to_owned(),
+            Self::File => format!("Opening {}", who.file.as_deref().unwrap_or_default()),
             Self::Catalog => format!("Opening {}", who.of_lake().0),
             Self::Files => format!("Reaching {}", who.of_lake().1),
         }
@@ -194,6 +203,7 @@ impl Stage {
             Self::Encrypt => format!("Encrypted with {}", found.detail),
             Self::SignIn => format!("Signed in as {}", who.user),
             Self::Inside => "Read what’s inside".to_owned(),
+            Self::File => format!("Opened {}", who.file.as_deref().unwrap_or_default()),
             Self::Catalog => format!("Opened {}", who.of_lake().0),
             Self::Files => format!("Reached {}", who.of_lake().1),
         }
@@ -408,12 +418,13 @@ impl Render for Check {
                     .flex_col()
                     .gap(px(S1))
                     .child(explain(*problem).1)
-                    .child(
+                    // The server's own words, where they say more.
+                    .children((*problem != ConnectProblem::NoFile).then(|| {
                         div()
                             .mono()
                             .text_color(rgb(palette.muted))
-                            .child(SharedString::from(message.to_string())),
-                    )
+                            .child(SharedString::from(message.to_string()))
+                    }))
                     .children(self.trust(palette, cx))
                     .into_any_element(),
             ),
@@ -528,6 +539,7 @@ mod tests {
             user: "app_user".into(),
             bastion: bastion.then(|| ("bastion.example.com".into(), 22)),
             lake: None,
+            file: None,
         }
     }
 

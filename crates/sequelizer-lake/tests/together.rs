@@ -7,10 +7,10 @@
 
 mod common;
 
-use common::{open, shop};
+use common::{Folder, open, shop};
 use sequelizer_engine::result::Limits;
 use sequelizer_engine::{AiAccess, AiScope, Marked, Personal};
-use sequelizer_lake::{Address, AiLake, Catalog, Lake, Ran, Reading, Storage};
+use sequelizer_lake::{Address, AiLake, Catalog, Lake, Opening, Ran, Reading, Storage};
 
 fn count(lake: &Lake) -> u64 {
     match lake.run("FROM sales.orders").unwrap() {
@@ -34,6 +34,35 @@ fn windows_on_one_file_see_each_others_changes() {
     assert_eq!(count(&two), 9_990);
     drop(two);
     assert_eq!(count(&open(&folder)), 9_990);
+}
+
+/// A catalog just made is the same file afterwards, though a link leads to
+/// its folder (as `/tmp` is one on a Mac): opened twice, not in two
+/// `DuckDB`s.
+#[test]
+fn a_lake_just_made_is_opened_again_as_the_same_one() {
+    let folder = Folder::new();
+    let linked = folder.path().join("linked");
+    std::fs::create_dir(folder.path().join("real")).unwrap();
+    std::os::unix::fs::symlink(folder.path().join("real"), &linked).unwrap();
+    let path = linked.join("new.ducklake").to_string_lossy().into_owned();
+    let files = folder.path().join("files").to_string_lossy().into_owned();
+    let address = Address {
+        catalog: Catalog::DuckDb { path: &path },
+        storage: Storage::Plain,
+    };
+    let making = Opening {
+        make: Some(&files),
+        ..Opening::default()
+    };
+    let one = Lake::open(&address, making).unwrap();
+    let two = Lake::open(&address, Opening::default()).unwrap();
+    one.run("CREATE SCHEMA sales").unwrap();
+    one.run("CREATE TABLE sales.orders AS SELECT 1 AS id")
+        .unwrap();
+    assert_eq!(count(&two), 1);
+    one.run("INSERT INTO sales.orders VALUES (2)").unwrap();
+    assert_eq!(count(&two), 2);
 }
 
 #[test]

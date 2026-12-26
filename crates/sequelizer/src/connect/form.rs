@@ -24,10 +24,13 @@ use sequelizer_store::{
     ConnectionSettings, Environment, Joining, KeptFile, PasswordFrom, SavedConnection, TlsFiles,
 };
 
+use super::file::{FileFields, file_address};
 use super::lake::{LakeFields, address_hint};
 use super::steps::{Check, CheckEvent, Who};
 use super::{files, guess};
-use crate::db::{self, Connection, Credentials, LakeTarget, Password, Target, TlsCopies};
+use crate::db::{
+    self, Connection, Credentials, FileTarget, LakeTarget, Password, Target, TlsCopies,
+};
 use crate::field::{FieldEvent, TextField};
 use crate::io::Io;
 use crate::local::Local;
@@ -193,6 +196,7 @@ pub struct Form {
     pub(super) user: Entity<TextField>,
     /// What a lake needs besides.
     pub(super) lake: LakeFields,
+    pub(super) file: FileFields,
     pub(super) password: Entity<TextField>,
     /// Kept by Sequelizer once the server accepts it, or asked each time.
     pub(super) password_from: PasswordFrom,
@@ -255,6 +259,7 @@ struct Typed {
     password: PasswordFrom,
     files: TlsFiles,
     lake: Option<LakeTarget>,
+    file: Option<FileTarget>,
 }
 
 impl Typed {
@@ -278,6 +283,7 @@ impl Typed {
             replica: self.replica,
             password: &self.password,
             lake: self.lake.as_ref().map(|lake| &lake.place),
+            file: self.file.as_ref().map(|file| &*file.path),
         }
     }
 
@@ -296,6 +302,7 @@ impl Typed {
             route: self.route.clone(),
             trusted_hosts: Box::default(),
             lake: self.lake.clone().map(Arc::new),
+            file: self.file.clone(),
             tls_files: TlsCopies {
                 saved: None,
                 ca: self.files.ca.as_ref().map(bytes),
@@ -309,6 +316,9 @@ impl EventEmitter<FormEvent> for Form {}
 
 impl Focusable for Form {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
+        if self.is_one_file() {
+            return self.file.path.read(cx).focus_handle(cx);
+        }
         match self.tab {
             Tab::Url => self.url.read(cx).focus_handle(cx),
             Tab::Details if self.is_file() => self.lake.path.read(cx).focus_handle(cx),
@@ -323,6 +333,12 @@ impl std::fmt::Debug for Form {
             .field("editing", &self.editing.as_ref().map(|s| s.id))
             .finish_non_exhaustive()
     }
+}
+
+/// The field an address is pasted in.
+fn address_field(engine: Engine, cx: &mut App) -> Entity<TextField> {
+    let hint = address_hint(engine);
+    cx.new(|cx| TextField::new("", cx).mono().with_placeholder(hint))
 }
 
 /// A field for plain text.
@@ -369,11 +385,7 @@ impl Form {
         let engine = editing.as_ref().map_or(Engine::Postgres, |s| s.engine);
         let saved = editing.as_ref();
         let port = saved.map_or_else(String::new, |s| s.port.to_string());
-        let url = cx.new(|cx| {
-            TextField::new("", cx)
-                .mono()
-                .with_placeholder(address_hint(engine))
-        });
+        let url = address_field(engine, cx);
         let name = plain(saved.map_or("", |s| &s.name), "", cx);
         let host = plain(saved.map_or("", |s| &s.host), "", cx);
         let port = plain(&port, "5432", cx);
@@ -386,6 +398,7 @@ impl Form {
         let key = Key::of(route);
         let via = route.map_or(Via::Direct, |_| Via::Bastion);
         let lake = LakeFields::new(saved, cx);
+        let file = FileFields::new(saved, engine, cx);
         let env_query = plain("", "Find or add an environment", cx);
 
         let subscriptions = Self::listen(
@@ -402,7 +415,8 @@ impl Form {
                 &ssh_passphrase,
             ]
             .into_iter()
-            .chain(lake.fields()),
+            .chain(lake.fields())
+            .chain([&file.path]),
             &url,
             &env_query,
             cx,
@@ -455,6 +469,7 @@ impl Form {
             database,
             user,
             lake,
+            file,
             password,
             via,
             bastion,
@@ -647,7 +662,18 @@ impl Form {
         if text.is_empty() {
             return self.edited(cx);
         }
-        // A lake's address says so itself, whichever engine was picked.
+        // A file, or a lake's address, says so itself, whichever engine
+        // was picked.
+        if let Some((engine, path)) = file_address(&text).filter(|_| !self.is_edit()) {
+            self.url.update(cx, |field, cx| field.set_text("", cx));
+            self.pick_engine(engine, cx);
+            self.file
+                .path
+                .update(cx, |field, cx| field.set_text(path, cx));
+            // The field it was typed in is gone.
+            self.file.wants_keyboard = true;
+            return self.edited(cx);
+        }
         if let Some(pasted) = sequelizer_lake::read_address(&text) {
             if !self.is_edit() {
                 self.engine = Engine::DuckLake;
@@ -711,7 +737,9 @@ impl Form {
             || [&self.host, &self.database, &self.user]
                 .into_iter()
                 .all(|field| !field.read(cx).text().trim().is_empty());
-        server && (!self.is_lake() || self.lake_filled(cx))
+        server
+            && (!self.is_lake() || self.lake_filled(cx))
+            && (!self.is_one_file() || !self.file.text(cx).is_empty())
     }
 
     /// The form as settings, or why it cannot be used yet.
@@ -722,6 +750,7 @@ impl Form {
         } else {
             None
         };
+        let file = self.file_target(cx)?;
         let (host, database, user) = if self.is_file() {
             (Box::from(""), self.called(cx).into(), Box::from(""))
         } else {
@@ -781,7 +810,7 @@ impl Form {
             environment: self.environment.clone(),
             ai_access,
             // No tunnel to a lake's catalog yet.
-            route: if self.is_lake() {
+            route: if self.is_lake() || self.is_file() {
                 None
             } else {
                 self.route(cx)?
@@ -795,6 +824,7 @@ impl Form {
                 client_cert: self.client.as_ref().map(|c| c.cert.clone()),
             },
             lake,
+            file,
         })
     }
 

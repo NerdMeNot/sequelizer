@@ -13,9 +13,9 @@ use sequelizer_engine::plan::Explain;
 use sequelizer_engine::result::Limits;
 use sequelizer_engine::{AiAccess, AiVerdict, Dialect, StatementKind};
 
-use crate::ai::{SOURCES, refused, within_time};
+use crate::ai::{may_read, refused, within_time};
 use crate::plan::{Node, nodes};
-use crate::sql::body;
+use crate::sql::{body, first_word};
 use crate::{Lake, Result};
 
 /// What to do with a write once it is checked.
@@ -54,7 +54,7 @@ impl Lake {
             return Err(not_a_write());
         }
         let sql = body(sql);
-        let write = written(&nodes(&self.person, sql, Explain::Plan)?.steps)?;
+        let write = self.written(sql, &nodes(&self.person, sql, Explain::Plan)?.steps)?;
         if finish == Finish::PlanOnly {
             return Ok(Wrote { write, rows: 0 });
         }
@@ -96,52 +96,60 @@ fn not_a_write() -> crate::Error {
     )
 }
 
-/// What a plan says the statement changes, or why it isn't a write.
-fn written(steps: &[Node]) -> Result<Write> {
-    let has = |name: &str| steps.iter().any(|step| *step.name == *name);
-    let operation = match steps.first().map(|step| &*step.name) {
-        // An update is planned as an insert over the rows it takes away.
-        Some("DUCKLAKE_INSERT") if has("DUCKLAKE_UPDATE") => "Update",
-        Some("DUCKLAKE_INSERT") => "Insert",
-        Some("DUCKLAKE_UPDATE") => "Update",
-        Some("DUCKLAKE_DELETE") => "Delete",
-        Some("MERGE_INTO") => "Merge",
-        _ => return Err(not_a_write()),
-    };
-    for (at, step) in steps.iter().enumerate() {
-        let is_leaf = steps
-            .get(at + 1)
-            .is_none_or(|next| next.depth <= step.depth);
-        if is_leaf && !SOURCES.contains(&&*step.name) && &*step.name != "MERGE_ACTION_SOURCE" {
-            return Err(refused(format!(
-                "the write reads through {}, outside the lake: run it yourself if you mean to",
-                step.name.to_ascii_lowercase()
-            )));
+impl Lake {
+    /// What a plan says the statement changes, or why it isn't a write.
+    fn written(&self, sql: &str, steps: &[Node]) -> Result<Write> {
+        let has = |name: &str| steps.iter().any(|step| *step.name == *name);
+        let operation = match steps.first().map(|step| &*step.name) {
+            // An update is planned as an insert over the rows it takes away.
+            Some("DUCKLAKE_INSERT") if has("DUCKLAKE_UPDATE") => "Update",
+            Some("DUCKLAKE_INSERT") => "Insert",
+            Some("DUCKLAKE_UPDATE" | "UPDATE") => "Update",
+            Some("DUCKLAKE_DELETE" | "DELETE") => "Delete",
+            // An insert that may meet rows there already is planned as one.
+            Some("INSERT" | "BATCH_INSERT" | "MERGE_INTO") if first_word(sql) != "MERGE" => {
+                "Insert"
+            }
+            Some("MERGE_INTO") => "Merge",
+            _ => return Err(not_a_write()),
+        };
+        for (at, step) in steps.iter().enumerate() {
+            let is_leaf = steps
+                .get(at + 1)
+                .is_none_or(|next| next.depth <= step.depth);
+            if is_leaf && !may_read(self, &step.name) && &*step.name != "MERGE_ACTION_SOURCE" {
+                return Err(refused(format!(
+                    "the write reads through {}, outside the lake: run it yourself if you mean to",
+                    step.name.to_ascii_lowercase()
+                )));
+            }
         }
-    }
-    let table = steps
-        .iter()
-        .find_map(|step| step.extra("Table Name").next())
-        .unwrap_or_default();
-    let estimate = steps
-        .iter()
-        .find_map(|step| step.extra("Estimated Cardinality").next())
-        .and_then(|rows| rows.parse().ok());
-    Ok(Write {
-        operation: operation.into(),
-        table: table.into(),
-        estimate,
-        plan: steps
+        // A file's plan doesn't name what it changes; the statement does.
+        let named = || sequelizer_sql::changed_table(Dialect::DuckDb, sql);
+        let table = steps
             .iter()
-            .map(|step| {
-                format!(
-                    "{:indent$}{}",
-                    "",
-                    step.name.to_ascii_lowercase().replace('_', " "),
-                    indent = step.depth * 2
-                )
-                .into()
-            })
-            .collect(),
-    })
+            .find_map(|step| step.extra("Table Name").next())
+            .map_or_else(|| named().unwrap_or_default(), Box::from);
+        let estimate = steps
+            .iter()
+            .find_map(|step| step.extra("Estimated Cardinality").next())
+            .and_then(|rows| rows.parse().ok());
+        Ok(Write {
+            operation: operation.into(),
+            table,
+            estimate,
+            plan: steps
+                .iter()
+                .map(|step| {
+                    format!(
+                        "{:indent$}{}",
+                        "",
+                        step.name.to_ascii_lowercase().replace('_', " "),
+                        indent = step.depth * 2
+                    )
+                    .into()
+                })
+                .collect(),
+        })
+    }
 }

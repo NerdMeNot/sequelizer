@@ -62,6 +62,7 @@ fn an_import_puts_in_what_fits_and_says_what_did_not() {
         table: "customers",
         columns: &CUSTOMERS,
         create: false,
+        key: &[],
     };
     let records = || {
         vec![
@@ -110,6 +111,7 @@ fn an_import_makes_its_table_and_can_be_stopped() {
         table: "new people",
         columns: &CUSTOMERS,
         create: true,
+        key: &[],
     };
     let mut batches = [Ok(vec![record(2, &["Ann", "1"])])].into_iter();
     let stopped = lake

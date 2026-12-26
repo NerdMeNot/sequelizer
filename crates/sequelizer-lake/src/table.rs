@@ -2,7 +2,8 @@
 //!
 //! A lake has no keys, but every row has a `rowid` that is its own for as
 //! long as it lives, whatever file it moves to. Pages go along it, and an
-//! edit finds its row by it.
+//! edit finds its row by it. In a plain file it is a table's key instead,
+//! or a row's `rowid` with a hash of all it holds (`file.rs` says why).
 
 use sequelizer_engine::edit::{Applied, Edits, Pending, Refusal, Statement};
 use sequelizer_engine::export::{Kind, Writer};
@@ -22,6 +23,115 @@ use crate::{Error, Lake, Result};
 /// The column every row of a lake's table is known by. It is never one of
 /// the table's own: `DuckLake` refuses that name.
 pub const ROW_ID: &str = "rowid";
+
+/// Stands for a hash of the whole row, as a second column of its key.
+/// `DuckDB` reads no column by this name.
+pub(crate) const ROW_HASH: &str = "hash of the row";
+
+/// What a statement calls the table whose rows it takes the hash of.
+const ROW: &str = "this_row";
+
+/// How rows are found by their key.
+#[derive(Debug, Clone, Copy)]
+enum By<'a> {
+    RowId,
+    RowIdAndHash,
+    Columns(&'a [KeyColumn]),
+}
+
+impl<'a> By<'a> {
+    fn of(key: &'a RowKey) -> Self {
+        match key.columns.as_slice() {
+            [id] if *id.name == *ROW_ID => Self::RowId,
+            [id, hash] if *id.name == *ROW_ID && *hash.name == *ROW_HASH => Self::RowIdAndHash,
+            columns => Self::Columns(columns),
+        }
+    }
+
+    /// The table, called what the key needs.
+    fn table(self, relation: String) -> String {
+        match self {
+            Self::RowIdAndHash => format!("{relation} AS {ROW}"),
+            _ => relation,
+        }
+    }
+
+    /// The key's values, to select.
+    fn parts(self) -> Vec<String> {
+        match self {
+            Self::RowId => vec![ROW_ID.to_owned()],
+            Self::RowIdAndHash => vec![ROW_ID.to_owned(), format!("hash({ROW})")],
+            Self::Columns(columns) => columns.iter().map(|column| name(&column.name)).collect(),
+        }
+    }
+
+    /// What rows are in the order of.
+    fn order(self, newest: bool) -> String {
+        let way = if newest { " DESC" } else { "" };
+        let by = match self {
+            Self::RowId | Self::RowIdAndHash => vec![ROW_ID.to_owned()],
+            Self::Columns(_) => self.parts(),
+        };
+        let by: Vec<String> = by.iter().map(|part| format!("{part}{way}")).collect();
+        by.join(", ")
+    }
+
+    /// The rows past the one with `key`.
+    fn past(self, key: &[Box<str>]) -> Result<String> {
+        match self {
+            Self::RowId | Self::RowIdAndHash => Ok(format!(
+                "{ROW_ID} > {}",
+                id_of(key.first().map(|id| &**id))?
+            )),
+            Self::Columns(columns) => Ok(format!(
+                "({}) > ({})",
+                self.parts().join(", "),
+                typed(columns, key)?.join(", ")
+            )),
+        }
+    }
+
+    /// The one row with `key`, as SQL a person can read.
+    fn at(self, key: &[Box<str>]) -> Result<String> {
+        let id = || {
+            Ok::<_, Error>(format!(
+                "{ROW_ID} = {}",
+                id_of(key.first().map(|id| &**id))?
+            ))
+        };
+        match self {
+            Self::RowId if key.len() == 1 => id(),
+            Self::RowIdAndHash if key.len() == 2 => {
+                let hash = key.get(1).and_then(|hash| hash.parse::<u64>().ok());
+                let hash = hash.ok_or_else(not_a_key)?;
+                Ok(format!("{} AND hash({ROW}) = {hash}", id()?))
+            }
+            Self::Columns(columns) => Ok(columns
+                .iter()
+                .zip(typed(columns, key)?)
+                .map(|(column, value)| format!("{} = {value}", plain_name(&column.name)))
+                .collect::<Vec<_>>()
+                .join(" AND ")),
+            _ => Err(not_a_key()),
+        }
+    }
+}
+
+fn not_a_key() -> Error {
+    Error::Unexpected("a row's key doesn't read".into())
+}
+
+/// Each of a key's values as its column's.
+fn typed(columns: &[KeyColumn], key: &[Box<str>]) -> Result<Vec<String>> {
+    if columns.is_empty() || columns.len() != key.len() {
+        return Err(not_a_key());
+    }
+    Ok(columns
+        .iter()
+        .zip(key)
+        .map(|(column, text)| written(Some(text), &column.type_name))
+        .collect())
+}
 
 /// How the rows of any of a lake's tables are told apart.
 #[must_use]
@@ -110,11 +220,11 @@ struct Stretch<'a> {
 }
 
 fn relation(query: &TableQuery<'_>) -> String {
-    format!("{}.{}", name(query.schema), name(query.table))
+    By::of(query.key).table(format!("{}.{}", name(query.schema), name(query.table)))
 }
 
 /// The columns, each as text cut to one character past what a page keeps
-/// (or whole), then the row's id.
+/// (or whole), then the row's key.
 fn page_sql(
     query: &TableQuery<'_>,
     columns: &[Box<str>],
@@ -132,14 +242,15 @@ fn page_sql(
             }
         })
         .collect();
-    shown.push(ROW_ID.to_owned());
+    let by = By::of(query.key);
+    shown.extend(by.parts());
     let mut tests: Vec<String> = query
         .filters
         .iter()
         .map(|filter| format!("({})", condition(filter)))
         .collect();
     if let Some(after) = stretch.after {
-        tests.push(format!("{ROW_ID} > {}", id_of(after)?));
+        tests.push(by.past(after)?);
     }
     let tests = if tests.is_empty() {
         String::new()
@@ -147,22 +258,17 @@ fn page_sql(
         format!(" WHERE {}", tests.join(" AND "))
     };
     Ok(format!(
-        "SELECT {} FROM {}{tests} ORDER BY {ROW_ID}{} LIMIT {} OFFSET {}",
+        "SELECT {} FROM {}{tests} ORDER BY {} LIMIT {} OFFSET {}",
         shown.join(", "),
         relation(query),
-        if stretch.newest { " DESC" } else { "" },
+        by.order(stretch.newest),
         stretch.count,
         stretch.skip
     ))
 }
 
-/// The one number a row's key is.
-fn id_of(key: &[Box<str>]) -> Result<i64> {
-    match key {
-        [id] => id.parse().ok(),
-        _ => None,
-    }
-    .ok_or_else(|| Error::Unexpected("a row's key isn't a number".into()))
+fn id_of(id: Option<&str>) -> Result<i64> {
+    id.and_then(|id| id.parse().ok()).ok_or_else(not_a_key)
 }
 
 impl Lake {
@@ -186,7 +292,7 @@ impl Lake {
     }
 
     /// The first rows, or the newest with the newest first. A page holds
-    /// one column more than are shown: the row's id.
+    /// the row's key after what is shown.
     pub fn table_rows(
         &self,
         query: &TableQuery<'_>,
@@ -195,6 +301,7 @@ impl Lake {
     ) -> Result<TableRows> {
         let columns = self.shown(query)?;
         let names = names(&columns);
+        let parts = query.key.columns.len();
         let stretch = Stretch {
             after: None,
             skip: 0,
@@ -203,11 +310,11 @@ impl Lake {
         };
         let first = self.page(
             &page_sql(query, &names, stretch, false)?,
-            names.len() + 1,
+            names.len() + parts,
             0,
         )?;
         Ok(TableRows {
-            key_at: Box::new([columns.len()]),
+            key_at: (columns.len()..columns.len() + parts).collect(),
             columns: columns.into_boxed_slice(),
             first,
         })
@@ -231,7 +338,7 @@ impl Lake {
         };
         self.page(
             &page_sql(query, &names, stretch, false)?,
-            names.len() + 1,
+            names.len() + query.key.columns.len(),
             start,
         )
     }
@@ -286,10 +393,10 @@ impl Lake {
         column: &str,
     ) -> Result<RowValue> {
         let sql = format!(
-            "SELECT {} FROM {} WHERE {ROW_ID} = {}",
+            "SELECT {} FROM {} WHERE {}",
             name(column),
             relation(query),
-            id_of(key)?
+            By::of(query.key).at(key)?
         );
         Ok(match read_text(self.reading(), &sql, 1, Some(1))?.first() {
             None => RowValue::Gone,
@@ -364,7 +471,12 @@ impl Lake {
             newest: false,
         };
         let sql = page_sql(query, &names, stretch, true)?;
-        let read = read_text(self.reading(), &sql, names.len() + 1, None)?;
+        let read = read_text(
+            self.reading(),
+            &sql,
+            names.len() + query.key.columns.len(),
+            None,
+        )?;
         let rows: Vec<Vec<Option<&str>>> = read
             .iter()
             .map(|row| row.iter().take(names.len()).map(Option::as_deref).collect())
@@ -374,8 +486,7 @@ impl Lake {
             None
         } else {
             read.last()
-                .and_then(|row| owned(row, names.len()))
-                .map(|id| Box::from([id]))
+                .and_then(|row| row.get(names.len()..)?.iter().cloned().collect())
         };
         let text = match how {
             Export::Text(format) => {
@@ -436,8 +547,13 @@ impl Lake {
             return Ok(None);
         };
         Ok(Some(Table {
+            partitions: if self.is_lake() {
+                self.partitions(schema, table)?.into()
+            } else {
+                Box::default()
+            },
+            key: self.row_key(&self.keys(schema, table)?, &details.columns),
             details,
-            partitions: self.partitions(schema, table)?.into(),
         }))
     }
 }
@@ -448,6 +564,8 @@ pub struct Table {
     pub details: sequelizer_engine::TableDetails,
     /// What its files are split by, as DDL writes it.
     pub partitions: Box<[Box<str>]>,
+    /// How its rows are told apart, where they can be.
+    pub key: Option<RowKey>,
 }
 
 /// The statement that would make a table again.
@@ -547,6 +665,7 @@ fn said(statement: usize, error: Error) -> Refusal {
 pub struct Target<'a> {
     pub schema: &'a str,
     pub table: &'a str,
+    pub key: &'a RowKey,
     /// Each column's name and type.
     pub types: &'a [(&'a str, &'a str)],
 }
@@ -567,11 +686,12 @@ impl Target<'_> {
     }
 
     fn statement(&self, edit: &Pending) -> Result<Statement> {
-        let relation = plain_table(self.schema, self.table);
+        let by = By::of(self.key);
+        let relation = by.table(plain_table(self.schema, self.table));
         match edit {
             Pending::Update { key, changes } => {
                 let mut set = Vec::new();
-                let mut tests = vec![format!("{ROW_ID} = {}", id_of(key)?)];
+                let mut tests = vec![by.at(key)?];
                 for change in changes {
                     let type_name = self.type_of(&change.column)?;
                     let column = plain_name(&change.column);
@@ -594,10 +714,11 @@ impl Target<'_> {
             Pending::Delete { key } => Ok(one(
                 format!("DELETE FROM {relation}\nWHERE "),
                 relation,
-                format!("{ROW_ID} = {}", id_of(key)?),
+                by.at(key)?,
                 None,
             )),
             Pending::Insert { values } => {
+                let relation = plain_table(self.schema, self.table);
                 let columns: Vec<String> = values.iter().map(|(c, _)| plain_name(c)).collect();
                 let values = values
                     .iter()
@@ -687,6 +808,9 @@ fn ddl(
                 Some(sequelizer_engine::ColumnDefault::Expression(text)) => {
                     format!(" DEFAULT {text}")
                 }
+                Some(sequelizer_engine::ColumnDefault::Generated { expression, .. }) => {
+                    format!(" GENERATED ALWAYS AS ({expression})")
+                }
                 _ => String::new(),
             };
             let required = if column.nullable { "" } else { " NOT NULL" };
@@ -696,6 +820,14 @@ fn ddl(
                 column.type_name
             )
         })
+        .chain(
+            // A file's: DuckDB takes them only as the table is made.
+            details
+                .constraints
+                .iter()
+                .filter(|_| options.constraints)
+                .map(|constraint| format!("  {}", constraint.definition)),
+        )
         .collect();
     let exists = if options.if_not_exists {
         "IF NOT EXISTS "
@@ -721,6 +853,15 @@ fn ddl(
                 partitions.join(", ")
             ),
         );
+    }
+    let made: Vec<String> = details
+        .indexes
+        .iter()
+        .filter(|index| options.indexes && !index.constraint)
+        .map(|index| format!("{};", index.statement))
+        .collect();
+    if !made.is_empty() {
+        section(script, DdlSection::Indexes, made.len(), &made.join("\n"));
     }
     if options.comments {
         let about = details
@@ -787,6 +928,7 @@ mod tests {
         let target = Target {
             schema: "sales",
             table: "orders",
+            key: &row_key(),
             types: &[("total", "DECIMAL(10,2)"), ("note", "VARCHAR")],
         };
         let made = statements(&target, &edits).unwrap();

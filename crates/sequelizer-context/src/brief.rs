@@ -142,15 +142,27 @@ impl Described<'_> {
 /// three tables' worth at their largest.
 pub const KNOWLEDGE_TOTAL_BYTES: usize = KNOWLEDGE_BYTES * 3;
 
+/// What is behind a connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Behind {
+    /// A server others use too, with roles and statistics.
+    Server,
+    /// A lake: read with `DuckDB`'s SQL, with every change kept and no
+    /// server behind it.
+    Lake,
+    /// A `DuckDB` file.
+    DuckDbFile,
+}
+
 /// Everything the brief is written from.
 #[derive(Debug, Clone, Copy)]
 pub struct Brief<'a> {
     /// The engine and its version, as people say it: "PostgreSQL 16".
     pub engine: &'a str,
     pub database: &'a str,
-    /// It is a lake: read with `DuckDB`'s SQL, with every change kept and no
-    /// server behind it.
-    pub lake: bool,
+    /// What is behind the connection: which screens there are, and whose
+    /// SQL is written.
+    pub on: Behind,
     /// "production", "staging"…, when the connection says.
     pub environment: Option<&'a str>,
     /// `None`: the AI may not run anything here, only write SQL.
@@ -174,7 +186,21 @@ pub struct Brief<'a> {
 }
 
 /// How a lake's SQL differs from a server's: said wherever SQL is written.
-pub const LAKE_RULE: &str = "- This is a DuckLake, read with DuckDB: write DuckDB's SQL. It has no keys, indexes, roles or sequences. A table is read as it was with FROM t AT (VERSION => <snapshot>) or AT (TIMESTAMP => <time>).\n";
+const LAKE_RULE: &str = "- This is a DuckLake, read with DuckDB: write DuckDB's SQL. It has no keys, indexes, roles or sequences. A table is read as it was with FROM t AT (VERSION => <snapshot>) or AT (TIMESTAMP => <time>).\n";
+
+/// The same, for a `DuckDB` file.
+const DUCKDB_RULE: &str = "- This is a DuckDB file: write DuckDB's SQL. It has no roles or logins. Read only its own tables, never files or other databases, unless the person asks for one.\n";
+
+impl Behind {
+    /// What is said of its SQL, where it isn't a server's own.
+    pub(crate) const fn rule(self) -> &'static str {
+        match self {
+            Self::Server => "",
+            Self::Lake => LAKE_RULE,
+            Self::DuckDbFile => DUCKDB_RULE,
+        }
+    }
+}
 
 impl Brief<'_> {
     /// The system preamble for `question`: the rules, the tray, and the
@@ -436,9 +462,7 @@ impl Brief<'_> {
             );
             writeln!(text, "\nThe statement:\n```sql\n{}\n```", sql.trim_end())?;
         }
-        if self.lake {
-            text.push_str(LAKE_RULE);
-        }
+        text.push_str(self.on.rule());
         self.write_about(text);
         self.write_schemas(text, selection);
         self.write_knowledge(text, catalog, selection)?;
@@ -504,7 +528,7 @@ impl Brief<'_> {
              - If something kept from you (a withheld column, a query refused, a row limit) limits the answer, say so in one short line, so the person knows the answer is partial.\n",
         );
         text.push_str(LIMIT_RULE);
-        write_places(text, self.lake);
+        write_places(text, self.on);
         if !self.looking_at.is_empty() {
             text.push_str("\nThe person is looking at:\n");
             for (label, value) in self.looking_at {
@@ -850,7 +874,7 @@ mod tests {
         let brief = Brief {
             engine: "PostgreSQL 17",
             database: "shop",
-            lake: false,
+            on: Behind::Server,
             environment: None,
             reads: None,
             looking_at: &[],
@@ -913,7 +937,7 @@ mod tests {
         let brief = Brief {
             engine: "PostgreSQL 16",
             database: "shop",
-            lake: false,
+            on: Behind::Server,
             environment: None,
             reads: None,
             looking_at: &tray,
@@ -934,7 +958,7 @@ mod tests {
         let brief = Brief {
             engine: "PostgreSQL 16",
             database: "shop",
-            lake: false,
+            on: Behind::Server,
             environment: Some("production"),
             reads: Some(Reads {
                 rows: 50,
@@ -987,7 +1011,7 @@ mod tests {
         Brief {
             engine: "PostgreSQL 16",
             database: "shop",
-            lake: false,
+            on: Behind::Server,
             environment: None,
             reads: None,
             looking_at: &[],
@@ -1345,7 +1369,7 @@ mod tests {
         let brief = Brief {
             engine: "PostgreSQL 17",
             database: "shop",
-            lake: false,
+            on: Behind::Server,
             environment: None,
             reads: None,
             looking_at: &[],

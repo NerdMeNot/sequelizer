@@ -17,6 +17,16 @@ pub enum Error {
     /// The catalog's file isn't there.
     #[error("there is no file at {0}")]
     NoCatalog(Box<str>),
+    /// The `DuckDB` file isn't there.
+    #[error("there is no file at {0}")]
+    NoFile(Box<str>),
+    /// The file is open here already, as a lake's catalog (`true`) or as
+    /// a database of its own, and can only be one at a time.
+    #[error(
+        "This file is open in another window as {}: close that window first",
+        if *.0 { "a DuckLake's catalog" } else { "a DuckDB database" }
+    )]
+    OpenAsAnother(bool),
     /// The catalog opened, but not the lake's files.
     #[error(transparent)]
     Files(Box<Self>),
@@ -70,8 +80,11 @@ impl Error {
     /// Why opening the lake failed, for the connection screens.
     #[must_use]
     pub fn connect_problem(&self) -> ConnectProblem {
-        if matches!(self, Self::NoCatalog(_)) {
-            return ConnectProblem::NoLake;
+        match self {
+            Self::NoCatalog(_) => return ConnectProblem::NoLake,
+            Self::NoFile(_) => return ConnectProblem::NoFile,
+            Self::OpenAsAnother(_) => return ConnectProblem::HeldElsewhere,
+            _ => {}
         }
         let Some(failure) = self.failure() else {
             return ConnectProblem::Other;
@@ -84,7 +97,9 @@ impl Error {
                 ConnectProblem::FilesUnreachable
             };
         }
-        if said(&["creating a new DuckLake is explicitly disabled"]) {
+        if said(&["not a valid DuckDB database file"]) {
+            ConnectProblem::NotThatFile
+        } else if said(&["creating a new DuckLake is explicitly disabled"]) {
             ConnectProblem::NoLake
         } else if said(&["Conflicting lock is held", "Could not set lock on file"]) {
             ConnectProblem::HeldElsewhere

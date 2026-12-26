@@ -65,6 +65,45 @@ pub fn absent(
     gone
 }
 
+/// The table a statement changes, as it names it (`sales.orders`), quotes
+/// taken off; `None` for one that changes no rows.
+#[must_use]
+pub fn changed_table(dialect: Dialect, sql: &str) -> Option<Box<str>> {
+    let sigs = with_blanks(dialect, sql);
+    let mut depth = 0_i32;
+    let starts = sigs.iter().position(|sig| {
+        depth += match sig.text {
+            "(" => 1,
+            ")" => -1,
+            _ => 0,
+        };
+        depth == 0
+            && ["INSERT", "REPLACE", "UPDATE", "DELETE", "MERGE"]
+                .iter()
+                .any(|word| sig.text.eq_ignore_ascii_case(word))
+    })?;
+    let rest = sigs.get(starts + 1..)?;
+    // What may stand between: `OR REPLACE INTO`, `FROM`, `ONLY`.
+    let between = |text: &str| {
+        [
+            "OR", "REPLACE", "IGNORE", "ABORT", "FAIL", "ROLLBACK", "INTO", "FROM", "ONLY",
+        ]
+        .iter()
+        .any(|word| text.eq_ignore_ascii_case(word))
+    };
+    let named = rest.iter().skip_while(|sig| between(sig.text));
+    let mut name = String::new();
+    for sig in named {
+        let after_dot = name.is_empty() || name.ends_with('.');
+        match (sig.text, after_dot) {
+            (".", false) => name.push('.'),
+            (_, true) => name.push_str(&sig.name),
+            _ => break,
+        }
+    }
+    (!name.is_empty()).then(|| name.into())
+}
+
 /// The same, of a statement already taken apart.
 pub(crate) fn tables_read(statement: &Statement<'_>) -> Vec<Name> {
     let sigs = &statement.sigs;

@@ -284,6 +284,7 @@ mod tests {
                         replica: false,
                         password: &PasswordFrom::System,
                         lake: None,
+                        file: None,
                     },
                 )
             })

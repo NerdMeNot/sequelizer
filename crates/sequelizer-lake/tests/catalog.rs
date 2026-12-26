@@ -197,6 +197,7 @@ fn edits_are_kept_together_or_not_at_all() {
     let target = Target {
         schema: "sales",
         table: "orders",
+        key: &row_key(),
         types: &[("status", "VARCHAR"), ("total", "DECIMAL(10,2)")],
     };
     let mut edits = Edits::default();

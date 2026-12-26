@@ -17,6 +17,11 @@
 //!    by then, and a column nothing uses isn't read. `DuckDB` is kept from
 //!    answering out of its statistics, which a plan wouldn't show.
 //! 5. A time limit and a row limit.
+//!
+//! A plain file is open in one `DuckDB` for the whole program, which people
+//! use too, so it can't be locked. There each read runs in a transaction
+//! `DuckDB` holds to reading, no name may stand for a file, and the plan is
+//! held to the file's own tables as a lake's is.
 
 use std::collections::BTreeMap;
 use std::sync::mpsc;
@@ -79,7 +84,7 @@ impl Copy {
         let made = format!(
             "ATTACH {} AS sequelizer_copy; COPY FROM DATABASE {} TO sequelizer_copy;",
             literal(&path.to_string_lossy()),
-            of.meta
+            of.meta()?
         );
         let copied = of.side.execute_batch(&made);
         let detached = of.side.execute_batch("DETACH sequelizer_copy");
@@ -108,13 +113,16 @@ const HARMLESS: [&str; 7] = [
 ];
 
 /// Functions that tell of, or act on, more than the rows they are given.
-const REFUSED: [&str; 6] = [
+const REFUSED: [&str; 9] = [
     "getenv",
     "current_setting",
     "write_log",
     "query",
     "query_table",
     "getvariable",
+    "nextval",
+    "setval",
+    "current_query",
 ];
 
 /// The start of the names of functions about the session, the catalog's
@@ -128,10 +136,9 @@ const REFUSED_FAMILIES: [&str; 6] = [
     "pragma_",
 ];
 
-/// Steps that read something, and may: the lake's tables, and rows the
-/// query made itself.
-pub(crate) const SOURCES: [&str; 16] = [
-    "DUCKLAKE_SCAN",
+/// Steps that read something, and may, besides the tables: rows the query
+/// made itself.
+const SOURCES: [&str; 15] = [
     "DUMMY_SCAN",
     "EMPTY_RESULT",
     "COLUMN_DATA_SCAN",
@@ -148,6 +155,22 @@ pub(crate) const SOURCES: [&str; 16] = [
     "JSON_TREE",
     "REPEAT",
 ];
+
+/// Whether the step called `step` only reads the tables of what is open
+/// (a lake's or a file's), or rows the statement made itself.
+pub(crate) fn may_read(lake: &Lake, step: &str) -> bool {
+    step == scan_of(lake) || SOURCES.contains(&step)
+}
+
+/// The step that reads a table. A lake's catalog's own tables are read by
+/// the other one, and never by the AI.
+fn scan_of(lake: &Lake) -> &'static str {
+    if lake.is_lake() {
+        "DUCKLAKE_SCAN"
+    } else {
+        "SEQ_SCAN"
+    }
+}
 
 pub(crate) fn refused(why: impl Into<Box<str>>) -> Error {
     Error::Refused(why.into())
@@ -203,6 +226,40 @@ impl AiLake {
         })
     }
 
+    /// Opens the `DuckDB` file at `path` to read.
+    pub fn open_file(path: &str) -> Result<Self> {
+        Ok(Self {
+            lake: Lake::open_file(path, false)?,
+            copy: None,
+        })
+    }
+
+    /// Stops what it runs, from any thread.
+    #[must_use]
+    pub fn canceller(&self) -> crate::Canceller {
+        crate::Canceller(self.lake.side.interrupt_handle())
+    }
+
+    /// Runs `work` where nothing can be changed: a lake's session is made
+    /// so once, a file's for each read.
+    fn reading<T>(&self, work: impl FnOnce() -> Result<T>) -> Result<T> {
+        if self.lake.is_lake() {
+            return work();
+        }
+        let side = &self.lake.side;
+        if !crate::file::figures_are_off(side)? {
+            return Err(refused(
+                "disabled_optimizers was changed in a window, and without it what a query \
+                 reads can't be checked: put it back with RESET disabled_optimizers",
+            ));
+        }
+        side.execute_batch("BEGIN TRANSACTION READ ONLY")?;
+        let worked = work();
+        // Nothing was changed: ended either way.
+        side.execute_batch("ROLLBACK")?;
+        worked
+    }
+
     /// Whether to open it again before the next read: it reads a copy of
     /// the catalog, and the lake has changed since.
     pub fn is_old(&self) -> Result<bool> {
@@ -211,7 +268,7 @@ impl AiLake {
 
     /// Runs one query and returns its first rows.
     pub fn read(&self, sql: &str, reading: &Reading) -> Result<Rows> {
-        within_time(&self.lake.side, reading.limits.statement_timeout, || {
+        self.timed(reading, || {
             self.check(sql, reading)?;
             let columns = described(&self.lake.side, sql)?;
             let limit = usize::try_from(reading.limits.rows).unwrap_or(usize::MAX);
@@ -236,7 +293,7 @@ impl AiLake {
     /// The same checks come first: what a query takes can tell of the
     /// values it reads.
     pub fn plan(&self, sql: &str, reading: &Reading, timed: bool) -> Result<Box<[Box<str>]>> {
-        within_time(&self.lake.side, reading.limits.statement_timeout, || {
+        self.timed(reading, || {
             self.check(sql, reading)?;
             let how = if timed { Explain::Run } else { Explain::Plan };
             let plan = crate::plan::read(&self.lake.side, sql, how)?;
@@ -265,6 +322,11 @@ impl AiLake {
         })
     }
 
+    fn timed<T>(&self, reading: &Reading, work: impl FnOnce() -> Result<T>) -> Result<T> {
+        let limit = reading.limits.statement_timeout;
+        self.reading(|| within_time(&self.lake.side, limit, work))
+    }
+
     /// Refuses what the session may not run. Nothing has run by then.
     fn check(&self, sql: &str, reading: &Reading) -> Result<()> {
         if reading.access.verdict(StatementKind::Read) != AiVerdict::Run {
@@ -288,13 +350,13 @@ impl AiLake {
             if !reads {
                 continue;
             }
-            if !SOURCES.contains(&&*node.name) {
+            if !may_read(&self.lake, &node.name) {
                 return Err(refused(format!(
                     "the query reads through {}, which the AI's session doesn't use",
                     node.name.to_ascii_lowercase()
                 )));
             }
-            if &*node.name == "DUCKLAKE_SCAN" {
+            if *node.name == *scan_of(&self.lake) {
                 allowed(node, &tables, &reading.scope, &personal)?;
             }
         }
@@ -315,6 +377,7 @@ impl AiLake {
     fn one_select(&self, sql: &str) -> Result<()> {
         let row = only_select(&self.lake.side, sql)?;
         let lower = |at| text(&row, at).to_ascii_lowercase();
+        self.no_files(sql)?;
         if let Some(function) = lower(3)
             .split_whitespace()
             .find(|function| !HARMLESS.contains(function))
@@ -334,6 +397,29 @@ impl AiLake {
             )));
         }
         Ok(())
+    }
+
+    /// No name stands for a file: `DuckDB` reads `FROM 'orders.csv'`. A
+    /// lake's session can't reach one; a file's would, only to plan it.
+    fn no_files(&self, sql: &str) -> Result<()> {
+        if self.lake.is_lake() {
+            return Ok(());
+        }
+        let named = format!(
+            "WITH p AS (SELECT json_serialize_sql({})::JSON AS j), \
+               n AS (SELECT unnest(json_extract_string(j, '$..table_name')) AS name FROM p) \
+             SELECT name FROM n WHERE regexp_matches(name, '[./\\\\:*?]') \
+               AND name NOT IN (SELECT table_name FROM duckdb_tables() \
+                                UNION ALL SELECT view_name FROM duckdb_views()) LIMIT 1",
+            literal(body(sql))
+        );
+        match self.lake.read(&named, 1)?.first() {
+            None => Ok(()),
+            Some(row) => Err(refused(format!(
+                "the query reads {}, which isn't a table of this database",
+                text(row, 0)
+            ))),
+        }
     }
 
     /// The lake's tables by the names a plan has for them.
@@ -535,7 +621,7 @@ impl Lake {
     /// Every folder the lake's files are in: its own, and any a schema,
     /// a table or a file added from elsewhere has.
     fn data_paths(&self) -> Result<Vec<Box<str>>> {
-        let meta = &self.meta;
+        let meta = self.meta()?;
         let sql = format!(
             "SELECT value FROM {meta}.ducklake_metadata WHERE key = 'data_path' \
              UNION SELECT path FROM {meta}.ducklake_schema \

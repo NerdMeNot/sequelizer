@@ -931,6 +931,10 @@ const MIGRATIONS: &[&str] = &[
     "
     ALTER TABLE thread_turn ADD COLUMN aside INTEGER NOT NULL DEFAULT 0;
     ",
+    // The database's file, for an engine that keeps one in a file.
+    "
+    ALTER TABLE saved_connection ADD COLUMN file TEXT;
+    ",
 ];
 
 /// Brings `db` up to the newest schema this build knows. Each step is one

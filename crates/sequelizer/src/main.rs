@@ -89,22 +89,29 @@ fn main() {
         });
 }
 
-fn start(cx: &mut App, launched: std::time::Instant) -> anyhow::Result<()> {
-    // Database IO runs on its own thread; it idles until a connection opens.
-    cx.set_global(io::Io::start()?);
-    // Sequelizer's own file, opened on its own thread.
-    cx.set_global(local::Local::start(local::default_path())?);
-    ai_switch::start(cx);
+/// What quitting waits for: tabs and history kept, connections closed.
+fn end_well(cx: &App) {
     cx.on_app_quit(|cx| {
+        // Files read by the app itself are closed once the windows are gone.
+        let closed = db::embedded::quit();
         // Each window's tabs, before the store's thread ends.
         windows::keep_tabs(cx);
         // Open connections get a moment to close politely.
         cx.update_global::<io::Io, _>(|io, _| io.stop(io::QUIT_GRACE));
         // Queued history writes finish before the store's thread ends.
         cx.update_global::<local::Local, _>(|local, _| local.stop());
-        async {}
+        closed
     })
     .detach();
+}
+
+fn start(cx: &mut App, launched: std::time::Instant) -> anyhow::Result<()> {
+    // Database IO runs on its own thread; it idles until a connection opens.
+    cx.set_global(io::Io::start()?);
+    // Sequelizer's own file, opened on its own thread.
+    cx.set_global(local::Local::start(local::default_path())?);
+    ai_switch::start(cx);
+    end_well(cx);
     assets::load_fonts(cx)?;
     windows::start(cx);
     editor::bind_keys(cx);
@@ -188,9 +195,9 @@ fn start(cx: &mut App, launched: std::time::Instant) -> anyhow::Result<()> {
     if std::env::var_os("SEQUELIZER_DEV_LICENCES").is_some() {
         windows::show_settings(settings::Page::Licences, cx);
     }
-    // SEQUELIZER_DEV_THEN=home|settings|shortcuts: four seconds after
+    // SEQUELIZER_DEV_THEN=home|settings|shortcuts|quit: four seconds after
     // start, the window shows that page, for screenshots of moving between
-    // its pages. For development, never in normal use.
+    // its pages, or the app quits as it does on ⌘Q. For development, never in normal use.
     if let Ok(then) = std::env::var("SEQUELIZER_DEV_THEN") {
         cx.spawn(async move |cx| {
             cx.background_executor()
@@ -201,6 +208,7 @@ fn start(cx: &mut App, launched: std::time::Instant) -> anyhow::Result<()> {
                 "settings" => {
                     windows::show_settings(settings::Page::General, cx);
                 }
+                "quit" => cx.quit(),
                 "shortcuts" => windows::show_settings(settings::Page::Shortcuts, cx),
                 _ => {}
             });

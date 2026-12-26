@@ -78,22 +78,32 @@ pub enum Engine {
     Postgres,
     /// Tables in Parquet files, listed in a SQL database, read by `DuckDB`.
     DuckLake,
+    /// A `DuckDB` file.
+    DuckDb,
 }
 
 impl Engine {
     /// Every engine this build supports.
-    pub const ALL: [Self; 2] = [Self::Postgres, Self::DuckLake];
+    pub const ALL: [Self; 3] = [Self::Postgres, Self::DuckLake, Self::DuckDb];
 
     /// Engines on their way, by the names people know them by: shown
     /// where an engine is picked, and not yet connected to.
     pub const COMING: [&'static str; 4] = ["SQLite", "Turso", "MySQL", "MariaDB"];
 
     /// The name people know it by.
+    /// Whether a database is a file on this computer: no server, login or
+    /// encryption.
+    #[must_use]
+    pub const fn is_file(self) -> bool {
+        matches!(self, Self::DuckDb)
+    }
+
     #[must_use]
     pub const fn display_name(self) -> &'static str {
         match self {
             Self::Postgres => "PostgreSQL",
             Self::DuckLake => "DuckLake",
+            Self::DuckDb => "DuckDB",
         }
     }
 
@@ -103,6 +113,7 @@ impl Engine {
         match self {
             Self::Postgres => "postgres",
             Self::DuckLake => "ducklake",
+            Self::DuckDb => "duckdb",
         }
     }
 
@@ -112,6 +123,7 @@ impl Engine {
         match self {
             Self::Postgres => "PG",
             Self::DuckLake => "DuckLake",
+            Self::DuckDb => "DuckDB",
         }
     }
 
@@ -121,6 +133,7 @@ impl Engine {
         match self {
             Self::Postgres => "postgres",
             Self::DuckLake => "ducklake",
+            Self::DuckDb => "duckdb",
         }
     }
 
@@ -136,6 +149,7 @@ impl Engine {
         match self {
             // A lake's is its catalog's, when that is a PostgreSQL database.
             Self::Postgres | Self::DuckLake => 5432,
+            Self::DuckDb => 0,
         }
     }
 
@@ -147,6 +161,8 @@ impl Engine {
             Self::Postgres => Version::new(14, 0),
             // DuckDB 2.0 reads every format since the first stable one.
             Self::DuckLake => Version::new(0, 1),
+            // The version linked in, which reads the files of all before it.
+            Self::DuckDb => Version::new(1, 0),
         }
     }
 
@@ -228,6 +244,35 @@ impl Engine {
                 indexes: false,
                 statement_stats: false,
                 snapshots: true,
+            },
+            Self::DuckDb => Capabilities {
+                dialect: Dialect::DuckDb,
+                containers: &[Container::Database, Container::Schema],
+                object_kinds: &[
+                    ObjectKind::Table,
+                    ObjectKind::View,
+                    ObjectKind::Function,
+                    ObjectKind::Sequence,
+                    ObjectKind::Type,
+                ],
+                cheap_row_estimates: true,
+                roles: false,
+                row_security: false,
+                transactional_ddl: true,
+                explain_analyze: true,
+                generic_plan: false,
+                extensions: false,
+                live_sessions: false,
+                end_session: false,
+                vacuum: false,
+                replication: false,
+                io_stats: false,
+                index_last_used: false,
+                view_security_invoker: false,
+                keys: true,
+                indexes: true,
+                statement_stats: false,
+                snapshots: false,
             },
         }
     }
@@ -606,8 +651,13 @@ pub enum ConnectProblem {
     SshTunnel,
     /// The database is there, or its file isn't yet, and no lake is in it.
     NoLake,
-    /// The catalog is a file another program has open, and only one can.
+    /// The database, or a lake's catalog, is a file another program has
+    /// open, and only one can.
     HeldElsewhere,
+    /// There is no file there.
+    NoFile,
+    /// There is a file there, and it isn't a database of this engine's.
+    NotThatFile,
     /// The lake's catalog opened; its store of files refused the keys.
     FilesRefused,
     /// The lake's catalog opened; its files can't be found or reached.

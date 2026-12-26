@@ -140,7 +140,7 @@ impl Lake {
         before: Option<u64>,
         count: u32,
     ) -> Result<Vec<Snapshot>> {
-        let meta = &self.meta;
+        let meta = self.meta()?;
         // The lake says what changed by number; its own names are for now,
         // and for what is gone the last it had.
         let tables = self.read(
@@ -221,7 +221,7 @@ impl Lake {
 
     /// What a table's rows are split by, as the lake's owner wrote it.
     pub(crate) fn partitions(&self, schema: &str, table: &str) -> Result<Vec<Box<str>>> {
-        let meta = &self.meta;
+        let meta = self.meta()?;
         let sql = format!(
             "SELECT p.transform, c.column_name FROM {meta}.ducklake_partition_column p \
              JOIN {meta}.ducklake_partition_info i ON i.partition_id = p.partition_id \
@@ -251,7 +251,7 @@ impl Lake {
     pub(crate) fn files_bytes(&self, schema: &str, table: &str) -> Result<u64> {
         let sql = format!(
             "SELECT coalesce(sum(f.file_size_bytes), 0)::BIGINT {}",
-            self.files_from(schema, table)
+            self.files_from(schema, table)?
         );
         Ok(self
             .read(&sql, 1)?
@@ -261,9 +261,9 @@ impl Lake {
     }
 
     /// The files a table's rows are in now.
-    fn files_from(&self, schema: &str, table: &str) -> String {
-        let meta = &self.meta;
-        format!(
+    fn files_from(&self, schema: &str, table: &str) -> Result<String> {
+        let meta = self.meta()?;
+        Ok(format!(
             "FROM {meta}.ducklake_data_file f \
              JOIN {meta}.ducklake_table t ON t.table_id = f.table_id AND t.end_snapshot IS NULL \
              JOIN {meta}.ducklake_schema s ON s.schema_id = t.schema_id \
@@ -273,12 +273,12 @@ impl Lake {
              WHERE f.end_snapshot IS NULL AND s.schema_name = {} AND t.table_name = {}",
             literal(schema),
             literal(table)
-        )
+        ))
     }
 
     /// How a table lies in storage.
     pub fn files(&self, schema: &str, table: &str) -> Result<Files> {
-        let from = self.files_from(schema, table);
+        let from = self.files_from(schema, table)?;
         let whole = self.read(
             &format!(
                 "SELECT count(*), coalesce(sum(f.file_size_bytes), 0)::BIGINT, \
@@ -319,7 +319,7 @@ impl Lake {
 
     /// What the lake could be tidied of. Nothing changes.
     pub fn upkeep(&self) -> Result<Upkeep> {
-        let meta = &self.meta;
+        let meta = self.meta()?;
         let sql = format!(
             "SELECT (SELECT count(*) FROM {meta}.ducklake_snapshot), \
                (SELECT epoch_ms(min(snapshot_time)) FROM {meta}.ducklake_snapshot), \

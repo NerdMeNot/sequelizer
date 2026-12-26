@@ -565,6 +565,11 @@ pub fn target_of(saved: &SavedConnection) -> Target {
         route: saved.route.clone(),
         trusted_hosts: Box::default(),
         lake: saved.lake.as_ref().map(|lake| Arc::new(lake.into())),
+        file: saved.file.clone().map(|path| crate::db::FileTarget {
+            engine: saved.engine,
+            path,
+            make: false,
+        }),
         tls_files: crate::db::TlsCopies {
             saved: Some(saved.id),
             ..crate::db::TlsCopies::default()
@@ -572,10 +577,9 @@ pub fn target_of(saved: &SavedConnection) -> Target {
     }
 }
 
-/// Where `saved` is, for a line of its own: its server, or the file a
-/// lake is listed in.
+/// Where `saved` is, for a line of its own: its server, or its file.
 pub fn place_of(saved: &SavedConnection) -> String {
-    match saved.lake.as_ref().and_then(|lake| lake.catalog.path()) {
+    match saved.path() {
         Some(path) => path.to_owned(),
         None => format!("{}:{}", saved.host, saved.port),
     }

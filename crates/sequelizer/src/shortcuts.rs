@@ -508,7 +508,8 @@ mod tests {
             let has = |section: &str| seen.iter().any(|label| label.starts_with(section));
             assert_eq!(has("Lake:"), can.snapshots);
             assert_eq!(has("Monitor:"), can.has_monitor());
-            assert_ne!(has("Lake:"), has("Optimise:"));
+            // A database in a file has neither.
+            assert_eq!(has("Optimise:"), can.statement_stats && !can.snapshots);
         }
     }
 }

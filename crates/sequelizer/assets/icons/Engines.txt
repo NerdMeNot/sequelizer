@@ -10,3 +10,9 @@ DuckLake repository (https://github.com/duckdb/ducklake, logo/), which is
 under the MIT licence. The DuckLake name and logo are trademarks of the
 DuckDB Foundation; Sequelizer uses the logo only to say which engine a
 database runs on.
+
+engine-duckdb.svg: DuckDB's mark, as one path, from Simple Icons
+(https://simpleicons.org), which publishes its icons under CC0 1.0
+Universal. The DuckDB name and logo are trademarks of the DuckDB
+Foundation; Sequelizer uses the logo only to say which engine a database
+runs on.

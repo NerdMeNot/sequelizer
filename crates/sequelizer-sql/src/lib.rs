@@ -37,7 +37,7 @@ pub use put_back::put_back;
 pub use repeats::{Repeat, repeats};
 pub use split::{changes_rows, changes_structure, statement_at, statements, unterminated};
 pub use typed::{Narrowed, is_sql, narrowing, without_values};
-pub use uses::{absent, tables_in};
+pub use uses::{absent, changed_table, tables_in};
 pub use word::{Trial, trial};
 
 /// Which SQL a text is written in. Defined with the engine facts so a

@@ -5,6 +5,8 @@
 //! a button the person may press. Only the places listed here become
 //! buttons; any other link stays plain words.
 
+use crate::brief::Behind;
+
 /// Where a link may lead. Engine-neutral: a screen the app has, not a
 /// statement to run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,19 +64,27 @@ impl<'a> Place<'a> {
 }
 
 /// The brief's list of places, and how what no screen does is done.
-pub(crate) fn write_places(text: &mut String, lake: bool) {
+pub(crate) fn write_places(text: &mut String, on: Behind) {
     text.push_str(
         "\nSequelizer's screens. When a question is better answered or acted on in another screen than the one the person is on, answer what you can in a sentence or two, then link to it on its own line as [Open <screen>](sequelizer:<id>). The person decides whether to go; a link never does anything by itself. Link only to these, and only when it helps:\n\
          - query: a new query tab, to write and run SQL\n\
          - database: the database's own page (its tables, most used first, and what they mean)\n\
          - saved: the SQL the person saved\n",
     );
-    if lake {
+    if on == Behind::Lake {
         text.push_str(
             "- table/<schema.table>: one table's columns, data, history of changes and files; add .<column> to point at one column\n\
              - No screen changes the lake: its upkeep (merging files, letting go of old snapshots) and putting a table back as it was are SQL the person runs in Query. Asked for one, write it, and say in a line what it changes, never that it has run.\n",
         );
-        text.push_str(crate::brief::LAKE_RULE);
+        text.push_str(on.rule());
+        return;
+    }
+    if on != Behind::Server {
+        text.push_str(
+            "- table/<schema.table>: one table's columns, data, keys and indexes; add .<column> to point at one column\n\
+             - No screen changes the database's structure: that is SQL the person runs in Query. Asked for it, write it, and say in a line what it changes, never that it has run.\n",
+        );
+        text.push_str(on.rule());
         return;
     }
     text.push_str(
@@ -125,7 +135,7 @@ mod tests {
     #[test]
     fn what_no_screen_does_is_written_as_sql() {
         let mut text = String::new();
-        write_places(&mut text, false);
+        write_places(&mut text, Behind::Server);
         assert!(text.contains("grants, row security, server settings"));
         assert!(
             !text.contains("admin/"),

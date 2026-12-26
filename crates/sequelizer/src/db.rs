@@ -35,6 +35,7 @@ pub use sequelizer_pg::ParsedUrl;
 pub use sequelizer_pg::edit::script;
 pub use sequelizer_pg::owner::Owner;
 
+pub(crate) mod embedded;
 mod error;
 pub(crate) mod lake;
 
@@ -286,6 +287,17 @@ pub struct Target {
     pub tls_files: TlsCopies,
     /// For a lake: what lists its tables and how its files are reached.
     pub lake: Option<Arc<LakeTarget>>,
+    /// For an engine that keeps a database in a file: which.
+    pub file: Option<FileTarget>,
+}
+
+/// A database that is a file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileTarget {
+    pub engine: Engine,
+    pub path: Box<str>,
+    /// Make a new one where there is none.
+    pub make: bool,
 }
 
 /// The TLS files the person chose, as kept: the server's CA certificate
@@ -762,8 +774,9 @@ impl TableRead {
                 };
                 sequelizer_pg::edit::statements(&target, edits).map_err(Error::from)
             }
-            Shape::Lake(_) => {
+            Shape::Lake(table) => {
                 let target = sequelizer_lake::table::Target {
+                    key: table.key.as_ref()?,
                     schema: &self.schema,
                     table: &self.name,
                     types: &types,
@@ -811,6 +824,22 @@ impl TableRead {
         (&self.schema, &self.name)
     }
 
+    /// The columns of the table that tell its rows apart; none where only
+    /// an id of the engine's does, which no file to import has.
+    pub fn own_key(&self) -> Vec<Box<str>> {
+        let Some(source) = self.source() else {
+            return Vec::new();
+        };
+        let key: Vec<_> = source.key.columns.into_iter().map(|k| k.name).collect();
+        let columns = &self.details().columns;
+        let is_own = |name: &str| columns.iter().any(|column| *column.name == *name);
+        if key.iter().all(|name| is_own(name)) {
+            key
+        } else {
+            Vec::new()
+        }
+    }
+
     /// How Data reads it: by its key, when it has one this login may
     /// read; only the columns it may read, when it may not read them all.
     pub fn source(&self) -> Option<TableSource> {
@@ -823,8 +852,8 @@ impl TableRead {
                 }
                 key.clone()
             }
-            // Every row of a lake has an id of its own.
-            Shape::Lake(_) => sequelizer_lake::table::row_key(),
+            // A lake's or a file's: its driver says how rows are found.
+            Shape::Lake(table) => table.key.clone()?,
         };
         // The source's own copies: it outlives this read, page after page.
         Some(TableSource {
@@ -879,8 +908,8 @@ pub struct Connection {
 #[derive(Debug, Clone)]
 enum Stop {
     Pg(Box<sequelizer_pg::Canceller>),
-    /// And what the lake is called in SQL.
-    Lake(sequelizer_lake::Canceller, Arc<str>),
+    /// And which engine: a lake, or a file; and what it is called in SQL.
+    Lake(sequelizer_lake::Canceller, Engine, Box<str>),
 }
 
 /// What a connection that was only tested turned out to be.
@@ -910,10 +939,9 @@ pub fn test(
         let mut say = move |step| {
             steps.send(step).ok();
         };
-        if let Some(lake) = target.lake.as_ref().map(Arc::clone) {
+        if target.is_embedded() {
             let started = std::time::Instant::now();
-            let testing =
-                tokio::task::spawn_blocking(move || lake::test(&target, &lake, &read, &mut say));
+            let testing = tokio::task::spawn_blocking(move || lake::test(&target, &read, &mut say));
             return Ok(Tested {
                 version: testing.await.map_err(|_| gone())??,
                 took: started.elapsed(),
@@ -1090,13 +1118,26 @@ pub(crate) async fn read_passphrase(
 }
 
 impl Target {
-    /// Where it is, in words: its server, or the file a lake is listed in.
+    /// The engine it is for.
+    pub fn engine(&self) -> Engine {
+        match (&self.file, &self.lake) {
+            (Some(file), _) => file.engine,
+            (None, Some(_)) => Engine::DuckLake,
+            (None, None) => Engine::Postgres,
+        }
+    }
+
+    /// Whether this program reads it itself, with no server to ask.
+    pub(crate) const fn is_embedded(&self) -> bool {
+        self.file.is_some() || self.lake.is_some()
+    }
+
+    /// Where it is, in words: its server, or the file it is, or a lake is
+    /// listed in.
     pub fn place(&self) -> String {
-        let file = self
-            .lake
-            .as_ref()
-            .and_then(|lake| lake.place.catalog.path());
-        match file {
+        let catalog = || self.lake.as_ref()?.place.catalog.path();
+        let file = self.file.as_ref().map(|file| &*file.path);
+        match file.or_else(catalog) {
             Some(path) => path.to_owned(),
             None => format!("{}:{}", self.host, self.port),
         }
@@ -1301,20 +1342,20 @@ impl Connection {
         let task = io.spawn(async move {
             // A few queued requests at most: a view waits for each reply.
             let (requests, queue) = mpsc::channel(8);
-            if let Some(lake) = &target.lake {
+            if target.is_embedded() {
+                let engine = target.engine();
                 let mut read = Read::of(&target, credentials).await?;
                 let accepted = std::mem::take(&mut read.remember);
                 // The lake's thread has the target; the window keeps the
                 // names it shows.
                 let (database, user) = (target.database.clone(), target.user.clone());
-                let lake = LakeTarget::clone(lake);
-                let opened = lake::open(target, lake, read, queue).await?;
+                let opened = lake::open(target, read, queue).await?;
                 remember_all(accepted).await?;
                 return Ok(Self {
                     requests,
                     database,
                     user,
-                    canceller: Stop::Lake(opened.canceller, opened.alias.into()),
+                    canceller: Stop::Lake(opened.canceller, engine, opened.alias),
                     capabilities: opened.capabilities,
                     served: opened.served,
                     version: opened.version,
@@ -1389,8 +1430,8 @@ impl Connection {
     /// What the lake is called in SQL, for a connection to one.
     pub fn lake(&self) -> Option<&str> {
         match &self.canceller {
-            Stop::Pg(_) => None,
-            Stop::Lake(_, alias) => Some(alias),
+            Stop::Lake(_, Engine::DuckLake, alias) => Some(alias),
+            Stop::Lake(..) | Stop::Pg(_) => None,
         }
     }
 
@@ -1404,7 +1445,7 @@ impl Connection {
     pub fn engine_said(&self) -> String {
         let engine = match &self.canceller {
             Stop::Pg(_) => Engine::Postgres,
-            Stop::Lake(..) => Engine::DuckLake,
+            Stop::Lake(_, engine, _) => *engine,
         };
         format!("{} {}", engine.display_name(), self.version)
     }
@@ -1994,7 +2035,7 @@ impl Connection {
         io.spawn(async move {
             match canceller {
                 Stop::Pg(canceller) => canceller.cancel().await?,
-                Stop::Lake(canceller, _) => canceller.cancel(),
+                Stop::Lake(canceller, ..) => canceller.cancel(),
             }
             settled.await
         })
@@ -2415,6 +2456,7 @@ pub(crate) mod server_tests {
             trusted_hosts: Box::default(),
             tls_files: super::TlsCopies::default(),
             lake: None,
+            file: None,
         }
     }
 
@@ -2594,6 +2636,7 @@ mod tests {
             trusted_hosts: Box::default(),
             tls_files: super::TlsCopies::default(),
             lake: None,
+            file: None,
         }
     }
 
@@ -2668,6 +2711,7 @@ mod tests {
             replica: false,
             password,
             lake: None,
+            file: None,
         };
         // A second login's password, which older builds kept, always goes.
         let [ai, admin] = retired_accounts_for(7);

@@ -9,6 +9,7 @@ use sequelizer_store::Scope;
 
 mod converse;
 mod dashboards;
+mod file;
 mod lake;
 mod monitor;
 mod moving;
@@ -941,6 +942,7 @@ fn saved_to(local: &Local, database: &'static str) -> sequelizer_store::SavedCon
                     replica: false,
                     password: &PasswordFrom::Ask,
                     lake: None,
+                    file: None,
                 },
             )
             .unwrap();

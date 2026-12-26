@@ -216,6 +216,8 @@ pub struct ConnectionSettings<'a> {
     pub password: &'a PasswordFrom,
     /// Where the lake is, for a lake.
     pub lake: Option<&'a LakePlace>,
+    /// The database's file, for an engine that keeps one in a file.
+    pub file: Option<&'a str>,
 }
 
 /// Where a saved connection's password comes from, as the person chose.
@@ -298,6 +300,17 @@ pub struct SavedConnection {
     pub last_used_at: Option<i64>,
     /// Where the lake is, for a lake.
     pub lake: Option<LakePlace>,
+    /// The database's file, for an engine that keeps one in a file.
+    pub file: Option<Box<str>>,
+}
+
+impl SavedConnection {
+    /// The file it is opened from: the database's own, or a lake's catalog.
+    #[must_use]
+    pub fn path(&self) -> Option<&str> {
+        let catalog = || self.lake.as_ref()?.catalog.path();
+        self.file.as_deref().or_else(catalog)
+    }
 }
 
 /// The local store. One per app; not shared across threads.
@@ -494,6 +507,7 @@ impl Store {
             replica,
             password,
             lake,
+            file,
         } = *settings;
         let tx = self.db.transaction()?;
         let group = group::place(&tx, joining)?;
@@ -530,6 +544,7 @@ impl Store {
             group,
             replica,
             password.key(),
+            file,
         ];
         let saved = match id {
             None => tx
@@ -538,9 +553,9 @@ impl Store {
                     "INSERT INTO saved_connection
                      (id, name, engine, host, port, database, login, tls, environment_id, ai_access,
                       ssh_host, ssh_port, ssh_user, ssh_key, group_id, replica, password_from,
-                      created_at)
+                      file, created_at)
                      VALUES (?14, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?15, ?16,
-                             ?17, unixepoch())",
+                             ?17, ?18, unixepoch())",
                     values,
                 )
                 .map(|_| tx.last_insert_rowid()),
@@ -549,7 +564,7 @@ impl Store {
                     "UPDATE saved_connection SET name = ?1, engine = ?2, host = ?3, port = ?4,
                      database = ?5, login = ?6, tls = ?7, environment_id = ?8, ai_access = ?9,
                      ssh_host = ?10, ssh_port = ?11, ssh_user = ?12, ssh_key = ?13,
-                     group_id = ?15, replica = ?16, password_from = ?17
+                     group_id = ?15, replica = ?16, password_from = ?17, file = ?18
                      WHERE id = ?14",
                     values,
                 )
@@ -577,7 +592,7 @@ impl Store {
         let mut statement = self.db.prepare(
             "SELECT c.id, c.name, engine, host, port, database, login, tls, e.id, ai_access,
                     last_used_at, ssh_host, ssh_port, ssh_user, ssh_key, server_version,
-                    e.name, e.protection, e.hue, g.id, g.name, c.replica, c.password_from
+                    e.name, e.protection, e.hue, g.id, g.name, c.replica, c.password_from, c.file
              FROM saved_connection c JOIN environment e ON e.id = c.environment_id
                   JOIN database_group g ON g.id = c.group_id
              ORDER BY last_used_at IS NULL, last_used_at DESC, c.name",
@@ -612,6 +627,7 @@ impl Store {
                     row.get::<_, String>(20)?,
                     row.get::<_, bool>(21)?,
                     row.get::<_, String>(22)?,
+                    row.get::<_, Option<String>>(23)?,
                 ),
             ))
         })?;
@@ -630,7 +646,7 @@ impl Store {
                 last_used_at,
                 (ssh_host, ssh_port, ssh_user, ssh_key),
                 server_version,
-                (group_id, group_name, replica, password),
+                (group_id, group_name, replica, password, file),
             ) = row?;
             let unreadable =
                 |what: &str, value: &str| Error::Unreadable(format!("{what} {value:?}").into());
@@ -660,6 +676,7 @@ impl Store {
                 password: PasswordFrom::from_key(&password)
                     .ok_or_else(|| unreadable("password source", &password))?,
                 lake: lakes.remove(&id),
+                file: file.map(String::into_boxed_str),
             })
         })
         .collect()

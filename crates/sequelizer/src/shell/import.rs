@@ -988,6 +988,7 @@ impl Import {
                 .id(id)
                 .debug_selector(move || id.to_owned())
                 .flex_1()
+                .min_w_0()
                 .flex()
                 .flex_col()
                 .gap(px(HAIR))

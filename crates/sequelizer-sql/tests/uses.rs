@@ -1,7 +1,7 @@
 //! Which tables a statement reads.
 
 use sequelizer_context::{Catalog, Column, Name, Table};
-use sequelizer_sql::{Dialect, absent, tables_in};
+use sequelizer_sql::{Dialect, absent, changed_table, tables_in};
 
 fn read(sql: &str) -> Vec<String> {
     let table = |schema, name| {
@@ -110,4 +110,21 @@ fn what_another_environment_has_and_this_one_lacks_is_named() {
     // Only said of what it reads, never of words in a text.
     let quoted = gone("SELECT id FROM sales.refunds WHERE status = 'approved_by'");
     assert_eq!(quoted, Vec::new());
+}
+
+#[test]
+fn the_table_a_statement_changes_is_the_one_it_names_first() {
+    let changed = |sql| changed_table(Dialect::DuckDb, sql);
+    for sql in [
+        "UPDATE sales.orders SET total = 1 WHERE id IN (SELECT id FROM refunds)",
+        "INSERT INTO sales.orders SELECT * FROM refunds",
+        "DELETE FROM sales.orders USING refunds r WHERE r.id = orders.id",
+        "MERGE INTO sales.orders o USING refunds r ON r.id = o.id WHEN MATCHED THEN DELETE",
+        "WITH late AS (SELECT id FROM refunds) UPDATE sales.\"orders\" SET total = 1",
+    ] {
+        assert_eq!(changed(sql).as_deref(), Some("sales.orders"), "{sql}");
+    }
+    assert_eq!(changed("SELECT * FROM sales.orders"), None);
+    assert_eq!(changed("SELECT 'update sales.orders'"), None);
+    assert_eq!(changed(""), None);
 }

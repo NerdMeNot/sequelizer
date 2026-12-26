@@ -365,6 +365,7 @@ fn settings(name: &str) -> ConnectionSettings<'_> {
         replica: false,
         password: &PasswordFrom::System,
         lake: None,
+        file: None,
     }
 }
 
@@ -2366,6 +2367,30 @@ fn a_lake_keeps_where_it_is_with_its_connection() {
     assert_eq!(kept(&store).lake.as_ref(), Some(&in_a_file));
     store.save_connection(Some(id), &settings(None)).unwrap();
     assert_eq!(kept(&store).lake, None);
+}
+
+#[test]
+fn a_database_in_a_file_keeps_its_path_beside_its_short_name() {
+    use sequelizer_engine::Engine;
+
+    let mut store = Store::open_in_memory().unwrap();
+    let settings = |file| ConnectionSettings {
+        engine: Engine::DuckDb,
+        database: "shop",
+        file,
+        ..settings("shop")
+    };
+    let id = store
+        .save_connection(None, &settings(Some("/data/shop.duckdb")))
+        .unwrap();
+    let kept = |store: &Store| store.connections().unwrap().remove(0);
+    assert_eq!(kept(&store).file.as_deref(), Some("/data/shop.duckdb"));
+    assert_eq!(&*kept(&store).database, "shop");
+    assert_eq!(kept(&store).engine, Engine::DuckDb);
+    store
+        .save_connection(Some(id), &settings(Some("/new/shop.duckdb")))
+        .unwrap();
+    assert_eq!(kept(&store).file.as_deref(), Some("/new/shop.duckdb"));
 }
 
 #[test]

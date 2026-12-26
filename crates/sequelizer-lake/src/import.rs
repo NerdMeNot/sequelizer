@@ -26,8 +26,7 @@ pub struct Column<'a> {
     pub type_name: &'a str,
 }
 
-/// What to import, and where. A lake's tables have no keys, so every
-/// record is a new row.
+/// What to import, and where.
 #[derive(Debug, Clone, Copy)]
 pub struct Plan<'a> {
     pub schema: &'a str,
@@ -35,6 +34,9 @@ pub struct Plan<'a> {
     pub columns: &'a [Column<'a>],
     /// Make the table first, from the columns' types.
     pub create: bool,
+    /// The table's key, by column name: a record whose key is already
+    /// there updates that row. None in a lake, whose tables have none.
+    pub key: &'a [&'a str],
 }
 
 /// The next batch of records; `None` at the end; why not, when the rest
@@ -130,6 +132,9 @@ impl Lake {
             self.required(plan)?
         };
         self.person.execute_batch(&rejects_sql(plan, &required))?;
+        for rule in self.rules(plan)? {
+            self.person.execute_batch(&rule)?;
+        }
         if !progress(Progress::Tried {
             done: sent / 2,
             of: sent,
@@ -143,7 +148,7 @@ impl Lake {
                 done: sent,
                 of: sent,
             });
-        let inserted = match put {
+        let (inserted, updated) = match put {
             Ok(rows) => rows,
             Err(error) => {
                 self.person.execute_batch("ROLLBACK").ok();
@@ -155,7 +160,7 @@ impl Lake {
         if commit && !kept {
             return Ok(Imported::Stopped);
         }
-        Ok(Imported::Done(self.report(plan, inserted)?))
+        Ok(Imported::Done(self.report(plan, (inserted, updated))?))
     }
 
     /// The file's records into a table of the session's own, as text.
@@ -220,8 +225,57 @@ impl Lake {
             .collect())
     }
 
-    /// The records that fit, in one statement; how many went in.
-    fn put_in(&self, plan: &Plan<'_>) -> Result<u64> {
+    /// The statements that set aside records a file's own rules refuse:
+    /// a key met twice in the records or already in the table (unless that
+    /// row is to be updated), and one that points at nothing.
+    fn rules(&self, plan: &Plan<'_>) -> Result<Vec<String>> {
+        if plan.create {
+            return Ok(Vec::new());
+        }
+        let place = |columns: &[Box<str>]| -> Option<Vec<usize>> {
+            let at = |name: &str| plan.columns.iter().position(|c| *c.name == *name);
+            columns.iter().map(|column| at(column)).collect()
+        };
+        let keys = self.keys(plan.schema, plan.table)?;
+        let primary = keys
+            .primary
+            .iter()
+            .map(|columns| (columns.as_slice(), true));
+        let unique = self.unique(plan.schema, plan.table)?;
+        let unique = unique.iter().map(|columns| (columns.as_slice(), false));
+        let mut rules = Vec::new();
+        for (columns, is_primary) in primary.chain(unique) {
+            let Some(at) = place(columns) else {
+                continue;
+            };
+            rules.push(repeated(&at));
+            if !(is_primary && updates(plan)) {
+                let there = Matched {
+                    schema: plan.schema,
+                    table: plan.table,
+                    columns,
+                };
+                rules.push(there.sets_aside(plan, &at, true));
+            }
+        }
+        for reference in &keys.points_to {
+            if let Some(at) = place(&reference.columns)
+                && (&*reference.other_schema, &*reference.other_name) != (plan.schema, plan.table)
+            {
+                let there = Matched {
+                    schema: &reference.other_schema,
+                    table: &reference.other_name,
+                    columns: &reference.other_columns,
+                };
+                rules.push(there.sets_aside(plan, &at, false));
+            }
+        }
+        Ok(rules)
+    }
+
+    /// The records that fit, in one statement; how many went in, and how
+    /// many rows they changed instead.
+    fn put_in(&self, plan: &Plan<'_>) -> Result<(u64, u64)> {
         let relation = format!("{}.{}", name(plan.schema), name(plan.table));
         if plan.create {
             let columns: Vec<String> = plan
@@ -239,19 +293,32 @@ impl Lake {
             .enumerate()
             .map(|(at, column)| format!("CAST(c{at} AS {})", column.type_name))
             .collect();
+        let fits = format!("NOT EXISTS (SELECT 1 FROM {REJECTED} e WHERE e.ord = r.ord)");
+        let (conflict, updated) = if updates(plan) {
+            let sql = format!(
+                "SELECT count(*) FROM {RECORDS} r JOIN {relation} t ON {} WHERE {fits}",
+                same_key(plan)
+            );
+            let updated = self.person.query_row(&sql, [], |row| row.get(0))?;
+            (on_conflict(plan), updated)
+        } else {
+            (String::new(), 0)
+        };
         let rows = self.person.execute(
             &format!(
                 "INSERT INTO {relation} ({}) SELECT {} FROM {RECORDS} r \
-                 WHERE NOT EXISTS (SELECT 1 FROM {REJECTED} e WHERE e.ord = r.ord) ORDER BY r.ord",
+                 WHERE {fits} ORDER BY r.ord{conflict}",
                 names.join(", "),
                 values.join(", ")
             ),
             [],
         )?;
-        Ok(u64::try_from(rows).unwrap_or(u64::MAX))
+        // One that was all key changed nothing of the row there.
+        let rows = u64::try_from(rows).unwrap_or(u64::MAX);
+        Ok((rows.saturating_sub(updated), updated.min(rows)))
     }
 
-    fn report(&self, plan: &Plan<'_>, inserted: u64) -> Result<Report> {
+    fn report(&self, plan: &Plan<'_>, (inserted, updated): (u64, u64)) -> Result<Report> {
         let read = |sql: &str, columns| crate::rows::read_text(&self.person, sql, columns, None);
         let kinds: Vec<(Box<str>, Option<usize>, u64)> = read(
             &format!(
@@ -285,9 +352,11 @@ impl Lake {
                 line: number(row, 0).unwrap_or(0),
                 column,
                 value: value.map(Box::from),
-                message: match value {
-                    Some(value) => format!("\"{value}\" can't be read as {type_name}").into(),
-                    None => "the column takes no empty value".into(),
+                message: match (value, text(row, 3)) {
+                    (_, REPEATED) => "the same key as another row".into(),
+                    (_, POINTS_NOWHERE) => "it points at a row that isn't there".into(),
+                    (Some(value), _) => format!("\"{value}\" can't be read as {type_name}").into(),
+                    (None, _) => "the column takes no empty value".into(),
                 },
                 code: text(row, 3).into(),
             }
@@ -306,12 +375,104 @@ impl Lake {
         .collect();
         Ok(Report {
             inserted,
-            updated: 0,
+            updated,
             rejected,
             failed: kinds.iter().map(|(_, _, count)| count).sum(),
             runs,
             kinds,
         })
+    }
+}
+
+/// The codes every engine's import uses for these.
+const REPEATED: &str = "23505";
+const POINTS_NOWHERE: &str = "23503";
+
+/// Whether records whose key is there already change that row.
+fn updates(plan: &Plan<'_>) -> bool {
+    let mapped = |key: &&str| plan.columns.iter().any(|column| *column.name == **key);
+    !plan.create && !plan.key.is_empty() && plan.key.iter().all(mapped)
+}
+
+/// What a record holds for the plan's column at `at`.
+fn cast(plan: &Plan<'_>, at: usize) -> String {
+    let type_name = plan.columns.get(at).map_or("VARCHAR", |c| c.type_name);
+    format!("CAST(r.c{at} AS {type_name})")
+}
+
+fn same_key(plan: &Plan<'_>) -> String {
+    let same = plan.columns.iter().enumerate();
+    let same = same.filter(|(_, column)| plan.key.contains(&column.name));
+    let same: Vec<String> = same
+        .map(|(at, column)| format!("t.{} = {}", name(column.name), cast(plan, at)))
+        .collect();
+    same.join(" AND ")
+}
+
+fn on_conflict(plan: &Plan<'_>) -> String {
+    let key: Vec<String> = plan.key.iter().map(|column| name(column)).collect();
+    let rest = plan.columns.iter().filter(|c| !plan.key.contains(&c.name));
+    let set: Vec<String> = rest
+        .map(|column| format!("{0} = excluded.{0}", name(column.name)))
+        .collect();
+    let does = if set.is_empty() {
+        "NOTHING".to_owned()
+    } else {
+        format!("UPDATE SET {}", set.join(", "))
+    };
+    format!(" ON CONFLICT ({}) DO {does}", key.join(", "))
+}
+
+/// Sets aside each record whose values in the columns `at` are those of
+/// one before it; empty ones are never the same.
+fn repeated(at: &[usize]) -> String {
+    let columns: Vec<String> = at.iter().map(|at| format!("r.c{at}")).collect();
+    let filled: Vec<String> = columns.iter().map(|c| format!("{c} IS NOT NULL")).collect();
+    let first = at.first().copied().unwrap_or(0);
+    format!(
+        "INSERT INTO {REJECTED} SELECT line, ord, {first}, value, '{REPEATED}' FROM ( \
+           SELECT r.line, r.ord, r.c{first} AS value, \
+             row_number() OVER (PARTITION BY {} ORDER BY r.ord) AS n FROM {RECORDS} r \
+           WHERE {} AND NOT EXISTS (SELECT 1 FROM {REJECTED} e WHERE e.ord = r.ord)) \
+         WHERE n > 1",
+        columns.join(", "),
+        filled.join(" AND ")
+    )
+}
+
+/// A table's columns that records are matched with.
+struct Matched<'a> {
+    schema: &'a str,
+    table: &'a str,
+    columns: &'a [Box<str>],
+}
+
+impl Matched<'_> {
+    /// Sets aside each record whose values in the plan's columns `at` are
+    /// `there` already, or aren't.
+    fn sets_aside(&self, plan: &Plan<'_>, at: &[usize], there: bool) -> String {
+        let same: Vec<String> = at
+            .iter()
+            .zip(self.columns)
+            .map(|(at, column)| format!("t.{} = {}", name(column), cast(plan, *at)))
+            .collect();
+        let filled: Vec<String> = at.iter().map(|at| format!("r.c{at} IS NOT NULL")).collect();
+        let first = at.first().copied().unwrap_or(0);
+        let (code, not) = if there {
+            (REPEATED, "")
+        } else {
+            (POINTS_NOWHERE, "NOT ")
+        };
+        format!(
+            "INSERT INTO {REJECTED} SELECT r.line, r.ord, {first}, r.c{first}, '{code}' \
+             FROM {RECORDS} r WHERE {} \
+               AND r.ord NOT IN (SELECT ord FROM {REJECTED}) \
+               AND {not}EXISTS (SELECT 1 FROM {}.{} t WHERE {})",
+            filled.join(" AND "),
+            name(self.schema),
+            name(self.table),
+            same.join(" AND ")
+        )
     }
 }
 

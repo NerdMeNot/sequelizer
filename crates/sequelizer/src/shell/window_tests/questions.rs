@@ -538,6 +538,8 @@ fn a_question_is_a_pivot_table(cx: &mut TestAppContext) {
     let crossed = "SELECT 'status ' || status AS status, 'kind ' || id % 2 AS kind, \
                    count(*) AS refunds FROM sales.refunds GROUP BY 1, 2 ORDER BY 1, 2";
     super::dashboards::keep_drawn(&view, crossed, "Crossed", cx);
+    // Kept, it is read again.
+    answer(&shell, cx);
     view.update_in(cx, |view, window, cx| {
         view.dev_take("look", "", window, cx);
     });
@@ -550,9 +552,11 @@ fn a_question_is_a_pivot_table(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("pivot").is_some());
     // Status runs down unless it is asked across.
     click("pivot-across-0", cx);
-    cx.run_until_parked();
-    let across = view.read_with(cx, |view, _| view.all()[0].look.turn.across.clone());
-    assert_eq!(across.as_deref(), Some("status"));
+    until(cx, "how it is turned to be kept", |cx| {
+        view.read_with(cx, |view, _| {
+            view.all()[0].look.turn.across.as_deref() == Some("status")
+        })
+    });
     view.update_in(cx, |view, window, cx| {
         view.dev_take("done", "", window, cx);
     });

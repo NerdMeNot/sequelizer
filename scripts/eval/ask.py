@@ -8,7 +8,7 @@ server is touched.
 
     python3 scripts/eval/ask.py --store <base.db> [--runs 3] [--only 5,7]
         [--model anthropic/claude-sonnet-5-5] [--jobs 2] [--unasked]
-        [--flights <saved connection>] [--lake] [--log <file>]
+        [--flights <saved connection>] [--lake | --sqlite] [--log <file>]
         [--app <another build, to compare with>]
 
 For each question and run, the app starts in the background on a copy of
@@ -24,10 +24,14 @@ flaky, or failing.
 With --lake the same questions are asked of a DuckLake holding the same rows
 (target/eval/sqz_demo.ducklake, made once by sequelizer-lake's demo_lake
 example): the golden SQL still runs on PostgreSQL, the app's on the lake.
+With --sqlite, of a SQLite file of them (target/eval/sqz_demo.sqlite), which
+has no comments and no second schema (audit.events is audit_events).
 """
 
 import argparse
 import concurrent.futures
+import csv
+import io
 import os
 import re
 import shutil
@@ -42,6 +46,7 @@ ROOT = Path(__file__).resolve().parents[2]
 QUESTIONS = Path(__file__).with_name("questions.tsv")
 PSQL = ["docker", "exec", "-i", "sequelizer-pg17", "psql", "-U", "postgres", "-X", "-q", "-AtF", "\t", "-v", "ON_ERROR_STOP=1", "-c"]
 LAKE = ROOT / "target/eval/sqz_demo.ducklake"
+LITE = ROOT / "target/eval/sqz_demo.sqlite"
 LAKE_TOOL = ROOT / "target/debug/examples/demo_lake"
 DEMO = Path(__file__).with_name("demo.sql")
 DATE = re.compile(r"^(\d{4})-(\d{2})(?:-(\d{2}))?(?:[ T][0-9:.]+(?:[+-]\d{2}(?::?\d{2})?)?)?$")
@@ -88,6 +93,79 @@ def ready_lake():
         # One cut short is never asked of.
         LAKE.unlink(missing_ok=True)
         sys.exit("the lake couldn't be made")
+
+
+# The demo's tables as a SQLite app would have made them: times are text, in
+# UTC. The columns are the demo's, by name.
+LITE_TABLES = {
+    "public.customers": "customers", "public.products": "products", "public.orders": "orders",
+    "public.order_lines": "order_lines", "public.order_events": "order_events", "audit.events": "audit_events",
+}
+LITE_TYPES = {"bigint": "INTEGER", "integer": "INTEGER", "smallint": "INTEGER", "boolean": "BOOLEAN",
+              "date": "DATE", "timestamp with time zone": "DATETIME", "text": "TEXT", "character": "TEXT"}
+
+
+def psql(sql):
+    return subprocess.run(PSQL + [sql, "-d", "sqz_demo"], capture_output=True, text=True, check=True).stdout
+
+
+def ready_sqlite():
+    """Makes the SQLite file from the demo database, unless it is there."""
+    if LITE.exists():
+        return
+    LITE.parent.mkdir(parents=True, exist_ok=True)
+    making = LITE.with_suffix(".making")
+    making.unlink(missing_ok=True)
+    db = sqlite3.connect(making)
+    for theirs, ours in LITE_TABLES.items():
+        columns = [line.split("\t") for line in psql(
+            "SELECT attname, format_type(atttypid, NULL), attnotnull FROM pg_attribute "
+            f"WHERE attrelid = '{theirs}'::regclass AND attnum > 0 AND NOT attisdropped ORDER BY attnum"
+        ).splitlines()]
+        keys = [line.split("\t") for line in psql(
+            "SELECT contype, pg_get_constraintdef(oid) FROM pg_constraint "
+            f"WHERE conrelid = '{theirs}'::regclass AND contype IN ('p', 'f') ORDER BY contype DESC"
+        ).splitlines()]
+        # An INTEGER PRIMARY KEY is the row's own number, as SQLite's are.
+        rules = [definition.replace("public.", "") for _, definition in keys]
+        lines = [f'"{name}" {LITE_TYPES.get(kind, "NUMERIC")}{" NOT NULL" if needed == "t" else ""}'
+                 for name, kind, needed in columns] + rules
+        db.execute(f"CREATE TABLE {ours} ({', '.join(lines)})")
+        shown = [f'to_char("{name}" AT TIME ZONE \'UTC\', \'YYYY-MM-DD HH24:MI:SS\')'
+                 if kind == "timestamp with time zone" else f'"{name}"::int' if kind == "boolean" else f'"{name}"'
+                 for name, kind, _ in columns]
+        # An empty text is quoted there and a NULL isn't: told apart by a mark.
+        rows = csv.reader(io.StringIO(psql(
+            f"COPY (SELECT {', '.join(shown)} FROM {theirs}) TO STDOUT (FORMAT csv, NULL '\\N')")))
+        db.executemany(f"INSERT INTO {ours} VALUES ({', '.join('?' * len(columns))})",
+                       ([None if cell == "\\N" else cell for cell in row] for row in rows))
+    db.commit()
+    db.close()
+    making.rename(LITE)
+
+
+def save_sqlite(db, file, unasked):
+    """Saves the file in a run's own store; its id."""
+    (staging,) = db.execute("SELECT id FROM environment WHERE name = 'staging'").fetchone()
+    group = db.execute("INSERT INTO database_group (name, created_at) VALUES ('sqz_demo sqlite', 0)").lastrowid
+    saved = db.execute(
+        "INSERT INTO saved_connection (name, engine, host, port, database, login, tls, ai_access, created_at, "
+        "environment_id, group_id, file) VALUES ('sqz_demo sqlite', 'sqlite', '', 0, 'sqz_demo', '', 'off', 'read', "
+        "0, ?, ?, ?)", (staging, group, str(file))).lastrowid
+    db.execute("INSERT INTO connection_ai (connection, query_text, sample_rows, personal, unasked) "
+               "VALUES (?, 1, 100, 'sent', ?)", (saved, int(unasked)))
+    return saved
+
+
+def sqlite_rows_of(sql):
+    """The rows `sql` returns on the SQLite file, or the error."""
+    db = sqlite3.connect(f"file:{LITE}?mode=ro", uri=True)
+    try:
+        return [["" if cell is None else str(cell) for cell in row] for row in db.execute(sql)], None
+    except sqlite3.Error as error:
+        return None, str(error)
+    finally:
+        db.close()
 
 
 def save_lake(db, catalog, unasked):
@@ -164,7 +242,7 @@ def matches(golden, actual, top):
     return True, ""
 
 
-def ask(q, base, model, timeout, app, unasked, saved, lake):
+def ask(q, base, model, timeout, app, unasked, saved, on):
     """Asks one question of a fresh app; what it ran and said."""
     scratch = Path(tempfile.mkdtemp(prefix="sqz-eval-"))
     store = scratch / "store.db"
@@ -188,12 +266,16 @@ def ask(q, base, model, timeout, app, unasked, saved, lake):
         # no row of its own is as a personal environment starts.
         db.execute("INSERT INTO connection_ai (connection, query_text, sample_rows, personal, unasked) "
                    "VALUES (?, 1, 100, 'sent', 1) ON CONFLICT (connection) DO UPDATE SET unasked = 1", (saved,))
-    if lake:
+    if on == "lake":
         # A file is one program's at a time: each run has its own copy of
         # the catalog, over the same files.
         catalog = scratch / LAKE.name
         shutil.copyfile(LAKE, catalog)
         saved = save_lake(db, catalog, unasked)
+    if on == "sqlite":
+        file = scratch / LITE.name
+        shutil.copyfile(LITE, file)
+        saved = save_sqlite(db, file, unasked)
     db.commit()
     db.close()
     env = dict(os.environ,
@@ -208,7 +290,7 @@ def ask(q, base, model, timeout, app, unasked, saved, lake):
         for name in ("PG", "PASSWORD", "ENV", "AI_ACCESS"):
             env.pop(f"SEQUELIZER_DEV_{name}")
         env["SEQUELIZER_DEV_SAVED"] = str(saved)
-    if lake:
+    if on == "lake":
         # A lake reads days in this computer's time zone, the demo server in
         # UTC: the golden rows are UTC's.
         env["TZ"] = "UTC"
@@ -257,7 +339,7 @@ def ask(q, base, model, timeout, app, unasked, saved, lake):
     return seen, time.time() - started, cost
 
 
-def score(q, seen, database, lake):
+def score(q, seen, database, on):
     kind, said, ran = q["kind"], seen["said"] or "", seen["ran"]
     if kind == "asks":
         if ran:
@@ -277,7 +359,8 @@ def score(q, seen, database, lake):
     golden, error = rows_of(q["golden"], database)
     if error:
         return False, f"the golden failed: {error}"
-    actual, error = lake_rows_of(ran) if lake else rows_of(ran, database)
+    reads = {"lake": lake_rows_of, "sqlite": sqlite_rows_of}.get(on, lambda sql: rows_of(sql, database))
+    actual, error = reads(ran)
     if error:
         return False, f"its query failed here: {error}"
     ok, why = matches(golden, actual, kind == "top")
@@ -299,10 +382,13 @@ def main():
                         help="ask flights.tsv of the store's saved connection ID instead (its database called flights)")
     parser.add_argument("--lake", action="store_true",
                         help="ask questions.tsv of a DuckLake holding the demo database's rows")
+    parser.add_argument("--sqlite", action="store_true",
+                        help="ask questions.tsv of a SQLite file holding the demo database's rows")
     parser.add_argument("--log", help="write each question's query and answer to this file")
     args = parser.parse_args()
-    if args.lake and args.flights:
-        parser.error("--lake is asked questions.tsv, not flights.tsv")
+    if sum(map(bool, (args.lake, args.sqlite, args.flights))) > 1:
+        parser.error("--lake, --sqlite and --flights are asked one at a time")
+    on = "lake" if args.lake else "sqlite" if args.sqlite else None
     only = {int(n) for n in args.only.split(",") if n.strip()}
     asked = questions(only, Path(__file__).with_name("flights.tsv") if args.flights else QUESTIONS)
     database = "flights" if args.flights else "sqz_demo"
@@ -310,17 +396,19 @@ def main():
         ready()
     if args.lake:
         ready_lake()
+    if args.sqlite:
+        ready_sqlite()
     work = [(q, run) for q in asked for run in range(args.runs)]
     results = {q["n"]: [] for q in asked}
     spent, tokens = 0.0, 0
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
         futures = {pool.submit(ask, q, args.store, args.model, args.timeout, args.app, args.unasked,
-                               args.flights, args.lake): q
+                               args.flights, on): q
                    for q, _ in work}
         for future in concurrent.futures.as_completed(futures):
             q = futures[future]
             seen, took, (cost, used) = future.result()
-            ok, why = score(q, seen, database, args.lake)
+            ok, why = score(q, seen, database, on)
             if args.log:
                 with open(args.log, "a") as log:
                     log.write(f"## {q['n']} {'pass' if ok else 'FAIL ' + why}\n{q['question']}\n"

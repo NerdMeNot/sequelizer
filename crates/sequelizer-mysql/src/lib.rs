@@ -11,6 +11,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use sequelizer_engine::address::is_socket;
 use sequelizer_engine::{
     Capabilities, Checked, Engine, Level, Reach, Route, Step, Transaction, Version,
 };
@@ -62,6 +63,7 @@ pub const MAIN: &str = "main";
 /// How to reach a server and sign in. What is secret is only borrowed.
 #[derive(Clone, Copy)]
 pub struct ConnectOptions<'a> {
+    /// Its name or address, or its socket's path.
     pub host: &'a str,
     pub port: u16,
     pub user: &'a str,
@@ -194,6 +196,8 @@ fn read_version(said: &str) -> (Engine, Version) {
 /// Takes every step of connecting, reporting each to `report`.
 async fn open(options: &ConnectOptions<'_>, report: Report<'_>) -> Result<(Door, door::In)> {
     let tls = match options.tls {
+        // Nobody but its machine can read a socket.
+        _ if is_socket(options.host) => None,
         Tls::Off => None,
         Tls::Require | Tls::VerifyFull => Some(
             sequelizer_net::tls::config(options.tls == Tls::VerifyFull, options.tls_files)

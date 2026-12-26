@@ -23,6 +23,14 @@ use crate::theme::ty::Type;
 use crate::theme::{self, Palette};
 use crate::ui::{Button, Kind, dot, icon, mark, segmented, tip};
 
+/// How the bastion is signed in to, as its switch says it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Way {
+    Agent,
+    File,
+    Password,
+}
+
 actions!(connect, [CloseForm]);
 
 /// The form's own context, for esc.
@@ -483,7 +491,16 @@ impl Form {
             .child(mode)
             .child(Self::certificates_link(palette, cx));
         body.child(row([
-            (3., labeled(palette, "Host", None, &self.host, false)),
+            (
+                3.,
+                labeled(
+                    palette,
+                    "Host",
+                    Some("or a socket’s path"),
+                    &self.host,
+                    false,
+                ),
+            ),
             (1., labeled(palette, "Port", None, &self.port, false)),
         ]))
         .child(row([
@@ -610,23 +627,33 @@ impl Form {
 
     /// The bastion in front of the database, and how it is signed in to.
     fn bastion_part(&self, body: Div, palette: &Palette, cx: &Context<Self>) -> Div {
-        let kept = !matches!(self.key, Key::Agent);
+        let way = match self.key {
+            Key::Agent => Way::Agent,
+            Key::File(_) | Key::Kept { .. } => Way::File,
+            Key::Password => Way::Password,
+        };
         let key = segmented(
             palette,
             "ssh-key",
-            [(false, "ssh-agent", None), (true, "A key file…", None)],
-            kept,
+            [
+                (Way::Agent, "ssh-agent", None),
+                (Way::File, "Key file…", None),
+                (Way::Password, "Password", None),
+            ],
+            way,
             cx,
-            |form: &mut Self, file, _, cx| {
-                if file {
-                    Self::choose(Row::Key, cx);
-                } else {
-                    form.remove_file(Row::Key, cx);
-                }
+            |form: &mut Self, way, _, cx| match way {
+                Way::Agent => form.remove_file(Row::Key, cx),
+                Way::File => Self::choose(Row::Key, cx),
+                Way::Password => form.ssh_by_password(cx),
             },
         );
+        let password = (way == Way::Password).then(|| {
+            let field = labeled(palette, "SSH password", None, &self.ssh_passphrase, false);
+            row([(1., field)])
+        });
         let chosen = match &self.key {
-            Key::Agent => None,
+            Key::Agent | Key::Password => None,
             Key::File(path) => Some((&**path, "read from where it is")),
             Key::Kept { name, .. } => Some((&**name, "copied into Sequelizer")),
         };
@@ -652,7 +679,7 @@ impl Form {
                     .flex()
                     .flex_col()
                     .gap(px(TIGHT))
-                    .child(label(palette, "Key", None))
+                    .child(label(palette, "Sign in with", None))
                     .child(div().flex().child(key))
                     .into_any_element(),
             ),
@@ -681,6 +708,7 @@ impl Form {
                 ),
             ])
         }))
+        .children(password)
         .children(self.problem_on(Row::Key, palette))
     }
 

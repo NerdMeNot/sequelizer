@@ -78,7 +78,8 @@ for v in $versions; do
     echo "$name: $(docker exec "$name" psql -U postgres -qAt -c 'SHOW server_version') on 127.0.0.1:55$v, ssl $(docker exec "$name" psql -U postgres -qAt -c 'SHOW ssl')"
 done
 
-# The bastion: sshd with forwarding on and one ed25519 host key, so the
+# The bastion: sshd (`tunnel` signs in with a key, `typed` with a password;
+# each server's socket in /run/pg<major>) with forwarding on and one ed25519 host key, so the
 # fingerprint the tests trust is the one it presents. Per-source penalties
 # are off: a test presents an unknown key on purpose, and the penalty that
 # earns would drop the next run's connections for about 20 s.
@@ -90,13 +91,20 @@ docker network create sequelizer-net >/dev/null 2>&1 || true
 for v in $versions; do docker network connect sequelizer-net "sequelizer-pg$v" 2>/dev/null || true; done
 docker rm -fv sequelizer-ssh >/dev/null 2>&1 || true
 docker run -d --name sequelizer-ssh --network sequelizer-net -p 127.0.0.1:2222:22 alpine:3 sh -c '
-    apk add --no-cache openssh >/dev/null &&
+    apk add --no-cache openssh socat >/dev/null &&
     ssh-keygen -q -t ed25519 -N "" -f /etc/ssh/ssh_host_ed25519_key &&
     adduser -D -s /bin/sh tunnel && passwd -u tunnel >/dev/null 2>&1;
+    adduser -D -s /bin/sh typed && echo "typed:sqz tunnel" | chpasswd >/dev/null 2>&1;
+    for v in 14 15 16 17 18; do
+        mkdir -p /run/pg$v &&
+        socat "UNIX-LISTEN:/run/pg$v/.s.PGSQL.5432,fork,mode=666" "TCP:sequelizer-pg$v:5432" &
+    done;
     mkdir -p /home/tunnel/.ssh && chmod 700 /home/tunnel/.ssh &&
     touch /ready-for-key && while [ ! -s /home/tunnel/.ssh/authorized_keys ]; do sleep 0.2; done;
-    exec /usr/sbin/sshd -D -e -o HostKey=/etc/ssh/ssh_host_ed25519_key \
-        -o AllowTcpForwarding=yes -o PasswordAuthentication=no -o PerSourcePenalties=no -o MaxStartups=100' >/dev/null
+    printf "%s\n" "HostKey /etc/ssh/ssh_host_ed25519_key" "AllowTcpForwarding yes" \
+        "AllowStreamLocalForwarding yes" "PasswordAuthentication no" "PerSourcePenalties no" \
+        "MaxStartups 100" "Match User typed" "    PasswordAuthentication yes" > /etc/ssh/tests_config;
+    exec /usr/sbin/sshd -D -e -f /etc/ssh/tests_config' >/dev/null
 tries=0
 until docker exec sequelizer-ssh test -f /ready-for-key 2>/dev/null; do
     tries=$((tries + 1))

@@ -835,6 +835,14 @@ pub enum ConnectProblem {
     SshPassphraseNeeded,
     /// The passphrase given does not unlock the key file.
     SshPassphraseRefused,
+    /// The bastion wants the login's password and none was given.
+    SshPasswordNeeded,
+    /// The bastion turned the password down.
+    SshPasswordRefused,
+    /// The bastion takes no password from this login.
+    SshKeysOnly,
+    /// The bastion asks for more than a password: a code from a phone.
+    SshCodeNeeded,
     /// The bastion could not open the tunnel to the database's host.
     SshTunnel,
     /// The database is there, or its file isn't yet, and no lake is in it.

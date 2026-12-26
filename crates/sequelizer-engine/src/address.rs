@@ -1,5 +1,6 @@
 //! Where a server is and as whom, as a URL or a typed address says it.
 
+use std::borrow::Cow;
 use std::fmt;
 
 use crate::{Engine, TlsMode};
@@ -31,5 +32,59 @@ impl fmt::Debug for ServerAddress {
             .field("password", &self.password.as_ref().map(|_| "…"))
             .field("tls", &self.tls)
             .finish()
+    }
+}
+
+/// Whether `host` is a socket, on the machine it is reached from, or the
+/// folder of one: a path, where a server elsewhere has a name.
+#[must_use]
+pub fn is_socket(host: &str) -> bool {
+    host.starts_with('/')
+}
+
+/// What is dialled for `host`: itself, or its socket's own path. The
+/// socket of `PostgreSQL` is given by the folder it is in, and named after
+/// the port; that of `MySQL` by its path.
+#[must_use]
+pub fn dialled(engine: Engine, host: &str, port: u16) -> Cow<'_, str> {
+    const NAMED: &str = ".s.PGSQL.";
+    let named = host
+        .rsplit('/')
+        .next()
+        .is_some_and(|n| n.starts_with(NAMED));
+    if engine == Engine::Postgres && is_socket(host) && !named {
+        Cow::Owned(format!("{}/{NAMED}{port}", host.trim_end_matches('/')))
+    } else {
+        Cow::Borrowed(host)
+    }
+}
+
+/// Where a server is, in words: `db.example.eu:5432`, or its socket.
+#[must_use]
+pub fn place(engine: Engine, host: &str, port: u16) -> String {
+    if is_socket(host) {
+        dialled(engine, host, port).into_owned()
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_socket_is_dialled_by_its_path_and_said_so() {
+        let said = |engine, host| place(engine, host, 5433);
+        for (engine, host, path) in [
+            (Engine::Postgres, "/tmp", "/tmp/.s.PGSQL.5433"),
+            (Engine::Postgres, "/tmp/", "/tmp/.s.PGSQL.5433"),
+            (Engine::Postgres, "/a/.s.PGSQL.5", "/a/.s.PGSQL.5"),
+            (Engine::MySql, "/tmp/mysql.sock", "/tmp/mysql.sock"),
+            (Engine::Postgres, "db.eu", "db.eu:5433"),
+        ] {
+            assert_eq!(said(engine, host), path);
+        }
+        assert_eq!(dialled(Engine::Postgres, "db.eu", 5433), "db.eu");
     }
 }

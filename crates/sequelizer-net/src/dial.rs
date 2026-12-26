@@ -22,6 +22,8 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Wire for T {}
 pub enum Dialer {
     /// The address the connection reached, so a cancel needs no lookup.
     Direct(SocketAddr),
+    /// A socket on this machine.
+    Socket(Arc<str>),
     Tunnel {
         tunnel: Tunnel,
         host: Arc<str>,
@@ -63,6 +65,9 @@ impl Dialer {
                         .map_err(DialError::Network)?;
                     Ok(Box::new(stream) as Box<dyn Wire>)
                 }
+                Self::Socket(path) => within(timeout, socket(&path))
+                    .await
+                    .map_err(DialError::Network),
                 Self::Tunnel { tunnel, host, port } => {
                     match tokio::time::timeout(timeout, tunnel.open(host, port)).await {
                         Ok(opened) => opened.map_err(DialError::Ssh),
@@ -116,6 +121,20 @@ async fn tcp(address: SocketAddr) -> io::Result<TcpStream> {
     let stream = socket.connect(address).await?;
     stream.set_nodelay(true)?;
     Ok(stream)
+}
+
+/// The socket at `path`, on this machine.
+#[cfg(unix)]
+async fn socket(path: &str) -> io::Result<Box<dyn Wire>> {
+    Ok(Box::new(tokio::net::UnixStream::connect(path).await?))
+}
+
+#[cfg(not(unix))]
+async fn socket(_: &str) -> io::Result<Box<dyn Wire>> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "a socket's path is only for macOS and Linux",
+    ))
 }
 
 async fn within<T>(timeout: Duration, work: impl Future<Output = io::Result<T>>) -> io::Result<T> {

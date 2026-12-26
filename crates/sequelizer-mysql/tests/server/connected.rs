@@ -302,3 +302,39 @@ fn an_ended_connection_is_told() {
     assert!(shop.server.run("SELECT 1").unwrap_err().lost());
     other.run(&format!("DROP DATABASE {}", shop.name)).unwrap();
 }
+
+/// Its socket, by its path. Encryption asked for is left out: only the
+/// machine it is on can read a socket.
+#[test]
+fn a_socket_is_connected_to_by_its_path() {
+    let shop = Shop::with("CREATE TABLE t (id INT PRIMARY KEY)");
+    let path = std::env::temp_dir().join(format!("sqz-mysql-{}.sock", std::process::id()));
+    let _inside = shop.io.enter();
+    let listener = tokio::net::UnixListener::bind(&path).unwrap();
+    let serving = shop.io.spawn(async move {
+        while let Ok((mut here, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut there = tokio::net::TcpStream::connect(("127.0.0.1", port()))
+                    .await
+                    .unwrap();
+                tokio::io::copy_bidirectional(&mut here, &mut there)
+                    .await
+                    .ok();
+            });
+        }
+    });
+    let by_path = ConnectOptions {
+        host: path.to_str().unwrap(),
+        tls: Tls::VerifyFull,
+        ..options(&shop.name)
+    };
+    let server = connected(&shop.io, &by_path).unwrap();
+    assert!(matches!(server.run("SELECT 1").unwrap(), Ran::Rows(_)));
+    drop(server);
+    serving.abort();
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(
+        connected(&shop.io, &by_path).unwrap_err().connect_problem(),
+        ConnectProblem::Unreachable
+    );
+}

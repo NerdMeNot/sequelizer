@@ -29,7 +29,7 @@ use sequelizer_engine::profile::Profile;
 use sequelizer_engine::trouble::Trouble;
 use sequelizer_engine::{
     AiAccess, Capabilities, Checked, DdlOptions, Dialect, Engine, Listing, ObjectDetails,
-    ObjectKind, Route, Script, SshKey, TableDetails, Transaction, TriggerDetails, Version,
+    ObjectKind, Route, Script, SshKey, TableDetails, Transaction, TriggerDetails, Version, address,
 };
 pub use sequelizer_pg::edit::script;
 pub use sequelizer_pg::owner::Owner;
@@ -1429,7 +1429,8 @@ pub(crate) async fn read_password(
 }
 
 /// The key's passphrase, when the route signs in with a key file or a key
-/// copied in; otherwise the secrets aren't asked.
+/// copied in, or the bastion's password; for ssh-agent the secrets aren't
+/// asked.
 pub(crate) async fn read_passphrase(
     target: &Target,
     passphrase: Password,
@@ -1437,7 +1438,7 @@ pub(crate) async fn read_passphrase(
     let key_file = target
         .route
         .as_ref()
-        .is_some_and(|route| matches!(route.key, SshKey::File(_) | SshKey::Kept(_)));
+        .is_some_and(|route| !matches!(route.key, SshKey::Agent));
     if key_file {
         read_password(passphrase).await
     } else {
@@ -1468,7 +1469,7 @@ impl Target {
         let file = self.file.as_ref().map(|file| &*file.path);
         match file.or_else(catalog) {
             Some(path) => path.to_owned(),
-            None => format!("{}:{}", self.host, self.port),
+            None => address::place(self.engine(), &self.host, self.port),
         }
     }
 }
@@ -3049,10 +3050,10 @@ mod tests {
     }
 
     /// The Keychain may ask the person, so a passphrase is read only when a
-    /// key file signs in. A given passphrase stands in for the Keychain:
+    /// key file, or the bastion's password, signs in. A given passphrase stands in for the Keychain:
     /// it comes back only when it was read.
     #[test]
-    fn a_passphrase_is_read_only_for_a_key_file() {
+    fn a_passphrase_is_read_only_for_a_key_file_or_a_password() {
         let given = || Password::Given("sqz passphrase".into());
         let agent = Route::new("bastion", "me");
         let file = Route::new("bastion", "me").with_key(SshKey::File("~/.ssh/id".into()));
@@ -3062,11 +3063,13 @@ mod tests {
             read(&target(Some(file)), given()).as_deref(),
             Some("sqz passphrase")
         );
-        let kept = Route::new("bastion", "me").with_key(SshKey::Kept("id_ed25519".into()));
-        assert_eq!(
-            read(&target(Some(kept)), given()).as_deref(),
-            Some("sqz passphrase")
-        );
+        for key in [SshKey::Kept("id_ed25519".into()), SshKey::Password] {
+            let route = Route::new("bastion", "me").with_key(key);
+            assert_eq!(
+                read(&target(Some(route)), given()).as_deref(),
+                Some("sqz passphrase")
+            );
+        }
     }
 
     /// A key copied in, and a client certificate's key, are read only when

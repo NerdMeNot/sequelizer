@@ -1966,11 +1966,12 @@ fn a_connections_tls_files_are_kept_and_go_with_it() {
 }
 
 #[test]
-fn a_key_copied_in_is_told_from_a_key_file() {
+fn a_key_copied_in_is_told_from_a_key_file_and_a_password() {
     let mut store = Store::open_in_memory().unwrap();
     let keys = [
         ("kept", SshKey::Kept("id_ed25519".into())),
         ("file", SshKey::File("/Users/me/.ssh/id".into())),
+        ("typed", SshKey::Password),
     ];
     for (name, key) in keys {
         let route = Route::new("bastion", "sam").with_key(key);
@@ -1992,6 +1993,7 @@ fn a_key_copied_in_is_told_from_a_key_file() {
         .collect();
     assert!(keys.contains(&SshKey::Kept("id_ed25519".into())));
     assert!(keys.contains(&SshKey::File("/Users/me/.ssh/id".into())));
+    assert!(keys.contains(&SshKey::Password));
 }
 
 #[test]

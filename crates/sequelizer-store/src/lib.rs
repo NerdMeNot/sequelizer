@@ -261,6 +261,8 @@ impl PasswordFrom {
 /// How the store marks an SSH key copied into Sequelizer, in the column
 /// that otherwise holds a key file's path.
 const KEPT_KEY: &str = "kept:";
+/// And a bastion signed in to with a password.
+const PASSWORD_KEY: &str = "password:";
 
 /// A file the person chose, copied in: its name, as it was called, and its
 /// text.
@@ -531,6 +533,7 @@ impl Store {
             SshKey::Agent => None,
             SshKey::File(path) => Some(path.to_string()),
             SshKey::Kept(name) => Some(format!("{KEPT_KEY}{name}")),
+            SshKey::Password => Some(PASSWORD_KEY.to_owned()),
         });
         let values = params![
             name,
@@ -1309,6 +1312,7 @@ fn route(
             Ok(Some(Route::new(&host, &user).with_port(port).with_key(
                 key.map_or(SshKey::Agent, |key| match key.strip_prefix(KEPT_KEY) {
                     Some(name) => SshKey::Kept(name.into()),
+                    None if key == PASSWORD_KEY => SshKey::Password,
                     None => SshKey::File(key.into()),
                 }),
             )))

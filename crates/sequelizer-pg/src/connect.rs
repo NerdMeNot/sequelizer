@@ -5,7 +5,7 @@
 
 use std::time::{Duration, Instant, SystemTime};
 
-use sequelizer_engine::{Checked, Engine, Level, Reach, Step, Version};
+use sequelizer_engine::{Checked, Engine, Level, Reach, Step, Version, address};
 pub use sequelizer_net::Report;
 use sequelizer_net::Road;
 use sequelizer_net::dial::{DialError, Dialer, Wire};
@@ -36,8 +36,10 @@ pub struct Tested {
 
 /// Takes every step of connecting, reporting each to `report`.
 pub async fn open(options: &ConnectOptions<'_>, report: Report<'_>) -> Result<Opened> {
+    let options = &options.settled();
+    let at = address::dialled(Engine::Postgres, options.host, options.port);
     let road = Road {
-        host: options.host,
+        host: &at,
         port: options.port,
         route: options.route,
         trusted_hosts: options.trusted_hosts,
@@ -83,6 +85,22 @@ async fn drive(
     result
 }
 
+/// The TLS step where there is none, and why.
+fn unencrypted(host: &str) -> Checked {
+    Checked {
+        step: Step::Tls,
+        level: Level::Note,
+        detail: if address::is_socket(host) {
+            "off: a socket stays on its machine"
+        } else {
+            "off: plain TCP, as this connection is set"
+        }
+        .into(),
+        error: None,
+        took: Duration::ZERO,
+    }
+}
+
 /// TLS, then signing in, as two steps: tokio-postgres negotiates TLS and
 /// signs in in one call, and the TLS connector reports when its part ends.
 async fn sign_in(
@@ -122,13 +140,7 @@ async fn sign_in(
     // The TLS step: off, done, or where it stopped.
     let tls_took = handshake.map_or(Duration::ZERO, |h| h.took);
     match (options.tls, handshake) {
-        (Tls::Off, _) => report(Checked {
-            step: Step::Tls,
-            level: Level::Note,
-            detail: "off: plain TCP, as this connection is set".into(),
-            error: None,
-            took: Duration::ZERO,
-        }),
+        (Tls::Off, _) => report(unencrypted(options.host)),
         (_, Some(done)) => report(Checked {
             step: Step::Tls,
             level: Level::Ok,

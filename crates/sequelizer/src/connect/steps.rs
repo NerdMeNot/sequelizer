@@ -10,7 +10,7 @@ use gpui::{
     AnyElement, Context, Div, EventEmitter, IntoElement, ParentElement as _, Render, SharedString,
     Styled as _, Task, Window, div, prelude::*, px, rgb,
 };
-use sequelizer_engine::{Checked, ConnectProblem, Engine, Level, Step};
+use sequelizer_engine::{Checked, ConnectProblem, Engine, Level, Step, address};
 
 use super::guess::explain;
 use crate::assets::Icon;
@@ -112,12 +112,17 @@ impl Who {
             .map_or(("", ""), |(catalog, files)| (catalog, files))
     }
 
+    /// The server's address, or its socket.
+    fn server(&self) -> String {
+        address::place(self.engine, &self.host, self.port)
+    }
+
     /// What is being connected to, in a line.
     fn place(&self) -> String {
         match (&self.file, &self.lake) {
             (Some(file), _) => format!("Opening {file}"),
             (None, Some((catalog, _))) => format!("Opening {catalog}"),
-            (None, None) => format!("Connecting to {}:{} as {}", self.host, self.port, self.user),
+            (None, None) => format!("Connecting to {} as {}", self.server(), self.user),
         }
     }
 }
@@ -182,7 +187,7 @@ impl Stage {
                 || "Signing in to the bastion".to_owned(),
                 |(host, _)| format!("Signing in to the bastion {host}"),
             ),
-            Self::Reach => format!("Reaching {}:{}", who.host, who.port),
+            Self::Reach => format!("Reaching {}", who.server()),
             Self::Encrypt => "Encrypting".to_owned(),
             Self::SignIn => format!("Signing in as {}", who.user),
             Self::Inside => "Reading what’s inside".to_owned(),
@@ -199,7 +204,10 @@ impl Stage {
                 || "Signed in to the bastion".to_owned(),
                 |(host, _)| format!("Signed in to the bastion {host}"),
             ),
-            Self::Reach => format!("Reached {}:{}", who.host, who.port),
+            Self::Reach => format!("Reached {}", who.server()),
+            Self::Encrypt if address::is_socket(&who.host) => {
+                "Nothing to encrypt: a socket stays on its machine".to_owned()
+            }
             Self::Encrypt if found.level == Level::Note => "Not encrypted: TLS is off".to_owned(),
             Self::Encrypt if found.detail.is_empty() => "Encrypted".to_owned(),
             Self::Encrypt => format!("Encrypted with {}", found.detail),

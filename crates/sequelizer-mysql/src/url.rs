@@ -133,6 +133,14 @@ fn read(engine: Engine, rest: &str) -> Result<ServerAddress> {
                     user: some(value)?,
                     ..read
                 },
+                // A program's words for it; with it, the host says nothing.
+                "socket" | "unix_socket" | "unixSocket" | "socketPath" | "localSocket" => {
+                    ServerAddress {
+                        host: some(value)?,
+                        port: None,
+                        ..read
+                    }
+                }
                 "password" => ServerAddress {
                     password: some(value)?,
                     ..read
@@ -175,6 +183,14 @@ mod tests {
             let url = read_url(text).unwrap().unwrap();
             assert_eq!(url.tls, Some(TlsMode::Require), "{text}");
             assert_eq!((url.user, url.password), (None, None));
+        }
+        for text in [
+            "mysql://sam@%2Ftmp%2Fmysql.sock/shop",
+            "mysql+pymysql://sam@localhost:3306/shop?unix_socket=/tmp/mysql.sock",
+        ] {
+            let url = read_url(text).unwrap().unwrap();
+            assert_eq!(url.host.as_deref(), Some("/tmp/mysql.sock"), "{text}");
+            assert_eq!((url.port, url.database.as_deref()), (None, Some("shop")));
         }
         let bare = read_url("MySQL://h").unwrap().unwrap();
         assert_eq!((bare.database, bare.tls), (None, None));

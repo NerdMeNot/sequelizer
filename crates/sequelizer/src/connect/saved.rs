@@ -1129,12 +1129,7 @@ fn details(saved: &SavedConnection, changes: Option<bool>, palette: &Palette) ->
         None => (
             column()
                 .children(lists)
-                .child(fact(
-                    "Host",
-                    format!("{}:{}", saved.host, saved.port),
-                    true,
-                    false,
-                ))
+                .child(fact("Host", windows::place_of(saved), true, false))
                 .child(fact("Database", saved.database.to_string(), true, false))
                 .child(fact("User", saved.user.to_string(), true, false))
                 .child(fact("Password", password.to_owned(), false, false)),

@@ -13,6 +13,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use sequelizer_engine::address::is_socket;
 use sequelizer_engine::{Checked, ConnectProblem, Level, Route, Step};
 
 use dial::{DialError, Dialer, Wire};
@@ -23,6 +24,7 @@ pub type Report<'r> = &'r mut (dyn FnMut(Checked) + Send);
 /// The way to a server. What is secret is only borrowed.
 #[derive(Clone, Copy)]
 pub struct Road<'a> {
+    /// Its name or address, or the path of its socket.
     pub host: &'a str,
     pub port: u16,
     /// Through an SSH bastion, if set.
@@ -30,7 +32,8 @@ pub struct Road<'a> {
     /// Bastion host keys the person trusted in Sequelizer, as SHA256
     /// fingerprints: the only ones accepted.
     pub trusted_hosts: &'a [Box<str>],
-    /// Unlocks the route's key file when it has a passphrase.
+    /// Unlocks the route's key file when it has a passphrase, or is the
+    /// login's password ([`sequelizer_engine::SshKey::Password`]).
     pub ssh_passphrase: Option<&'a str>,
     /// The text of a key copied into Sequelizer (`SshKey::Kept`).
     pub ssh_key: Option<&'a str>,
@@ -51,6 +54,9 @@ impl Road<'_> {
     /// Takes it, saying how each step went.
     pub async fn reach(&self, report: Report<'_>) -> Result<(Box<dyn Wire>, Dialer), DialError> {
         let timeout = self.timeout;
+        if self.route.is_none() && is_socket(self.host) {
+            return self.open_socket(report).await;
+        }
         let (first_host, first_port) = self
             .route
             .map_or((self.host, self.port), |route| (&*route.host, route.port));
@@ -108,7 +114,7 @@ impl Road<'_> {
             };
             let started = Instant::now();
             let stream = dialer.dial(timeout).await;
-            let from_bastion = || format!("{}:{} from the bastion", self.host, self.port);
+            let from_bastion = || format!("{} from the bastion", self.server());
             let stream = finish(
                 report,
                 Step::Tcp,
@@ -133,6 +139,27 @@ impl Road<'_> {
             )?;
             (Box::new(stream), Dialer::Direct(address))
         };
+        Ok((stream, dialer))
+    }
+
+    /// The server's address as it is dialled.
+    fn server(&self) -> String {
+        if is_socket(self.host) {
+            self.host.to_owned()
+        } else {
+            format!("{}:{}", self.host, self.port)
+        }
+    }
+
+    /// A socket on this machine: nothing to look up.
+    async fn open_socket(&self, report: Report<'_>) -> Result<(Box<dyn Wire>, Dialer), DialError> {
+        let started = Instant::now();
+        let dialer = Dialer::Socket(Arc::from(self.host));
+        let opened = dialer.dial(self.timeout).await;
+        let at = || self.server();
+        let stream = finish(report, Step::Tcp, started, opened, (at, said), |_| {
+            (Level::Ok, at())
+        })?;
         Ok((stream, dialer))
     }
 }
@@ -193,6 +220,8 @@ pub fn from_io(error: &io::Error) -> ConnectProblem {
         // A failed name lookup has no kind of its own; the resolver's
         // message is the only sign.
         _ if error.to_string().contains("lookup address") => ConnectProblem::UnknownHost,
+        // No socket there: the server that makes it isn't running.
+        io::ErrorKind::NotFound => ConnectProblem::Unreachable,
         _ => ConnectProblem::Other,
     }
 }
@@ -219,6 +248,11 @@ mod tests {
                 io::ErrorKind::Other,
                 "failed to lookup address information: nodename",
                 ConnectProblem::UnknownHost,
+            ),
+            (
+                io::ErrorKind::NotFound,
+                "No such file or directory",
+                ConnectProblem::Unreachable,
             ),
             (io::ErrorKind::Other, "odd", ConnectProblem::Other),
         ] {

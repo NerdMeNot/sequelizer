@@ -90,7 +90,7 @@ pub struct Route {
     pub key: SshKey,
 }
 
-/// Which key signs in to the bastion: the agent signs, or a key file is
+/// What signs in to the bastion: the agent signs, or a key file is
 /// read when connecting. A file's passphrase, if it has one, is a secret
 /// and travels apart from the route (Sequelizer keeps it in the Keychain).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -104,6 +104,9 @@ pub enum SshKey {
     /// kept with the secrets and given when connecting); named here as
     /// the file was, `id_ed25519`. The original isn't read again.
     Kept(Box<str>),
+    /// No key: the login's password, which travels where a passphrase
+    /// would.
+    Password,
 }
 
 impl Route {

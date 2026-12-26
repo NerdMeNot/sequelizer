@@ -583,7 +583,7 @@ pub fn target_of(saved: &SavedConnection) -> Target {
 pub fn place_of(saved: &SavedConnection) -> String {
     match saved.path() {
         Some(path) => path.to_owned(),
-        None => format!("{}:{}", saved.host, saved.port),
+        None => sequelizer_engine::address::place(saved.engine, &saved.host, saved.port),
     }
 }
 

@@ -1,5 +1,5 @@
 //! Through an SSH bastion: open a session, check the bastion is the one it
-//! was before, sign in with a key, then open tunnels to the database.
+//! was before, sign in with a key or a password, then open tunnels to the database.
 //!
 //! The bastion's host key must be one the person trusted in Sequelizer;
 //! nothing outside the app (no `~/.ssh/known_hosts`) is read. A key unlike
@@ -17,10 +17,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use russh::client::{self, Handle};
+use russh::MethodKind;
+use russh::client::{self, AuthResult, Handle, KeyboardInteractiveAuthResponse, Prompt};
 use russh::keys::agent::AgentIdentity;
 use russh::keys::agent::client::AgentClient;
 use russh::keys::{HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
+use sequelizer_engine::address::is_socket;
 use sequelizer_engine::{ConnectProblem, Route, SshKey};
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot};
@@ -108,7 +110,7 @@ pub struct Tunnel {
 }
 
 impl Tunnel {
-    /// A stream to `host:port`, dialled from the bastion.
+    /// A stream to `host:port`, or to the socket `host` is on the bastion.
     pub async fn open(&self, host: Arc<str>, port: u16) -> Result<Box<dyn Wire>, SshFailure> {
         let (reply, answer) = oneshot::channel();
         let gone = || SshFailure::new(ConnectProblem::SshTunnel, "the SSH session has closed");
@@ -196,7 +198,7 @@ fn refused(error: &russh::Error, verdict: Option<HostKey>) -> SshFailure {
     }
 }
 
-/// Signs in with the route's key. Returns how, for the test.
+/// Signs in as the route says. Returns how, for the test.
 async fn sign_in(
     handle: &mut Handle<Bastion>,
     route: &Route,
@@ -268,6 +270,15 @@ async fn sign_in(
             .map_err(|failure| failure.explain(path))?;
             sign_with(handle, user, key, rsa_hash, path).await
         }
+        SshKey::Password => {
+            let password = passphrase.ok_or_else(|| {
+                SshFailure::new(
+                    ConnectProblem::SshPasswordNeeded,
+                    format!("the bastion wants the password of {user}"),
+                )
+            })?;
+            tell_password(handle, user, password).await
+        }
         SshKey::Kept(name) => {
             let text = kept.ok_or_else(|| {
                 SshFailure::new(
@@ -312,6 +323,118 @@ async fn sign_with(
             ConnectProblem::SshRefused,
             format!("the bastion refused {name} for {user}"),
         ))
+    }
+}
+
+/// Signs in with the password, however the bastion takes one: sent, or as
+/// the answer to its question.
+async fn tell_password(
+    handle: &mut Handle<Bastion>,
+    user: &str,
+    password: &str,
+) -> Result<String, SshFailure> {
+    let broke = |error: russh::Error| {
+        SshFailure::new(ConnectProblem::SshPasswordRefused, format!("SSH: {error}"))
+    };
+    let takes = match handle
+        .authenticate_password(user, password)
+        .await
+        .map_err(broke)?
+    {
+        AuthResult::Success => return Ok(BY_PASSWORD.to_owned()),
+        AuthResult::Failure {
+            remaining_methods,
+            partial_success,
+        } => {
+            if partial_success {
+                return Err(wants_more());
+            }
+            remaining_methods
+        }
+    };
+    let by_password = takes.contains(&MethodKind::Password);
+    if !takes.contains(&MethodKind::KeyboardInteractive) {
+        return Err(turned_down(user, by_password));
+    }
+    let mut said = handle
+        .authenticate_keyboard_interactive_start(user, None)
+        .await
+        .map_err(broke)?;
+    let mut told = false;
+    loop {
+        let prompts = match said {
+            KeyboardInteractiveAuthResponse::Success => return Ok(BY_PASSWORD.to_owned()),
+            KeyboardInteractiveAuthResponse::Failure {
+                partial_success: true,
+                ..
+            } => return Err(wants_more()),
+            KeyboardInteractiveAuthResponse::Failure { .. } => {
+                // Many offer to ask, and then ask nothing.
+                return Err(turned_down(user, by_password || told));
+            }
+            KeyboardInteractiveAuthResponse::InfoRequest { prompts, .. } => prompts,
+        };
+        let answers = match asked(&prompts, told) {
+            Asked::Nothing => Vec::new(),
+            Asked::Password => {
+                told = true;
+                vec![password.to_owned()] // russh sends its own copy
+            }
+            Asked::Again => return Err(turned_down(user, true)),
+            Asked::Code => return Err(wants_more()),
+        };
+        said = handle
+            .authenticate_keyboard_interactive_respond(answers)
+            .await
+            .map_err(broke)?;
+    }
+}
+
+const BY_PASSWORD: &str = "with a password";
+
+/// What a bastion's question is after.
+#[derive(Debug, PartialEq, Eq)]
+enum Asked {
+    /// It only says something.
+    Nothing,
+    Password,
+    /// The password once more: the first was wrong.
+    Again,
+    /// Something the password isn't.
+    Code,
+}
+
+/// Reads its question; `told`: whether it had the password already. The
+/// password only ever answers a question that hides what is typed.
+fn asked(prompts: &[Prompt], told: bool) -> Asked {
+    match prompts {
+        [] => Asked::Nothing,
+        [one] if one.echo => Asked::Code,
+        [_] if !told => Asked::Password,
+        [one] if one.prompt.to_lowercase().contains("password") => Asked::Again,
+        _ => Asked::Code,
+    }
+}
+
+fn wants_more() -> SshFailure {
+    SshFailure::new(
+        ConnectProblem::SshCodeNeeded,
+        "the bastion asks for more than the password",
+    )
+}
+
+/// `checked`: whether it takes a password at all.
+fn turned_down(user: &str, checked: bool) -> SshFailure {
+    if checked {
+        SshFailure::new(
+            ConnectProblem::SshPasswordRefused,
+            format!("the bastion turned the password down for {user}"),
+        )
+    } else {
+        SshFailure::new(
+            ConnectProblem::SshKeysOnly,
+            format!("the bastion takes no password from {user}"),
+        )
     }
 }
 
@@ -378,10 +501,14 @@ const LOCKED_PKCS8: &str = "-----BEGIN ENCRYPTED PRIVATE KEY-----";
 /// Owns the session; opens tunnels until every `Tunnel` is gone.
 async fn serve(handle: Handle<Bastion>, mut queue: mpsc::Receiver<Open>) {
     while let Some(open) = queue.recv().await {
-        let opened = handle
-            .channel_open_direct_tcpip(&*open.host, u32::from(open.port), "127.0.0.1", 0)
-            .await
-            .map(|channel| Box::new(channel.into_stream()) as Box<dyn Wire>);
+        let opened = if is_socket(&open.host) {
+            handle.channel_open_direct_streamlocal(&*open.host).await
+        } else {
+            handle
+                .channel_open_direct_tcpip(&*open.host, u32::from(open.port), "127.0.0.1", 0)
+                .await
+        };
+        let opened = opened.map(|channel| Box::new(channel.into_stream()) as Box<dyn Wire>);
         // The asker may have timed out; the tunnel then closes with `opened`.
         open.reply.send(opened).ok();
     }
@@ -405,7 +532,26 @@ mod tests {
     use std::ffi::OsStr;
     use std::path::Path;
 
-    use super::{KeyFile, home_relative, unlock};
+    use russh::client::Prompt;
+
+    use super::{Asked, KeyFile, asked, home_relative, unlock};
+
+    #[test]
+    fn a_password_answers_only_the_question_that_is_after_it() {
+        let one = |prompt: &str, echo| Prompt {
+            prompt: prompt.into(),
+            echo,
+        };
+        let ask = |prompt: &str, echo| [one(prompt, echo)];
+        assert_eq!(asked(&[], false), Asked::Nothing);
+        assert_eq!(asked(&ask("Password: ", false), false), Asked::Password);
+        assert_eq!(asked(&ask("Password: ", false), true), Asked::Again);
+        assert_eq!(asked(&ask("Verification code: ", false), true), Asked::Code);
+        // What is typed would be seen: never the password.
+        assert_eq!(asked(&ask("Password: ", true), false), Asked::Code);
+        let both = [one("Password: ", false), one("Code: ", false)];
+        assert_eq!(asked(&both, false), Asked::Code);
+    }
 
     /// Test keys made with ssh-keygen, locked with this passphrase (few
     /// rounds, so the tests stay quick). They sign in nowhere.

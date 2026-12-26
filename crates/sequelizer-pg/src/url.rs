@@ -4,7 +4,7 @@
 use std::fmt::Write as _;
 use std::str::FromStr;
 
-use sequelizer_engine::address::ServerAddress;
+use sequelizer_engine::address::{ServerAddress, is_socket};
 use sequelizer_engine::{Engine, TlsMode};
 use tokio_postgres::config::Host;
 
@@ -26,8 +26,9 @@ pub fn parse_url(text: &str) -> Result<ServerAddress, Error> {
         .map_err(|error| Error::Postgres(Box::new(error)))?;
     let host = config.get_hosts().first().and_then(|host| match host {
         Host::Tcp(name) => Some(name.as_str().into()),
-        // A socket directory is not a host this form connects to.
-        Host::Unix(_) => None,
+        // The folder its socket is in.
+        #[cfg(unix)]
+        Host::Unix(folder) => folder.to_str().map(Box::from),
     });
     Ok(ServerAddress {
         engine: Some(Engine::Postgres),
@@ -60,6 +61,8 @@ pub fn url_of((host, port): (&str, u16), user: &str, database: &str, tls: TlsMod
     };
     let host = if host.contains(':') {
         format!("[{host}]")
+    } else if is_socket(host) {
+        escaped(host)
     } else {
         host.to_owned()
     };
@@ -77,7 +80,7 @@ pub fn url_of((host, port): (&str, u16), user: &str, database: &str, tls: TlsMod
 
 /// Reads what a person types or pastes in Home's one box: a URL, a
 /// key=value string, or a bare address (`host`, `host:port`,
-/// `user@host:port/database`).
+/// `user@host:port/database`, or the folder a socket is in).
 pub fn read_address(text: &str) -> Result<ServerAddress, Error> {
     let text = text.trim();
     if text.contains("://") || text.contains('=') {
@@ -87,6 +90,12 @@ pub fn read_address(text: &str) -> Result<ServerAddress, Error> {
         return Err(Error::Unexpected(
             "type a postgres:// URL, host=… dbname=…, or host:port".into(),
         ));
+    }
+    if is_socket(text) {
+        return Ok(ServerAddress {
+            host: Some(text.into()),
+            ..ServerAddress::default()
+        });
     }
     let (user, rest) = match text.rsplit_once('@') {
         Some((user, rest)) if !user.is_empty() => (Some(user), rest),
@@ -186,6 +195,7 @@ mod tests {
             ("127.0.0.1", "postgres", "lake", TlsMode::Off),
             ("db.example.eu", "ana@team", "the lake/é?", TlsMode::Verify),
             ("::1", "a:b", "x%20y", TlsMode::Require),
+            ("/var/run/postgresql", "me", "mine", TlsMode::Off),
         ] {
             let url = url_of((host, 6432), user, database, tls);
             let read = parse_url(&url).unwrap();
@@ -194,6 +204,20 @@ mod tests {
             assert_eq!(read.user.as_deref(), Some(user));
             assert_eq!(read.database.as_deref(), Some(database));
             assert_eq!((read.password, read.tls), (None, Some(tls)));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_sockets_folder_is_its_host() {
+        for text in [
+            "/tmp",
+            "host=/tmp",
+            "postgres:///?host=/tmp",
+            "postgres://%2Ftmp",
+        ] {
+            let read = read_address(text).unwrap();
+            assert_eq!(read.host.as_deref(), Some("/tmp"), "{text}");
         }
     }
 

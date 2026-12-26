@@ -93,6 +93,8 @@ pub(super) enum Key {
         name: Box<str>,
         text: Option<Box<str>>,
     },
+    /// The SSH user's password.
+    Password,
 }
 
 impl Key {
@@ -105,6 +107,7 @@ impl Key {
                 name: name.clone(),
                 text: None,
             },
+            Some(SshKey::Password) => Self::Password,
             Some(SshKey::Agent) | None => Self::Agent,
         }
     }
@@ -585,8 +588,10 @@ impl Form {
                 .update(cx, |f, cx| f.set_text(host.unwrap_or_default(), cx));
             self.bastion_port
                 .update(cx, |f, cx| f.set_text(port.unwrap_or("22"), cx));
-            if let Some(key) = key {
-                self.take_files(Row::Key, vec![PathBuf::from(key)], cx);
+            match key {
+                Some("password") => self.ssh_by_password(cx),
+                Some(key) => self.take_files(Row::Key, vec![PathBuf::from(key)], cx),
+                None => {}
             }
             if let Ok(passphrase) = std::env::var("SEQUELIZER_DEV_SSH_PASSPHRASE") {
                 self.ssh_passphrase
@@ -910,8 +915,27 @@ impl Form {
             Key::Agent => SshKey::Agent,
             Key::File(path) => SshKey::File(path.clone()),
             Key::Kept { name, .. } => SshKey::Kept(name.clone()),
+            Key::Password => SshKey::Password,
         };
         Ok(Some(Route::new(host, user).with_port(port).with_key(key)))
+    }
+
+    /// What was typed, or is kept, is for another way of signing in.
+    fn clear_ssh_secret(&self, cx: &mut Context<Self>) {
+        self.ssh_passphrase.update(cx, |field, cx| {
+            field.set_placeholder("");
+            field.set_text("", cx);
+        });
+    }
+
+    /// The bastion is signed in to with a password from now on.
+    pub(super) fn ssh_by_password(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.key, Key::Password) {
+            self.key = Key::Password;
+            self.clear_ssh_secret(cx);
+        }
+        self.file_problem = None;
+        self.edited(cx);
     }
 
     /// Whether it edits a saved connection, rather than making one.
@@ -1009,7 +1033,7 @@ impl Form {
             let read = reading.await;
             form.update(cx, |form, cx| {
                 form.file_problem = None;
-                let taken = read.and_then(|files| form.take(row, files));
+                let taken = read.and_then(|files| form.take(row, files, cx));
                 if let Err(why) = taken {
                     form.file_problem = Some((row, why.into()));
                 }
@@ -1035,7 +1059,12 @@ impl Form {
     }
 
     /// The files read for `row`, checked, in their place.
-    fn take(&mut self, row: Row, files: Vec<KeptFile>) -> Result<(), String> {
+    fn take(
+        &mut self,
+        row: Row,
+        files: Vec<KeptFile>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
         match row {
             Row::Ca => {
                 let file = files.into_iter().next().ok_or("No file was chosen.")?;
@@ -1062,6 +1091,9 @@ impl Form {
                 let text = std::str::from_utf8(&file.pem)
                     .map_err(|_| format!("{} isn't a key file (text).", file.name))?;
                 let text = files::ssh_key(&file.name, text)?;
+                if matches!(self.key, Key::Password) {
+                    self.clear_ssh_secret(cx);
+                }
                 self.key = Key::Kept {
                     name: file.name,
                     text: Some(text),
@@ -1083,7 +1115,12 @@ impl Form {
         match row {
             Row::Ca => self.ca = None,
             Row::Client => self.client = None,
-            Row::Key => self.key = Key::Agent,
+            Row::Key => {
+                if matches!(self.key, Key::Password) {
+                    self.clear_ssh_secret(cx);
+                }
+                self.key = Key::Agent;
+            }
         }
         self.file_problem = None;
         self.edited(cx);
@@ -1314,6 +1351,14 @@ impl Form {
     }
 }
 
+/// Whether what is kept for the bastion of `before` is what `now` takes: a
+/// password for both, or a key's passphrase for both.
+fn same_secret(before: Option<&Route>, now: Option<&Route>) -> bool {
+    let by_password =
+        |route: Option<&Route>| route.is_some_and(|route| route.key == SshKey::Password);
+    by_password(before) == by_password(now)
+}
+
 /// One press of Connect, owned for the task that carries it out.
 struct Attempt {
     typed: Typed,
@@ -1343,11 +1388,22 @@ impl Attempt {
             .map_or_else(|| Credentials::password(Password::None), Credentials::of);
         Credentials {
             password: given(&self.password).unwrap_or(kept.password),
-            passphrase: given(&self.passphrase).unwrap_or(kept.passphrase),
+            passphrase: given(&self.passphrase).unwrap_or(if self.keeps_ssh_secret() {
+                kept.passphrase
+            } else {
+                Password::None
+            }),
             key_file: given(&self.key_file).unwrap_or(kept.key_file),
             tls_key: given(&self.tls_key).unwrap_or(kept.tls_key),
             storage: given(&self.storage).unwrap_or(kept.storage),
         }
+    }
+
+    /// Whether what is kept for the bastion is still what it was kept as:
+    /// a key's passphrase is never sent as a password, nor the other way.
+    fn keeps_ssh_secret(&self) -> bool {
+        let before = self.editing.as_ref().and_then(|saved| saved.route.as_ref());
+        same_secret(before, self.typed.route.as_ref())
     }
 
     /// Connects; if it fails, the steps say where. Saved only once
@@ -1364,6 +1420,7 @@ impl Attempt {
                 .ok();
             return;
         };
+        let stale = !self.keeps_ssh_secret() && self.passphrase.is_none();
         let Self {
             typed,
             editing,
@@ -1432,7 +1489,10 @@ impl Attempt {
         }
         if !new {
             // An edit may leave secrets the connection no longer reads.
-            let unused = db::unused_accounts(&saved, client_certificate);
+            let unused = db::unused_accounts(&saved, client_certificate)
+                .into_iter()
+                .chain(stale.then(|| db::passphrase_account_for(saved.id)))
+                .collect();
             let forgetting = cx.update(|cx| db::forget_secrets(cx.global::<Io>(), unused));
             // Not forgotten: unread, and gone with the connection when it is.
             forgetting.await.ok();
@@ -1455,6 +1515,34 @@ mod tests {
     use gpui::TestAppContext;
 
     use super::*;
+
+    #[gpui::test]
+    fn a_keys_passphrase_is_never_the_bastions_password(cx: &mut TestAppContext) {
+        let (form, cx) =
+            cx.add_window_view(|_, cx| Form::new(None, Vec::new(), Vec::new(), true, cx));
+        let typed = |form: &Form, cx: &App| form.ssh_passphrase.read(cx).text().to_owned();
+        form.update(cx, |form, cx| {
+            form.via = Via::Bastion;
+            form.key = Key::File("~/.ssh/id".into());
+            form.ssh_passphrase
+                .update(cx, |field, cx| field.set_text("of the key", cx));
+            form.ssh_by_password(cx);
+            assert_eq!(typed(form, cx), "");
+            form.ssh_passphrase
+                .update(cx, |field, cx| field.set_text("of the bastion", cx));
+            // Pressed again, it stays.
+            form.ssh_by_password(cx);
+            assert_eq!(typed(form, cx), "of the bastion");
+            form.remove_file(Row::Key, cx);
+            assert_eq!(typed(form, cx), "");
+        });
+        let by = |key| Route::new("bastion", "sam").with_key(key);
+        let (key, password) = (by(SshKey::Kept("id".into())), by(SshKey::Password));
+        assert!(!same_secret(Some(&key), Some(&password)));
+        assert!(!same_secret(Some(&password), Some(&key)));
+        assert!(!same_secret(None, Some(&password)));
+        assert!(same_secret(Some(&password), Some(&password)));
+    }
 
     #[gpui::test]
     fn an_address_says_which_engine_it_is(cx: &mut TestAppContext) {

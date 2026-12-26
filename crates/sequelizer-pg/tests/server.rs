@@ -1603,6 +1603,111 @@ async fn a_key_file_locked_with_a_passphrase_signs_in_with_it() {
 }
 
 #[tokio::test]
+async fn a_password_signs_in_to_a_bastion_that_takes_one() {
+    use sequelizer_engine::{Route, SshKey};
+
+    let trusted = bastion::trusted();
+    let as_whom = |user| {
+        Route::new("127.0.0.1", user)
+            .with_port(2222)
+            .with_key(SshKey::Password)
+    };
+    let (typed, keyed) = (as_whom("typed"), as_whom("tunnel"));
+    let through = |route| {
+        sequelizer_pg::ConnectOptions::new(bastion::database_host(), "postgres", "postgres")
+            .with_password("sqz")
+            .with_tls(Tls::Off)
+            .with_route(route)
+            .with_trusted_hosts(&trusted)
+    };
+    let options = through(&typed);
+    for (options, problem) in [
+        (options, ConnectProblem::SshPasswordNeeded),
+        (
+            options.with_ssh_passphrase("not it"),
+            ConnectProblem::SshPasswordRefused,
+        ),
+        (
+            through(&keyed).with_ssh_passphrase("sqz tunnel"),
+            ConnectProblem::SshKeysOnly,
+        ),
+    ] {
+        let error = Server::connect(&options).await.unwrap_err();
+        assert_eq!(error.connect_problem(), problem, "{error}");
+        assert!(!error.to_string().contains("sqz tunnel"));
+    }
+    let right = options.with_ssh_passphrase("sqz tunnel");
+    let mut server = Server::connect(&right).await.unwrap();
+    assert!(matches!(
+        server.run("SELECT 1", 10).await.unwrap(),
+        Outcome::Rows(_)
+    ));
+}
+
+/// The server's socket, here and on the bastion. Encryption asked for is
+/// left out, as `PostgreSQL` has none on a socket.
+#[tokio::test]
+async fn a_socket_is_connected_to_here_and_through_a_bastion() {
+    let folder = std::env::temp_dir().join(format!("sqz-pg-socket-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join(".s.PGSQL.6000");
+    let listener = tokio::net::UnixListener::bind(&path).unwrap();
+    let serving = tokio::spawn(async move {
+        while let Ok((mut here, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let port = setup::port();
+                let mut there = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                    .await
+                    .unwrap();
+                tokio::io::copy_bidirectional(&mut here, &mut there)
+                    .await
+                    .ok();
+            });
+        }
+    });
+    let here = folder.to_str().unwrap();
+    let options = sequelizer_pg::ConnectOptions::new(here, "postgres", "postgres")
+        .with_port(6000)
+        .with_password("sqz")
+        .with_tls(Tls::VerifyFull);
+    let mut steps = Vec::new();
+    sequelizer_pg::test(&options, &mut |checked| steps.push(checked))
+        .await
+        .unwrap();
+    assert_eq!(steps.first().map(|c| c.step), Some(Step::Tcp));
+    assert_eq!(
+        steps.first().map(|c| &*c.detail),
+        Some(&*path.to_string_lossy())
+    );
+
+    // What runs is stopped by the same way in.
+    let mut server = Server::connect(&options).await.unwrap();
+    let cancel = server.canceller();
+    let (ran, ()) = tokio::join!(server.run("SELECT pg_sleep(30)", 1), async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        cancel.cancel().await.unwrap();
+    });
+    assert!(ran.unwrap_err().to_string().contains("cancel"));
+
+    let gone = Server::connect(&options.with_port(6001)).await.unwrap_err();
+    assert_eq!(gone.connect_problem(), ConnectProblem::Unreachable);
+    serving.abort();
+    std::fs::remove_dir_all(&folder).unwrap();
+
+    let on_bastion = format!("/run/pg{}", setup::port() - 5500);
+    let (route, trusted) = (bastion::route(), bastion::trusted());
+    let options = sequelizer_pg::ConnectOptions::new(&on_bastion, "postgres", "postgres")
+        .with_password("sqz")
+        .with_route(&route)
+        .with_trusted_hosts(&trusted);
+    let mut server = Server::connect(&options).await.unwrap();
+    assert!(matches!(
+        server.run("SELECT 1", 10).await.unwrap(),
+        Outcome::Rows(_)
+    ));
+}
+
+#[tokio::test]
 async fn a_key_the_bastion_does_not_know_is_refused() {
     let dir = std::env::temp_dir().join(format!("sequelizer-ssh-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

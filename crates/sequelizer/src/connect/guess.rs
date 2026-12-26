@@ -3,7 +3,7 @@
 //! Mac, the name it is saved under; and the words for a connection that
 //! failed. No IO.
 
-use sequelizer_engine::{ConnectProblem, Engine, Hue, Protection};
+use sequelizer_engine::{ConnectProblem, Engine, Hue, Protection, address};
 use sequelizer_store::Environment;
 
 use crate::db::Target;
@@ -75,7 +75,7 @@ pub fn first_shared(environments: &[Environment]) -> Environment {
 
 /// Whether `host` is this Mac: loopback, or a socket's directory.
 pub fn on_this_mac(host: &str) -> bool {
-    matches!(host, "localhost" | "127.0.0.1" | "::1" | "[::1]") || host.starts_with('/')
+    matches!(host, "localhost" | "127.0.0.1" | "::1" | "[::1]") || address::is_socket(host)
 }
 
 /// The name a connection is saved under when none is typed: its
@@ -144,10 +144,10 @@ pub fn plainly(problem: ConnectProblem, target: &Target, message: &str) -> Strin
         }
     }
     // A database at an address of its own has no server's name apart.
-    let at = target
-        .file
-        .as_ref()
-        .map_or_else(|| format!("{host}:{port}"), |file| file.path.to_string());
+    let at = target.file.as_ref().map_or_else(
+        || address::place(target.engine(), host, port),
+        |file| file.path.to_string(),
+    );
     if target.engine().takes_token() {
         match problem {
             ConnectProblem::UnknownHost => {
@@ -222,6 +222,57 @@ const fn explain_token(problem: ConnectProblem) -> Option<(&'static str, &'stati
     }
 }
 
+/// The same for what stops at the bastion, which no engine has a say in.
+const fn explain_ssh(problem: ConnectProblem) -> Option<(&'static str, &'static str)> {
+    match problem {
+        ConnectProblem::SshHostUnknown => Some((
+            "This bastion’s key isn’t known yet",
+            "Sequelizer hasn’t met this SSH server before. Check the fingerprint with whoever runs the bastion, then trust it.",
+        )),
+        ConnectProblem::SshHostChanged => Some((
+            "The bastion’s key has changed",
+            "It doesn’t match the key you trusted for this bastion. It may have been rebuilt, or something may be in the middle. Trust the new key only once whoever runs the bastion confirms its fingerprint.",
+        )),
+        ConnectProblem::SshRefused => Some((
+            "The bastion refused the key",
+            "No key offered was accepted for this SSH user. Check the user, and that the key is in ssh-agent (ssh-add -l) or that the key file is the right one.",
+        )),
+        ConnectProblem::SshNoKeys => Some((
+            "No key to sign in to the bastion with",
+            "ssh-agent has no keys, or the key file couldn’t be read. Choose the key file again, or add a key to ssh-agent with ssh-add.",
+        )),
+        ConnectProblem::SshPassphraseNeeded => Some((
+            "The key file needs its passphrase",
+            "It is locked with one. Type it under the bastion.",
+        )),
+        ConnectProblem::SshPassphraseRefused => Some((
+            "The passphrase doesn’t unlock the key file",
+            "Check it and type it again. The key file itself was read.",
+        )),
+        ConnectProblem::SshPasswordNeeded => Some((
+            "The bastion wants a password",
+            "Type the SSH user’s password under the bastion.",
+        )),
+        ConnectProblem::SshPasswordRefused => Some((
+            "The bastion turned the password down",
+            "Check the SSH user and type their password again.",
+        )),
+        ConnectProblem::SshKeysOnly => Some((
+            "The bastion takes no password",
+            "It lets this SSH user in with a key only: pick ssh-agent or a key file under the bastion.",
+        )),
+        ConnectProblem::SshCodeNeeded => Some((
+            "The bastion asks for a code too",
+            "Sequelizer can’t answer that. Use a key the bastion lets in without one.",
+        )),
+        ConnectProblem::SshTunnel => Some((
+            "The bastion couldn’t reach the database",
+            "SSH signed in, but the bastion couldn’t open a connection to the database’s host and port. Check the host as the bastion sees it, and that the bastion allows forwarding.",
+        )),
+        _ => None,
+    }
+}
+
 /// What to say about a failed connect: a headline and what to try. The
 /// words hold for every engine.
 pub fn explain(problem: ConnectProblem, engine: Engine) -> (String, &'static str) {
@@ -230,14 +281,17 @@ pub fn explain(problem: ConnectProblem, engine: Engine) -> (String, &'static str
     {
         return (headline.into(), advice);
     }
+    if let Some((headline, advice)) = explain_ssh(problem) {
+        return (headline.into(), advice);
+    }
     match problem {
         ConnectProblem::UnknownHost => (
             "The host name wasn’t found".into(),
             "Check how the host is spelled, or whether this Mac needs a VPN to see it.",
         ),
         ConnectProblem::Unreachable => (
-            "Nothing answered on that port".into(),
-            "The server may be stopped, or the host or port may be wrong, or a firewall refused the connection.",
+            "Nothing answered there".into(),
+            "The server may be stopped, or its address may be wrong, or a firewall refused the connection.",
         ),
         ConnectProblem::TimedOut => (
             "No answer from the server".into(),
@@ -294,35 +348,7 @@ pub fn explain(problem: ConnectProblem, engine: Engine) -> (String, &'static str
             ),
             "Sequelizer works with the versions still getting security fixes.",
         ),
-        ConnectProblem::SshHostUnknown => (
-            "This bastion’s key isn’t known yet".into(),
-            "Sequelizer hasn’t met this SSH server before. Check the fingerprint with whoever runs the bastion, then trust it.",
-        ),
-        ConnectProblem::SshHostChanged => (
-            "The bastion’s key has changed".into(),
-            "It doesn’t match the key you trusted for this bastion. It may have been rebuilt, or something may be in the middle. Trust the new key only once whoever runs the bastion confirms its fingerprint.",
-        ),
-        ConnectProblem::SshRefused => (
-            "The bastion refused the key".into(),
-            "No key offered was accepted for this SSH user. Check the user, and that the key is in ssh-agent (ssh-add -l) or that the key file is the right one.",
-        ),
-        ConnectProblem::SshNoKeys => (
-            "No key to sign in to the bastion with".into(),
-            "ssh-agent has no keys, or the key file couldn’t be read. Choose the key file again, or add a key to ssh-agent with ssh-add.",
-        ),
-        ConnectProblem::SshPassphraseNeeded => (
-            "The key file needs its passphrase".into(),
-            "It is locked with one. Type it under the bastion.",
-        ),
-        ConnectProblem::SshPassphraseRefused => (
-            "The passphrase doesn’t unlock the key file".into(),
-            "Check it and type it again. The key file itself was read.",
-        ),
-        ConnectProblem::SshTunnel => (
-            "The bastion couldn’t reach the database".into(),
-            "SSH signed in, but the bastion couldn’t open a connection to the database’s host and port. Check the host as the bastion sees it, and that the bastion allows forwarding.",
-        ),
-        ConnectProblem::Other => ("Couldn’t connect".into(), "The server’s message says why."),
+        _ => ("Couldn’t connect".into(), "The server’s message says why."),
     }
 }
 
@@ -388,8 +414,23 @@ mod tests {
             ConnectProblem::PasswordRefused,
             ConnectProblem::NotAllowed,
             ConnectProblem::NoSuchDatabase,
-            ConnectProblem::Other,
+            ConnectProblem::SshHostUnknown,
+            ConnectProblem::SshHostChanged,
+            ConnectProblem::SshRefused,
+            ConnectProblem::SshNoKeys,
+            ConnectProblem::SshPassphraseNeeded,
+            ConnectProblem::SshPassphraseRefused,
+            ConnectProblem::SshPasswordNeeded,
+            ConnectProblem::SshPasswordRefused,
+            ConnectProblem::SshKeysOnly,
+            ConnectProblem::SshCodeNeeded,
+            ConnectProblem::SshTunnel,
         ] {
+            let (unsaid, _) = explain(ConnectProblem::Other, Engine::Postgres);
+            let (headline, _) = explain(problem, Engine::Postgres);
+            assert_ne!(headline, unsaid, "{problem:?}");
+        }
+        for problem in [ConnectProblem::Unreachable, ConnectProblem::Other] {
             let (headline, advice) = explain(problem, Engine::Postgres);
             assert!(!headline.is_empty() && !advice.is_empty(), "{problem:?}");
         }

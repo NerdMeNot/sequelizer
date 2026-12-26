@@ -253,6 +253,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// only borrowed here; it is never kept.
 #[derive(Debug, Clone, Copy)]
 pub struct ConnectOptions<'a> {
+    /// Its name or address, or the folder its socket is in.
     pub host: &'a str,
     pub port: u16,
     pub user: &'a str,
@@ -265,7 +266,8 @@ pub struct ConnectOptions<'a> {
     /// Bastion host keys the person trusted in Sequelizer, as SHA256
     /// fingerprints: the only ones accepted.
     pub trusted_hosts: &'a [Box<str>],
-    /// Unlocks the route's key file when it has a passphrase. Borrowed,
+    /// Unlocks the route's key file when it has a passphrase, or is the
+    /// bastion's password. Borrowed,
     /// like the password, and never kept.
     pub ssh_passphrase: Option<&'a str>,
     /// The text of a key copied into Sequelizer (`SshKey::Kept`). Borrowed,
@@ -373,6 +375,16 @@ impl<'a> ConnectOptions<'a> {
     pub const fn with_tls(self, tls: Tls) -> Self {
         Self { tls, ..self }
     }
+
+    /// As it is connected with: PostgreSQL never encrypts a socket, which
+    /// nobody but its machine can read.
+    fn settled(self) -> Self {
+        if sequelizer_engine::address::is_socket(self.host) {
+            self.with_tls(Tls::Off)
+        } else {
+            self
+        }
+    }
 }
 
 /// One open connection to a PostgreSQL server.
@@ -416,7 +428,7 @@ impl Server {
         let opened = connect::open(options, &mut |_| {}).await?;
         Ok(Self {
             client: opened.client,
-            tls: options.tls,
+            tls: options.settled().tls,
             tls_files: options.tls_files.cloned(),
             host: options.host.into(),
             dialer: opened.dialer,

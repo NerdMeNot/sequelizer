@@ -5,6 +5,7 @@ use std::io;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use sequelizer_engine::address::is_socket;
 use sequelizer_engine::{Checked, ConnectProblem, Level, Step};
 use sequelizer_net::dial::{Dialer, Wire};
 use sequelizer_net::tls::{ClientConfig, shake_hands};
@@ -24,7 +25,7 @@ pub struct Door {
     pub user: Box<str>,
     pub password: Option<Box<str>>,
     pub database: Box<str>,
-    /// `None` is plain TCP.
+    /// `None` is plain TCP, or a socket.
     pub tls: Option<Arc<ClientConfig>>,
     /// The certificate is checked, so what is told the server is told
     /// nobody else.
@@ -120,7 +121,12 @@ impl Door {
             report(Checked {
                 step: Step::Tls,
                 level: Level::Note,
-                detail: "off: plain TCP, as this connection is set".into(),
+                detail: if is_socket(&self.host) {
+                    "off: a socket stays on its machine"
+                } else {
+                    "off: plain TCP, as this connection is set"
+                }
+                .into(),
                 error: None,
                 took: Duration::ZERO,
             });
@@ -241,15 +247,20 @@ impl Door {
         // What it checks others by, it keeps in the clear, or it asks
         // another server: only the real one may have it.
         let needs_sure = way == "mysql_clear_password";
-        let why = if self.tls.is_none() {
+        let told = async |socket: &mut Socket| {
+            let told = [password.as_bytes(), &[0]].concat();
+            socket.send(&told).await
+        };
+        let why = if is_socket(&self.host) {
+            return told(socket).await;
+        } else if self.tls.is_none() {
             "The server has to be sent the password once to check it, which needs an encrypted \
              connection: set Encryption to Required, which MySQL offers by itself"
         } else if needs_sure && !self.is_sure {
             "This login's password goes to the server as it is (it is checked somewhere else), so \
              the server's certificate has to be checked first: set Encryption to Verify the server"
         } else {
-            let told = [password.as_bytes(), &[0]].concat();
-            return socket.send(&told).await;
+            return told(socket).await;
         };
         Err(Error::SignIn {
             why: why.into(),

@@ -20,6 +20,7 @@ pub mod address;
 pub mod arrival;
 pub mod chart;
 mod check;
+pub mod cloud;
 pub mod compare;
 pub mod dashboard;
 pub mod drafted;
@@ -820,6 +821,11 @@ pub enum ConnectProblem {
     NoSuchDatabase,
     /// The server is older than Sequelizer supports.
     TooOld(Unsupported),
+    /// The cloud gave no login to connect with: nobody is signed in to
+    /// it here, or it said no.
+    NoLogin,
+    /// The cloud vouched for the login, and the server didn't let it in.
+    LoginRefused,
     /// The bastion's host key isn't one trusted in Sequelizer yet: the
     /// person must check its fingerprint.
     SshHostUnknown,

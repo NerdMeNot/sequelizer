@@ -2,6 +2,7 @@
 //! again for what only another connection can do (stopping a statement).
 
 use std::io;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -17,13 +18,23 @@ use crate::socket::Socket;
 use crate::wire::{Hello, Reader, UTF8, can, failure, put_text};
 use crate::{Error, Result};
 
+/// Makes a password that is good for a while only, or says why it can't.
+pub type Fresh = Arc<
+    dyn Fn() -> Pin<Box<dyn Future<Output = std::result::Result<Box<str>, Box<str>>> + Send>>
+        + Send
+        + Sync,
+>;
+
 /// Everything a connection needs to be made again. Its password is a
 /// secret: never printed.
+#[derive(Clone)]
 pub struct Door {
     pub dialer: Dialer,
     pub host: Box<str>,
     pub user: Box<str>,
     pub password: Option<Box<str>>,
+    /// Makes the next one's password, where this one's runs out.
+    pub fresh: Option<Fresh>,
     pub database: Box<str>,
     /// `None` is plain TCP, or a socket.
     pub tls: Option<Arc<ClientConfig>>,
@@ -50,8 +61,20 @@ pub struct In {
 impl Door {
     /// Another connection, by the same road.
     pub async fn again(&self) -> Result<In> {
-        let stream = self.dialer.dial(self.patience).await?;
-        self.enter(stream, &mut |_| ()).await
+        let Some(fresh) = &self.fresh else {
+            let stream = self.dialer.dial(self.patience).await?;
+            return self.enter(stream, &mut |_| ()).await;
+        };
+        let password = fresh().await.map_err(|why| Error::SignIn {
+            why,
+            problem: ConnectProblem::NoLogin,
+        })?;
+        let door = Self {
+            password: Some(password),
+            ..self.clone()
+        };
+        let stream = door.dialer.dial(door.patience).await?;
+        door.enter(stream, &mut |_| ()).await
     }
 
     /// Signs in over `stream`.

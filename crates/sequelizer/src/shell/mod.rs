@@ -836,6 +836,7 @@ pub fn dev_target() -> Option<(Target, Password)> {
         lake: None,
         keys: None,
         file: None,
+        login: None,
         tls,
         route: None,
         trusted_hosts: Box::default(),
@@ -3545,6 +3546,8 @@ impl Shell {
     ) -> Option<(Entity<crate::field::TextField>, Subscription)> {
         use sequelizer_store::PasswordFrom;
         let placeholder = match self.saved.as_ref()?.password {
+            // Nobody has one to type.
+            PasswordFrom::Cloud(_) => return None,
             PasswordFrom::Ask => "Password, not kept",
             PasswordFrom::System => "Password, kept for next time",
         };

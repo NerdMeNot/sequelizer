@@ -19,6 +19,7 @@ sequelizer-editor.workspace = true
 sequelizer-engine.workspace = true
 sequelizer-lake.workspace = true
 sequelizer-mysql.workspace = true
+sequelizer-net.workspace = true
 sequelizer-sqlite.workspace = true
 sequelizer-turso.workspace = true
 sequelizer-pg.workspace = true

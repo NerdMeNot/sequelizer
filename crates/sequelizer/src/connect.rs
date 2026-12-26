@@ -23,6 +23,7 @@ use crate::theme::{self, Palette};
 use crate::ui::{icon, icon_button, mark, tip};
 use crate::windows::{self, Opening, Then};
 
+mod cloud;
 mod file;
 mod files;
 mod form;

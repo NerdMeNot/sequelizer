@@ -7038,6 +7038,7 @@ dependencies = [
  "sequelizer-engine",
  "sequelizer-lake",
  "sequelizer-mysql",
+ "sequelizer-net",
  "sequelizer-pg",
  "sequelizer-sql",
  "sequelizer-sqlite",

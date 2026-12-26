@@ -1055,9 +1055,10 @@ fn fact(name: &'static str, value: String, mono: bool, quiet: bool, palette: &Pa
 fn details(saved: &SavedConnection, changes: Option<bool>, palette: &Palette) -> Div {
     let by_token = saved.engine.takes_token();
     let fact = |name, value, mono, quiet| fact(name, value, mono, quiet, palette);
-    let password = match saved.password {
-        PasswordFrom::System => "Kept on this Mac",
-        PasswordFrom::Ask => "Asked each time, never kept",
+    let password: String = match &saved.password {
+        PasswordFrom::System => "Kept on this Mac".into(),
+        PasswordFrom::Ask => "Asked each time, never kept".into(),
+        PasswordFrom::Cloud(login) => login.described(),
     };
     let encryption = match saved.tls {
         TlsMode::Off => "Off",
@@ -1132,7 +1133,7 @@ fn details(saved: &SavedConnection, changes: Option<bool>, palette: &Palette) ->
                 .child(fact("Host", windows::place_of(saved), true, false))
                 .child(fact("Database", saved.database.to_string(), true, false))
                 .child(fact("User", saved.user.to_string(), true, false))
-                .child(fact("Password", password.to_owned(), false, false)),
+                .child(fact("Password", password, false, false)),
             column()
                 .child(fact("Encryption", encryption.to_owned(), false, false))
                 .children(through)

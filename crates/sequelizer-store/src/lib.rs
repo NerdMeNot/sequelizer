@@ -53,11 +53,13 @@ pub use uses::{Kept, KeptAs};
 pub use values::{KeptColumn, ValueWord};
 pub use verified::Verified;
 
+use std::borrow::Cow;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, params};
 use sequelizer_context::{Catalog, Shift};
+use sequelizer_engine::cloud::CloudLogin;
 use sequelizer_engine::lake::LakePlace;
 use sequelizer_engine::overview::{Reading, TableReading};
 use sequelizer_engine::storage::StoreKeys;
@@ -224,23 +226,27 @@ pub struct ConnectionSettings<'a> {
 }
 
 /// Where a saved connection's password comes from, as the person chose.
-/// Nothing outside Sequelizer is read for it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// Nothing outside Sequelizer is read for it, but the cloud's login they
+/// picked.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum PasswordFrom {
     /// Kept by Sequelizer once the server accepts it.
     #[default]
     System,
     /// Asked each time the connection opens; never kept.
     Ask,
+    /// Made as each connection opens, for a login a cloud vouches for.
+    Cloud(CloudLogin),
 }
 
 impl PasswordFrom {
     /// As the store keeps it.
     #[must_use]
-    pub const fn key(self) -> &'static str {
+    pub fn key(&self) -> Cow<'static, str> {
         match self {
-            Self::System => "system",
-            Self::Ask => "ask",
+            Self::System => "system".into(),
+            Self::Ask => "ask".into(),
+            Self::Cloud(login) => format!("cloud:{}", login.key()).into(),
         }
     }
 
@@ -253,7 +259,7 @@ impl PasswordFrom {
             "system" => Some(Self::System),
             "ask" | "libpq" => Some(Self::Ask),
             _ if key.starts_with("command:") => Some(Self::Ask),
-            _ => None,
+            _ => CloudLogin::from_key(key.strip_prefix("cloud:")?).map(Self::Cloud),
         }
     }
 }

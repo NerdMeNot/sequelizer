@@ -319,7 +319,9 @@ impl Form {
                 }
             });
         body.child(parts)
-            .when(!self.is_file(), |d| d.child(self.password_row(palette, cx)))
+            .when(!self.is_file(), |d| {
+                self.sign_in_part(d, self.password_row(palette, cx), palette, cx)
+            })
             .when(!self.is_file() && self.tls != TlsMode::Off, |d| {
                 d.child(div().flex().child(Self::certificates_link(palette, cx)))
                     .when(self.certificates, |d| self.certificate_rows(d, palette, cx))
@@ -407,7 +409,7 @@ impl Form {
             .on_click(cx.listener(|form, _, _, cx| {
                 form.password_from = match form.password_from {
                     PasswordFrom::System => PasswordFrom::Ask,
-                    PasswordFrom::Ask => PasswordFrom::System,
+                    PasswordFrom::Ask | PasswordFrom::Cloud(_) => PasswordFrom::System,
                 };
                 form.edited(cx);
             }))
@@ -490,43 +492,49 @@ impl Form {
             )
             .child(mode)
             .child(Self::certificates_link(palette, cx));
-        body.child(row([
-            (
-                3.,
-                labeled(
-                    palette,
-                    "Host",
-                    Some("or a socket’s path"),
-                    &self.host,
-                    false,
+        let password = div()
+            .flex()
+            .flex_col()
+            .gap(px(TIGHT))
+            .child(row([
+                (
+                    1.,
+                    labeled(palette, "Password", None, &self.password, refused),
                 ),
-            ),
-            (1., labeled(palette, "Port", None, &self.port, false)),
-        ]))
-        .child(row([
-            (
-                1.,
-                labeled(palette, "Database", None, &self.database, false),
-            ),
-            (1., labeled(palette, "User", None, &self.user, false)),
-        ]))
-        .child(row([
-            (
-                1.,
-                labeled(palette, "Password", None, &self.password, refused),
-            ),
-            (
-                1.,
-                div()
-                    // Level with the field beside it, under its label's room.
-                    .pt(px(S6))
-                    .child(self.remember_box("Remember it on this Mac", palette, cx))
-                    .into_any_element(),
-            ),
-        ]))
-        .children(refused.then(|| self.refused_words(palette, cx)))
-        .child(encryption)
-        .when(self.certificates, |d| self.certificate_rows(d, palette, cx))
+                (
+                    1.,
+                    div()
+                        // Level with the field beside it, under its label's room.
+                        .pt(px(S6))
+                        .child(self.remember_box("Remember it on this Mac", palette, cx))
+                        .into_any_element(),
+                ),
+            ]))
+            .children(refused.then(|| self.refused_words(palette, cx)));
+        let body = body
+            .child(row([
+                (
+                    3.,
+                    labeled(
+                        palette,
+                        "Host",
+                        Some("or a socket’s path"),
+                        &self.host,
+                        false,
+                    ),
+                ),
+                (1., labeled(palette, "Port", None, &self.port, false)),
+            ]))
+            .child(row([
+                (
+                    1.,
+                    labeled(palette, "Database", None, &self.database, false),
+                ),
+                (1., labeled(palette, "User", None, &self.user, false)),
+            ]));
+        self.sign_in_part(body, password, palette, cx)
+            .child(encryption)
+            .when(self.certificates, |d| self.certificate_rows(d, palette, cx))
     }
 
     fn certificates_link(palette: &Palette, cx: &Context<Self>) -> impl IntoElement + use<> {

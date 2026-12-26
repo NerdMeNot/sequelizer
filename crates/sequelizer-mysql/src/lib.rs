@@ -45,6 +45,8 @@ mod wants;
 mod whole;
 mod wire;
 
+pub use door::Fresh;
+
 use door::Door;
 use line::Line;
 
@@ -68,6 +70,9 @@ pub struct ConnectOptions<'a> {
     pub port: u16,
     pub user: &'a str,
     pub password: Option<&'a str>,
+    /// Makes one again for each connection after the first, where the
+    /// password is good for a while only.
+    pub fresh: Option<&'a Fresh>,
     pub database: &'a str,
     pub tls: Tls,
     /// The CA file and client certificate chosen for TLS, if any.
@@ -99,6 +104,7 @@ impl<'a> ConnectOptions<'a> {
             port: 3306,
             user,
             password: None,
+            fresh: None,
             database,
             tls: Tls::VerifyFull,
             tls_files: None,
@@ -220,6 +226,7 @@ async fn open(options: &ConnectOptions<'_>, report: Report<'_>) -> Result<(Door,
         host: options.host.into(),
         user: options.user.into(),
         password: options.password.map(Box::from),
+        fresh: options.fresh.map(Arc::clone),
         database: options.database.into(),
         tls,
         is_sure: options.tls == Tls::VerifyFull,

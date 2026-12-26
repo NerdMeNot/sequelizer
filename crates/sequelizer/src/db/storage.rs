@@ -14,7 +14,9 @@ use aws_config::{BehaviorVersion, Region};
 use aws_credential_types::provider::ProvideCredentials;
 use aws_credential_types::provider::error::CredentialsError;
 use aws_runtime::env_config::file::EnvConfigFiles;
-use sequelizer_engine::storage::{SignIn, StoreKeys, secret_and_session};
+use sequelizer_engine::storage::{
+    ObjectStore, SignIn, StoreKeys, StoreOptions, secret_and_session,
+};
 use sequelizer_lake::{Keys, Storage};
 use tokio::runtime::Handle;
 use tokio::sync::oneshot;
@@ -48,11 +50,11 @@ pub(crate) struct SignedIn {
 }
 
 /// What lets one in.
-struct Pass {
-    id: Box<str>,
-    secret: Box<str>,
-    session: Option<Box<str>>,
-    region: Option<Box<str>>,
+pub(super) struct Pass {
+    pub(super) id: Box<str>,
+    pub(super) secret: Box<str>,
+    pub(super) session: Option<Box<str>>,
+    pub(super) region: Option<Box<str>>,
     /// When it runs out, for one that does.
     until: Option<SystemTime>,
 }
@@ -148,7 +150,8 @@ async fn pass(to: &StoreKeys, kept: Option<&str>) -> Result<Pass, Error> {
         SignIn::Profile => Box::pin(of_profile(to, EnvConfigFiles::default())).await,
         SignIn::AzureLogin => {
             let tenant = to.more.tenant.clone();
-            let asked = tokio::task::spawn_blocking(move || azure_token(tenant.as_deref()));
+            let asked =
+                tokio::task::spawn_blocking(move || azure_token(AZURE_STORAGE, tenant.as_deref()));
             let (token, until) = asked.await.map_err(|_| super::gone())??;
             Ok(Pass {
                 until: Some(until),
@@ -163,6 +166,20 @@ async fn pass(to: &StoreKeys, kept: Option<&str>) -> Result<Pass, Error> {
             Ok(plain(kept.unwrap_or_default(), None))
         }
     }
+}
+
+/// What the AWS profile `name` gives, for a database in `region` or the
+/// profile's own.
+pub(super) async fn profile(name: &str, region: Option<&str>) -> Result<Pass, Error> {
+    let to = StoreKeys {
+        store: ObjectStore::S3,
+        way: SignIn::Profile,
+        id: name.into(),
+        region: region.map(Box::from),
+        endpoint: None,
+        more: StoreOptions::default(),
+    };
+    of_profile(&to, EnvConfigFiles::default()).await
 }
 
 /// What an AWS profile gives: its own keys, those its single sign-on or
@@ -254,28 +271,46 @@ fn refused(name: &str, role: Option<&str>, error: &CredentialsError) -> String {
     }
 }
 
-/// Where Homebrew and Azure's installer put `az`: an app opened from the
-/// Finder isn't told.
-const AZ_IS_IN: &str = "/opt/homebrew/bin:/usr/local/bin";
+/// Where Homebrew and the clouds' installers put their command lines: an
+/// app opened from the Finder isn't told.
+const THEY_ARE_IN: &str = "/opt/homebrew/bin:/usr/local/bin:/opt/homebrew/share/google-cloud-sdk/bin:/usr/local/share/google-cloud-sdk/bin";
 
-/// A token for Azure's stores from `az login`, and when it runs out.
-fn azure_token(tenant: Option<&str>) -> Result<(Box<str>, SystemTime), Error> {
+/// What a cloud's command line, `program`, says. Waits for it.
+pub(super) fn told(program: &str, asked: &[&str]) -> std::io::Result<std::process::Output> {
     let path = std::env::var("PATH").unwrap_or_default();
-    let ran = std::process::Command::new("az")
-        .env("PATH", format!("{path}:{AZ_IS_IN}"))
-        .args(["account", "get-access-token", "--resource", AZURE_STORAGE])
-        .args(["--query", "[accessToken,expires_on]", "--output", "tsv"])
-        .args(tenant.iter().flat_map(|tenant| ["--tenant", *tenant]))
+    std::process::Command::new(program)
+        .env("PATH", format!("{path}:{THEY_ARE_IN}"))
+        .args(asked)
         .stdin(std::process::Stdio::null())
         .output()
-        .map_err(|error| {
-            Error::here(if error.kind() == std::io::ErrorKind::NotFound {
-                "Azure’s command line, az, isn’t on this Mac. Install it, or sign in another way."
-                    .to_owned()
-            } else {
-                format!("Azure’s command line, az, didn’t run: {error}")
-            })
-        })?;
+}
+
+/// A token for Azure's `resource` from `az login`, and when it runs out.
+/// Waits for it.
+pub(super) fn azure_token(
+    resource: &str,
+    tenant: Option<&str>,
+) -> Result<(Box<str>, SystemTime), Error> {
+    let asked = [
+        "account",
+        "get-access-token",
+        "--resource",
+        resource,
+        "--query",
+        "[accessToken,expires_on]",
+        "--output",
+        "tsv",
+    ];
+    let of_tenant = tenant.iter().flat_map(|tenant| ["--tenant", *tenant]);
+    let asked: Vec<&str> = asked.into_iter().chain(of_tenant).collect();
+    let ran = told("az", &asked).map_err(|error| {
+        Error::here(if error.kind() == std::io::ErrorKind::NotFound {
+            "Azure’s command line, az, isn’t on this Mac. Install it, or sign in another way."
+                .to_owned()
+        } else {
+            format!("Azure’s command line, az, didn’t run: {error}")
+        })
+    })?;
     if !ran.status.success() {
         let said = String::from_utf8_lossy(&ran.stderr);
         return Err(Error::here(az_refused(&said)));
@@ -311,7 +346,6 @@ mod tests {
     use std::io::{Read as _, Write as _};
 
     use aws_runtime::env_config::file::EnvConfigFileKind;
-    use sequelizer_engine::storage::{ObjectStore, StoreOptions};
 
     use super::*;
 

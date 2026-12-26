@@ -8,6 +8,8 @@ use std::time::Duration;
 /// One step of connecting, in the order they are taken.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Step {
+    /// Getting a login from the cloud that vouches for it.
+    Login,
     /// Finding the address of the first host: the bastion when tunnelled.
     Dns,
     /// Opening the SSH session and signing in to the bastion.
@@ -33,7 +35,7 @@ pub enum Step {
 }
 
 impl Step {
-    /// Every step of connecting to a server, in order.
+    /// Every step a driver takes to connect to a server, in order.
     pub const ALL: [Self; 9] = [
         Self::Dns,
         Self::Ssh,

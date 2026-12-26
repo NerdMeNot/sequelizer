@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sequelizer_context::{Catalog, Column, Name, Reference, Table, TableKind};
+use sequelizer_engine::cloud::CloudLogin;
 use sequelizer_engine::{
     AiAccess, AiPrivacy, AiScope, Engine, Hue, ObjectKind, Personal, Protection, Route,
     SAMPLE_ROWS, STARTING_ENVIRONMENTS, SshKey, Surface, TlsMode,
@@ -1925,8 +1926,17 @@ fn each_connection_keeps_where_its_password_comes_from() {
         store.connections().unwrap()[0].password,
         PasswordFrom::System
     );
-    for from in [PasswordFrom::System, PasswordFrom::Ask] {
-        assert_eq!(PasswordFrom::from_key(from.key()), Some(from));
+    let aws = CloudLogin::Aws {
+        profile: "work: eu".into(),
+        region: Some("eu-west-1".into()),
+    };
+    for from in [
+        PasswordFrom::System,
+        PasswordFrom::Ask,
+        PasswordFrom::Cloud(aws),
+        PasswordFrom::Cloud(CloudLogin::Google),
+    ] {
+        assert_eq!(PasswordFrom::from_key(&from.key()), Some(from));
     }
     assert_eq!(PasswordFrom::from_key("keychain-ish"), None);
 }

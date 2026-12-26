@@ -11,6 +11,8 @@ pub enum Error {
     Lake(sequelizer_lake::Error),
     Sqlite(sequelizer_sqlite::Error),
     MySql(sequelizer_mysql::Error),
+    /// A cloud's login: it gave none, or the server turned it down.
+    Login(ConnectProblem, Box<str>),
     /// Something on this side, in words for the person.
     Here(Box<str>),
 }
@@ -22,7 +24,7 @@ impl fmt::Display for Error {
             Self::Lake(error) => error.fmt(f),
             Self::Sqlite(error) => error.fmt(f),
             Self::MySql(error) => error.fmt(f),
-            Self::Here(words) => f.write_str(words),
+            Self::Login(_, words) | Self::Here(words) => f.write_str(words),
         }
     }
 }
@@ -34,7 +36,7 @@ impl std::error::Error for Error {
             Self::Lake(error) => error.source(),
             Self::Sqlite(error) => error.source(),
             Self::MySql(error) => error.source(),
-            Self::Here(_) => None,
+            Self::Login(..) | Self::Here(_) => None,
         }
     }
 }
@@ -76,7 +78,7 @@ impl Error {
         match self {
             Self::Pg(error) => error.lost(),
             Self::MySql(error) => error.lost(),
-            Self::Lake(_) | Self::Sqlite(_) | Self::Here(_) => false,
+            Self::Lake(_) | Self::Sqlite(_) | Self::Login(..) | Self::Here(_) => false,
         }
     }
 
@@ -87,7 +89,7 @@ impl Error {
             Self::Lake(error) => error.interrupted(),
             Self::Sqlite(error) => error.interrupted(),
             Self::MySql(error) => error.interrupted(),
-            Self::Here(_) => false,
+            Self::Login(..) | Self::Here(_) => false,
         }
     }
 
@@ -96,7 +98,7 @@ impl Error {
         match self {
             Self::Pg(error) => error.sql_state().map(Box::from),
             Self::MySql(error) => error.code().map(|code| code.to_string().into()),
-            Self::Lake(_) | Self::Sqlite(_) | Self::Here(_) => None,
+            Self::Lake(_) | Self::Sqlite(_) | Self::Login(..) | Self::Here(_) => None,
         }
     }
 
@@ -104,7 +106,7 @@ impl Error {
         match self {
             Self::Pg(error) => error.hint(),
             Self::Lake(error) => error.failure()?.hint.as_deref(),
-            Self::Sqlite(_) | Self::MySql(_) | Self::Here(_) => None,
+            Self::Sqlite(_) | Self::MySql(_) | Self::Login(..) | Self::Here(_) => None,
         }
     }
 
@@ -120,7 +122,7 @@ impl Error {
             Self::Lake(error) => error.failure()?.at.filter(|at| sql.is_char_boundary(*at)),
             Self::Sqlite(error) => error.at().filter(|at| sql.is_char_boundary(*at)),
             Self::MySql(error) => error.at().filter(|at| sql.is_char_boundary(*at)),
-            Self::Here(_) => None,
+            Self::Login(..) | Self::Here(_) => None,
         }
     }
 
@@ -129,7 +131,7 @@ impl Error {
         match self {
             Self::Pg(error) => error.not_allowed(),
             Self::MySql(error) => error.not_allowed(),
-            Self::Lake(_) | Self::Sqlite(_) | Self::Here(_) => false,
+            Self::Lake(_) | Self::Sqlite(_) | Self::Login(..) | Self::Here(_) => false,
         }
     }
 
@@ -138,7 +140,23 @@ impl Error {
         match self {
             Self::Pg(error) => error.not_allowed_on(),
             Self::MySql(error) => error.not_allowed_on(),
-            Self::Lake(_) | Self::Sqlite(_) | Self::Here(_) => None,
+            Self::Lake(_) | Self::Sqlite(_) | Self::Login(..) | Self::Here(_) => None,
+        }
+    }
+
+    /// The same of a login a cloud vouched for: no other password would
+    /// be taken, so none is asked for.
+    pub(super) fn of_login(self, by_cloud: bool) -> Self {
+        let refused = matches!(
+            self.connect_problem(),
+            ConnectProblem::PasswordNeeded
+                | ConnectProblem::PasswordRefused
+                | ConnectProblem::NotAllowed
+        );
+        if by_cloud && refused {
+            Self::Login(ConnectProblem::LoginRefused, self.to_string().into())
+        } else {
+            self
         }
     }
 
@@ -149,6 +167,7 @@ impl Error {
             Self::Lake(error) => error.connect_problem(),
             Self::Sqlite(error) => error.connect_problem(),
             Self::MySql(error) => error.connect_problem(),
+            Self::Login(problem, _) => *problem,
             Self::Here(_) => ConnectProblem::Other,
         }
     }
@@ -158,7 +177,7 @@ impl Error {
         match self {
             Self::Pg(error) => error.unknown_host_key(),
             Self::MySql(error) => error.unknown_host_key(),
-            Self::Lake(_) | Self::Sqlite(_) | Self::Here(_) => None,
+            Self::Lake(_) | Self::Sqlite(_) | Self::Login(..) | Self::Here(_) => None,
         }
     }
 }
@@ -167,7 +186,25 @@ impl Error {
 mod tests {
     use sequelizer_lake::Failure;
 
-    use super::Error;
+    use super::{ConnectProblem, Error};
+
+    /// Nobody can type another password for a login a cloud vouches for.
+    #[test]
+    fn a_login_a_cloud_vouches_for_is_never_asked_for_a_password() {
+        let refused = || {
+            Error::MySql(sequelizer_mysql::Error::SignIn {
+                why: "Access denied for user 'ana'".into(),
+                problem: ConnectProblem::PasswordRefused,
+            })
+        };
+        let by_cloud = refused().of_login(true);
+        assert_eq!(by_cloud.connect_problem(), ConnectProblem::LoginRefused);
+        assert!(by_cloud.to_string().contains("Access denied"));
+        let typed = refused().of_login(false);
+        assert_eq!(typed.connect_problem(), ConnectProblem::PasswordRefused);
+        let ours = Error::here("not signed in").of_login(true);
+        assert_eq!(ours.connect_problem(), ConnectProblem::Other);
+    }
 
     #[test]
     fn a_lakes_mistake_is_placed_in_bytes() {

@@ -1,10 +1,12 @@
 //! Signing in, sessions, statements and their rows.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::common::{Shop, connected, options, port};
 use sequelizer_engine::{ConnectProblem, Engine, Transaction};
-use sequelizer_mysql::{ConnectOptions, Ran};
+use sequelizer_mysql::{ConnectOptions, Fresh, Ran};
 use sequelizer_net::tls::{Tls, TlsFiles};
 
 #[test]
@@ -91,6 +93,40 @@ fn it_signs_in_each_way_and_says_why_not() {
         problem(ConnectOptions { port: 1, ..base }),
         ConnectProblem::Unreachable
     );
+}
+
+/// Where a password is good for a while only, each connection after the
+/// first asks for one of its own.
+#[test]
+fn a_password_that_runs_out_is_made_again() {
+    let shop = Shop::with(
+        "CREATE USER IF NOT EXISTS 'sqz_fresh'@'%' IDENTIFIED BY 'now';
+         GRANT ALL ON *.* TO 'sqz_fresh'@'%'",
+    );
+    let made = Arc::new(AtomicUsize::new(0));
+    let makes = |given: Result<&'static str, &'static str>| -> Fresh {
+        let made = Arc::clone(&made);
+        Arc::new(move || {
+            made.fetch_add(1, Ordering::Relaxed);
+            Box::pin(async move { given.map(Box::from).map_err(Box::from) })
+        })
+    };
+    let with = |fresh: &Fresh| {
+        let options = ConnectOptions {
+            user: "sqz_fresh",
+            password: Some("now"),
+            fresh: Some(fresh),
+            tls: Tls::Require,
+            ..options(&shop.name)
+        };
+        connected(&shop.io, &options).map(|server| server.version())
+    };
+    with(&makes(Ok("now"))).unwrap();
+    assert!(made.load(Ordering::Relaxed) > 0);
+    let stale = with(&makes(Ok("before"))).unwrap_err();
+    assert_eq!(stale.connect_problem(), ConnectProblem::PasswordRefused);
+    let none = with(&makes(Err("nobody is signed in"))).unwrap_err();
+    assert_eq!(none.to_string(), "nobody is signed in");
 }
 
 #[test]

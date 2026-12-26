@@ -173,7 +173,9 @@ impl Shell {
                         // taken on the next try either.
                         let refused = matches!(
                             error.connect_problem(),
-                            ConnectProblem::PasswordNeeded | ConnectProblem::PasswordRefused
+                            ConnectProblem::PasswordNeeded
+                                | ConnectProblem::PasswordRefused
+                                | ConnectProblem::LoginRefused
                         );
                         last = shell
                             .read_with(cx, |shell, _| {

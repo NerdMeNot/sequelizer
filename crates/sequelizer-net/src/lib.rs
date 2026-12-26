@@ -4,6 +4,7 @@
 //! connection screens.
 
 pub mod dial;
+pub mod rds;
 pub mod ssh;
 pub mod tls;
 

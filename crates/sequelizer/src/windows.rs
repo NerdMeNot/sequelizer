@@ -15,7 +15,7 @@ use gpui::{
     App, AppContext, BorrowAppContext as _, Bounds, Context, Entity, Size, TitlebarOptions, Window,
     WindowBounds, WindowHandle, WindowKind, WindowOptions, point, px, size,
 };
-use sequelizer_store::SavedConnection;
+use sequelizer_store::{PasswordFrom, SavedConnection};
 
 use crate::connect::Ask;
 use crate::db::{Connection, Credentials, Target};
@@ -567,6 +567,10 @@ pub fn target_of(saved: &SavedConnection) -> Target {
         trusted_hosts: Box::default(),
         lake: saved.lake.as_ref().map(|lake| Arc::new(lake.into())),
         keys: saved.keys.clone().map(Arc::new),
+        login: match &saved.password {
+            PasswordFrom::Cloud(login) => Some(Arc::new(login.clone())),
+            PasswordFrom::System | PasswordFrom::Ask => None,
+        },
         file: saved.file.clone().map(|path| crate::db::FileTarget {
             engine: saved.engine,
             path,

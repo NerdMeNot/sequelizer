@@ -14,6 +14,7 @@ use std::sync::Arc;
 use sequelizer_context::fits::Stats;
 use sequelizer_context::{Catalog, Column, Name};
 use sequelizer_engine::arrival::Arrival;
+use sequelizer_engine::cloud::CloudLogin;
 use sequelizer_engine::drafted::Wrote;
 use sequelizer_engine::edit::Edits;
 pub use sequelizer_engine::edit::{Applied, Statement};
@@ -28,12 +29,14 @@ use sequelizer_engine::plan::{Explain, Plan};
 use sequelizer_engine::profile::Profile;
 use sequelizer_engine::trouble::Trouble;
 use sequelizer_engine::{
-    AiAccess, Capabilities, Checked, DdlOptions, Dialect, Engine, Listing, ObjectDetails,
-    ObjectKind, Route, Script, SshKey, TableDetails, Transaction, TriggerDetails, Version, address,
+    AiAccess, Capabilities, Checked, ConnectProblem, DdlOptions, Dialect, Engine, Level, Listing,
+    ObjectDetails, ObjectKind, Route, Script, SshKey, Step, TableDetails, Transaction,
+    TriggerDetails, Version, address,
 };
 pub use sequelizer_pg::edit::script;
 pub use sequelizer_pg::owner::Owner;
 
+mod cloud;
 pub(crate) mod embedded;
 mod error;
 mod inside;
@@ -215,6 +218,8 @@ impl Credentials {
         let password = match (&saved.password, stored.password) {
             (_, given @ Password::Given(_)) | (PasswordFrom::System, given) => given,
             (PasswordFrom::Ask, _) => Password::Ask,
+            // Made as it connects: see `Target::login`.
+            (PasswordFrom::Cloud(_), _) => Password::None,
         };
         Self { password, ..stored }
     }
@@ -298,6 +303,9 @@ pub struct Target {
     pub file: Option<FileTarget>,
     /// How the files in a store are reached, when that needs a key.
     pub keys: Option<Arc<StoreKeys>>,
+    /// The cloud that vouches for the login, where one does: a password
+    /// is made for each connection.
+    pub login: Option<Arc<CloudLogin>>,
 }
 
 /// A database that is a file.
@@ -1248,14 +1256,25 @@ pub fn test(
     impl Future<Output = Result<Tested, Error>> + use<>,
 ) {
     let (steps, checked) = mpsc::unbounded_channel();
+    let by_cloud = target.login.is_some();
     let task = io.spawn(async move {
         // A test never stores: Remember is only tried.
         let credentials = credentials.tried_only();
-        let read = Read::of(&target, credentials).await?;
         // A view that went away stops listening; the test still finishes.
         let mut say = move |step| {
             steps.send(step).ok();
         };
+        let started = std::time::Instant::now();
+        let read = Read::of(&target, credentials).await?;
+        if target.login.is_some() {
+            say(Checked {
+                step: Step::Login,
+                level: Level::Ok,
+                detail: Box::default(),
+                error: None,
+                took: started.elapsed(),
+            });
+        }
         if target.has_a_thread() {
             let started = std::time::Instant::now();
             let io = tokio::runtime::Handle::current();
@@ -1272,7 +1291,10 @@ pub fn test(
             took: tested.took,
         })
     });
-    (checked, async move { task.await.map_err(|_| gone())? })
+    (checked, async move {
+        let tested = task.await.map_err(|_| gone())?;
+        tested.map_err(|error: Error| error.of_login(by_cloud))
+    })
 }
 
 /// Reads what is typed as an address: a URL, key=value, or an address.
@@ -1352,7 +1374,7 @@ pub fn unused_accounts(
     let id = saved.id;
     let key = saved.route.as_ref().map(|route| &route.key);
     [
-        (saved.password == sequelizer_store::PasswordFrom::Ask).then(|| account_for(id)),
+        (saved.password != sequelizer_store::PasswordFrom::System).then(|| account_for(id)),
         matches!(key, None | Some(SshKey::Agent)).then(|| passphrase_account_for(id)),
         (!matches!(key, Some(SshKey::Kept(_)))).then(|| key_file_account_for(id)),
         (!client_certificate).then(|| tls_key_account_for(id)),
@@ -1456,6 +1478,22 @@ impl Target {
         }
     }
 
+    /// Makes a password for each connection a driver opens by itself, where
+    /// a cloud vouches for the login.
+    fn fresh(&self) -> Option<sequelizer_mysql::Fresh> {
+        // The driver's own copies: it outlives the target.
+        let login = Arc::clone(self.login.as_ref()?);
+        let at: Arc<(Box<str>, u16, Box<str>)> =
+            Arc::new((self.host.clone(), self.port, self.user.clone()));
+        Some(Arc::new(move || {
+            let (login, at) = (Arc::clone(&login), Arc::clone(&at));
+            Box::pin(async move {
+                let made = cloud::password(&login, (&at.0, at.1), &at.2).await;
+                made.map_err(|error| error.to_string().into())
+            })
+        }))
+    }
+
     /// Whether it is asked from a thread of its own (`inside`): this
     /// program reads it itself, or its driver waits for each answer.
     pub(crate) const fn has_a_thread(&self) -> bool {
@@ -1483,6 +1521,8 @@ pub(crate) struct Read {
     tls: Option<sequelizer_pg::TlsFiles>,
     tls_key: Option<Box<str>>,
     storage: Option<Box<str>>,
+    /// Makes the password again, where it doesn't last.
+    fresh: Option<sequelizer_mysql::Fresh>,
     /// Signed in to the store its files are in.
     pub(crate) signed: Option<storage::SignedIn>,
     remember: Vec<(Box<str>, Box<str>)>,
@@ -1494,7 +1534,17 @@ impl Read {
     }
 
     pub(crate) async fn of(target: &Target, credentials: Credentials) -> Result<Self, Error> {
-        let (password, remember_password) = read_password(credentials.password).await?;
+        let (password, remember_password) = match &target.login {
+            Some(login) => {
+                let at = (&*target.host, target.port);
+                let made = cloud::password(login, at, &target.user).await;
+                let made = made.map_err(|error| {
+                    Error::Login(ConnectProblem::NoLogin, error.to_string().into())
+                })?;
+                (Some(made), None)
+            }
+            None => read_password(credentials.password).await?,
+        };
         let (passphrase, remember_passphrase) =
             read_passphrase(target, credentials.passphrase).await?;
         let kept_key = target
@@ -1557,6 +1607,7 @@ impl Read {
             tls,
             tls_key,
             storage,
+            fresh: target.fresh(),
             signed,
             remember,
         })
@@ -1580,6 +1631,7 @@ impl Read {
         sequelizer_mysql::ConnectOptions {
             port: target.port,
             password: self.password.as_deref(),
+            fresh: self.fresh.as_ref(),
             tls: target.tls,
             tls_files: self.tls.as_ref(),
             route: target.route.as_ref(),
@@ -1697,6 +1749,7 @@ impl Connection {
         target: Target,
         credentials: Credentials,
     ) -> impl Future<Output = Result<Self, Error>> + use<> {
+        let by_cloud = target.login.is_some();
         let task = io.spawn(async move {
             // A few queued requests at most: a view waits for each reply.
             let (requests, queue) = mpsc::channel(8);
@@ -1741,7 +1794,10 @@ impl Connection {
             drop(tokio::spawn(serve(server, kept, queue)));
             Ok(connection)
         });
-        async move { task.await.map_err(|_| gone())? }
+        async move {
+            let opened = task.await.map_err(|_| gone())?;
+            opened.map_err(|error: Error| error.of_login(by_cloud))
+        }
     }
 
     /// A way to open more connections like this one without reading the
@@ -2854,6 +2910,7 @@ pub(crate) mod server_tests {
             lake: None,
             keys: None,
             file: None,
+            login: None,
         }
     }
 
@@ -3036,6 +3093,7 @@ mod tests {
             lake: None,
             keys: None,
             file: None,
+            login: None,
         }
     }
 
@@ -3145,6 +3203,10 @@ mod tests {
                 key_file_account_for(7)
             ])
         );
+        // A cloud vouches for the login: no password is kept any more.
+        let google = PasswordFrom::Cloud(sequelizer_engine::cloud::CloudLogin::Google);
+        let unused = unused_accounts(&saved(google, None), true);
+        assert!(unused.contains(&account_for(7)));
         // A key file read from disk keeps its passphrase, not a copy.
         assert_eq!(
             unused_accounts(

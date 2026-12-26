@@ -10,6 +10,7 @@ use gpui::{
     AnyElement, Context, Div, EventEmitter, IntoElement, ParentElement as _, Render, SharedString,
     Styled as _, Task, Window, div, prelude::*, px, rgb,
 };
+use sequelizer_engine::cloud::Cloud;
 use sequelizer_engine::{Checked, ConnectProblem, Engine, Level, Step, address};
 
 use super::guess::explain;
@@ -59,6 +60,8 @@ pub struct Who {
     pub lake: Option<(Box<str>, Box<str>)>,
     /// The file, for a database that is one, or its own address.
     pub file: Option<Box<str>>,
+    /// The cloud that vouches for the login.
+    pub cloud: Option<Cloud>,
     pub engine: Engine,
 }
 
@@ -83,13 +86,14 @@ impl Who {
                 (catalog.into(), files.into())
             }),
             file: target.file.as_ref().map(|file| file.path.clone()),
+            cloud: target.login.as_ref().map(|login| login.cloud()),
             engine: target.engine(),
         }
     }
 
     /// The stages connecting there takes.
-    const fn stages(&self) -> &'static [Stage] {
-        if self.file.is_some() {
+    fn stages(&self) -> impl Iterator<Item = Stage> + use<> {
+        let there: &[Stage] = if self.file.is_some() {
             &[Stage::File]
         } else if self.lake.is_some() {
             &[Stage::Catalog, Stage::Files]
@@ -103,7 +107,13 @@ impl Who {
             ]
         } else {
             &[Stage::Reach, Stage::Encrypt, Stage::SignIn, Stage::Inside]
-        }
+        };
+        let login = self.cloud.map(|_| Stage::Login);
+        login.into_iter().chain(there.iter().copied())
+    }
+
+    fn cloud_name(&self) -> &'static str {
+        self.cloud.map_or("", Cloud::display_name)
     }
 
     fn of_lake(&self) -> (&str, &str) {
@@ -149,6 +159,8 @@ pub struct Line {
 /// The stages the box shows, each one or more of the driver's steps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stage {
+    /// A cloud's, before anything is reached.
+    Login,
     Bastion,
     Reach,
     Encrypt,
@@ -164,6 +176,7 @@ enum Stage {
 impl Stage {
     const fn steps(self, tunnelled: bool) -> &'static [Step] {
         match (self, tunnelled) {
+            (Self::Login, _) => &[Step::Login],
             (Self::Bastion, _) => &[Step::Dns, Step::Ssh],
             (Self::Reach, true) => &[Step::Tcp],
             (Self::Reach, false) => &[Step::Dns, Step::Tcp],
@@ -183,6 +196,7 @@ impl Stage {
     /// The words while it is happening, or waiting to.
     fn doing(self, who: &Who) -> String {
         match self {
+            Self::Login => format!("Getting a login from {}", who.cloud_name()),
             Self::Bastion => who.bastion.as_ref().map_or_else(
                 || "Signing in to the bastion".to_owned(),
                 |(host, _)| format!("Signing in to the bastion {host}"),
@@ -200,6 +214,7 @@ impl Stage {
     /// The words once it is done; `found` is what its last step found.
     fn done(self, who: &Who, found: &Checked) -> String {
         match self {
+            Self::Login => format!("Got a login from {}", who.cloud_name()),
             Self::Bastion => who.bastion.as_ref().map_or_else(
                 || "Signed in to the bastion".to_owned(),
                 |(host, _)| format!("Signed in to the bastion {host}"),
@@ -221,8 +236,8 @@ impl Stage {
 }
 
 /// How many lines the box has, so it keeps its height from the first.
-pub const fn line_count(who: &Who) -> usize {
-    who.stages().len()
+pub fn line_count(who: &Who) -> usize {
+    who.stages().count()
 }
 
 /// The box's lines from the steps taken so far. `failed`: the headline of
@@ -231,7 +246,6 @@ pub fn lines(who: &Who, steps: &[Checked], failed: Option<&str>, ended: bool) ->
     let tunnelled = who.bastion.is_some();
     let mut current_given = false;
     who.stages()
-        .iter()
         .map(|stage| {
             let of = stage.steps(tunnelled);
             let taken = || steps.iter().filter(|c| of.contains(&c.step));
@@ -552,7 +566,7 @@ mod tests {
 
     use sequelizer_engine::{Checked, Engine, Level, Step};
 
-    use super::{Mark, Who, lines};
+    use super::{Cloud, Mark, Who, line_count, lines};
 
     fn who(bastion: bool) -> Who {
         Who {
@@ -562,6 +576,7 @@ mod tests {
             bastion: bastion.then(|| ("bastion.example.com".into(), 22)),
             lake: None,
             file: None,
+            cloud: None,
             engine: Engine::Postgres,
         }
     }
@@ -574,6 +589,28 @@ mod tests {
             error: None,
             took: Duration::from_millis(9),
         }
+    }
+
+    #[test]
+    fn a_clouds_login_comes_before_the_server_is_reached() {
+        let who = Who {
+            cloud: Some(Cloud::Azure),
+            ..who(false)
+        };
+        let shown = lines(&who, &[], Some("No login was given"), true);
+        assert_eq!(shown.len(), line_count(&who));
+        assert_eq!(
+            shown[0].text,
+            "Getting a login from Azure: no login was given"
+        );
+        assert_eq!(
+            (shown[0].mark, shown[1].mark),
+            (Mark::Failed, Mark::Waiting)
+        );
+        let got = [step(Step::Login, Level::Ok, "")];
+        let shown = lines(&who, &got, None, false);
+        assert_eq!(shown[0].text, "Got a login from Azure");
+        assert_eq!((shown[0].mark, shown[1].mark), (Mark::Done, Mark::Now));
     }
 
     #[test]

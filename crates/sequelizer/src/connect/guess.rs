@@ -194,7 +194,7 @@ pub fn plainly(problem: ConnectProblem, target: &Target, message: &str) -> Strin
             "The server answers, but it has no database called {}.",
             target.database
         ),
-        ConnectProblem::Other => message.to_owned(),
+        ConnectProblem::Other | ConnectProblem::NoLogin => message.to_owned(),
         _ => format!("{}.", explain(problem, target.engine()).0),
     }
 }
@@ -309,6 +309,14 @@ pub fn explain(problem: ConnectProblem, engine: Engine) -> (String, &'static str
             "The password was turned down".into(),
             "The server checked it and said no. If it was changed recently, type the new one.",
         ),
+        ConnectProblem::NoLogin => (
+            "No login was given".into(),
+            "The database wasn’t asked yet: the login comes from the cloud first.",
+        ),
+        ConnectProblem::LoginRefused => (
+            "The database didn’t let this login in".into(),
+            "The cloud vouched for it, and the database said no. Its user has to be made for signing in this way there, spelled the same, and the host has to be the database’s own address, not another name for it.",
+        ),
         ConnectProblem::NotAllowed => (
             "The server doesn’t let this login in".into(),
             "Its access rules have no entry for this address, user and database, or the login can’t sign in. Someone who administers the server can check.",
@@ -413,6 +421,8 @@ mod tests {
             ConnectProblem::PasswordNeeded,
             ConnectProblem::PasswordRefused,
             ConnectProblem::NotAllowed,
+            ConnectProblem::LoginRefused,
+            ConnectProblem::NoLogin,
             ConnectProblem::NoSuchDatabase,
             ConnectProblem::SshHostUnknown,
             ConnectProblem::SshHostChanged,

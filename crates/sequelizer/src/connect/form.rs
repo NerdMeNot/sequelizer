@@ -26,6 +26,7 @@ use sequelizer_store::{
     ConnectionSettings, Environment, Joining, KeptFile, PasswordFrom, SavedConnection, TlsFiles,
 };
 
+use super::cloud::CloudFields;
 use super::file::{FileFields, file_address};
 use super::lake::{LakeFields, address_hint};
 use super::steps::{Check, CheckEvent, Who};
@@ -205,7 +206,10 @@ pub struct Form {
     pub(super) store: StoreFields,
     pub(super) password: Entity<TextField>,
     /// Kept by Sequelizer once the server accepts it, or asked each time.
+    /// (`password_source` says which it is where a cloud vouches.)
     pub(super) password_from: PasswordFrom,
+    /// The cloud that vouches for the login instead.
+    pub(super) cloud: CloudFields,
     pub(super) tls: TlsMode,
     /// What the person chose, rather than what follows from the names.
     pub(super) chosen: Chosen,
@@ -312,6 +316,10 @@ impl Typed {
             database: self.database.clone(),
             tls: self.tls.into(),
             route: self.route.clone(),
+            login: match &self.password {
+                PasswordFrom::Cloud(login) => Some(Arc::new(login.clone())),
+                PasswordFrom::System | PasswordFrom::Ask => None,
+            },
             trusted_hosts: Box::default(),
             lake: self.lake.clone().map(Arc::new),
             file: self.file.clone(),
@@ -390,6 +398,25 @@ fn tunnel_fields(
     )
 }
 
+impl Chosen {
+    /// Everything saved was chosen.
+    const fn of(saved: Option<&SavedConnection>) -> Self {
+        Self {
+            tls: saved.is_some(),
+            environment: saved.is_some(),
+        }
+    }
+}
+
+/// Whether the password typed is to be kept, as it was; it is until said
+/// otherwise, also after a cloud's login.
+fn kept_or_asked(saved: Option<&SavedConnection>) -> PasswordFrom {
+    match saved.map(|saved| &saved.password) {
+        Some(PasswordFrom::Ask) => PasswordFrom::Ask,
+        _ => PasswordFrom::System,
+    }
+}
+
 impl Form {
     /// A form for a new connection, or for editing `editing`.
     pub fn new(
@@ -412,10 +439,12 @@ impl Form {
         let route = saved.and_then(|s| s.route.as_ref());
         let (bastion, bastion_port, ssh_user, ssh_passphrase) =
             tunnel_fields(route, saved.is_some(), cx);
-        let key = Key::of(route);
-        let via = route.map_or(Via::Direct, |_| Via::Bastion);
+        let (key, via) = (Key::of(route), route.map_or(Via::Direct, |_| Via::Bastion));
         let (lake, store) = (LakeFields::new(saved, cx), StoreFields::new(saved, cx));
-        let file = FileFields::new(saved, engine, cx);
+        let (file, cloud) = (
+            FileFields::new(saved, engine, cx),
+            CloudFields::new(saved, cx),
+        );
         let env_query = plain("", "Find or add an environment", cx);
 
         let subscriptions = Self::listen(
@@ -434,6 +463,7 @@ impl Form {
             .into_iter()
             .chain(lake.fields())
             .chain(store.fields())
+            .chain(cloud.fields())
             .chain([&file.path]),
             &url,
             &env_query,
@@ -454,12 +484,10 @@ impl Form {
             tab: saved.map_or(Tab::Url, |_| Tab::Details),
             url,
             url_problem: None,
-            password_from: saved.map_or(PasswordFrom::System, |s| s.password),
+            password_from: kept_or_asked(saved),
+            cloud,
             tls: saved.map_or_else(TlsMode::default, |s| s.tls),
-            chosen: Chosen {
-                tls: saved.is_some(),
-                environment: saved.is_some(),
-            },
+            chosen: Chosen::of(saved),
             certificates: false,
             ca: None,
             client: None,
@@ -598,6 +626,7 @@ impl Form {
                     .update(cx, |f, cx| f.set_text(&passphrase, cx));
             }
         }
+        self.drive_cloud(cx);
         if let Ok(ca) = std::env::var("SEQUELIZER_DEV_TLS_CA") {
             self.take_files(Row::Ca, vec![PathBuf::from(ca)], cx);
         }
@@ -663,6 +692,7 @@ impl Form {
             // The form's pick, kept apart from the list it came from.
             self.environment = guess.clone();
         }
+        self.region_follows(cx);
         self.name_follows(cx);
     }
 
@@ -770,6 +800,7 @@ impl Form {
         fill(&self.user, read.user.as_deref().unwrap_or_default(), cx);
         if let Some(password) = &read.password {
             fill(&self.password, password, cx);
+            self.cloud.by_password();
         }
         match read.tls {
             Some(tls) => {
@@ -856,6 +887,9 @@ impl Form {
                     .into(),
             );
         }
+        if let Some(why) = self.cloud_problem(&host) {
+            return Err(why.into());
+        }
         // Moving a connection to an environment of another kind starts its
         // assistant access again from that kind's default.
         let ai_access = self
@@ -885,7 +919,7 @@ impl Form {
             },
             group: self.group,
             replica: self.replica && self.group.is_some(),
-            password: self.password_from,
+            password: self.password_source(cx),
             files: TlsFiles {
                 // Typed owns what it saves; the form keeps showing them.
                 ca: self.ca.clone(),
@@ -1279,7 +1313,8 @@ impl Form {
         Ok(Attempt {
             // The attempt's own copy: the form may be edited meanwhile.
             editing: self.editing.clone(),
-            password: typed_in(&self.password),
+            // One typed before a cloud was picked is nobody's.
+            password: typed_in(&self.password).filter(|_| self.cloud().is_none()),
             passphrase: typed_in(&self.ssh_passphrase),
             key_file: match &self.key {
                 Key::Kept {
@@ -1542,6 +1577,42 @@ mod tests {
         assert!(!same_secret(Some(&password), Some(&key)));
         assert!(!same_secret(None, Some(&password)));
         assert!(same_secret(Some(&password), Some(&password)));
+    }
+
+    #[gpui::test]
+    fn a_login_a_cloud_vouches_for_has_no_password(cx: &mut TestAppContext) {
+        use sequelizer_engine::cloud::{Cloud, CloudLogin};
+
+        let environments = vec![Environment::starting("staging").unwrap()];
+        let (form, cx) =
+            cx.add_window_view(|_, cx| Form::new(None, environments, Vec::new(), true, cx));
+        form.update(cx, |form, cx| {
+            let address = "postgres://ana:old@shop.abc.eu-west-1.rds.amazonaws.com/shop";
+            form.url.update(cx, |url, cx| url.set_text(address, cx));
+            form.url_typed(cx);
+            // The address has a password, so that signs in until said.
+            assert_eq!(form.cloud(), None);
+            form.sign_in_by(Some(Cloud::Aws), cx);
+            form.tls = TlsMode::Verify;
+            form.chosen.tls = true;
+            let attempt = form.attempt(cx).unwrap();
+            assert!(attempt.password.is_none() && !attempt.keep_password);
+            let login = CloudLogin::Aws {
+                profile: "default".into(),
+                region: None,
+            };
+            assert_eq!(attempt.typed.target().login.as_deref(), Some(&login));
+            assert_eq!(attempt.typed.password, PasswordFrom::Cloud(login));
+            // A password as good as this one is never sent in the clear.
+            form.tls = TlsMode::Off;
+            let why = form.attempt(cx).err().unwrap();
+            assert!(why.contains("encrypted"), "{why}");
+            // MariaDB has no such login at Google's.
+            form.sign_in_by(Some(Cloud::Google), cx);
+            assert_eq!(form.cloud(), Some(Cloud::Google));
+            form.pick_engine(Engine::MariaDb, cx);
+            assert_eq!(form.cloud(), None);
+        });
     }
 
     #[gpui::test]

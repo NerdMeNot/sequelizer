@@ -7,6 +7,7 @@ pub use sequelizer_engine::lake::ObjectStore as Store;
 use sequelizer_engine::lake::name_of;
 
 use crate::Opening;
+use crate::listed::Listed;
 use crate::sql::{literal, name};
 
 /// Everything needed to open a lake, borrowed for as long as that takes.
@@ -219,6 +220,17 @@ impl Catalog<'_> {
                 ..
             } => format!("{database}.{}", name(schema)),
             _ => database,
+        }
+    }
+
+    /// Where the catalog itself is, once attached as `alias`.
+    pub(crate) fn listed(&self, alias: &str) -> Listed {
+        match self {
+            Self::Postgres { schema, .. } => Listed::Server {
+                attached: format!("__ducklake_metadata_{alias}").into(),
+                schema: schema.unwrap_or("public").into(),
+            },
+            Self::DuckDb { path } | Self::Sqlite { path } => Listed::File((*path).into()),
         }
     }
 

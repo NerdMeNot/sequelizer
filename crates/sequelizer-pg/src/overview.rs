@@ -153,6 +153,13 @@ const TROUBLE: &str = "
           WHERE NOT l.granted AND a.datname = pg_catalog.current_database()) w
     WHERE w.waited > $1";
 
+/// What [`Server::trouble`] asks, as one statement: for a server reached
+/// some other way, such as the one a lake's catalog is on.
+#[must_use]
+pub fn trouble_sql(longer: Duration) -> String {
+    TROUBLE.replace("$1", &longer.as_secs().to_string())
+}
+
 /// The database at first sight: how many tables it has and how many of
 /// them this login may read, the first of them (`t` rows), and, with none
 /// at all, the server's other databases (`d` rows; their sizes are asked

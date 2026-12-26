@@ -4,7 +4,10 @@ use gpui::{Context, Entity, Focusable as _, Subscription, Window, prelude::*};
 use sequelizer_engine::{ObjectKind, Surface};
 
 use super::{LakeEvent, LakePages};
-use crate::shell::Shell;
+use crate::connect::Ask;
+use crate::local::Local;
+use crate::shell::{Pending, Shell};
+use crate::windows::{self, Then};
 
 /// The section, kept while other sections are shown.
 pub(in crate::shell) struct LakeHold {
@@ -54,7 +57,7 @@ impl Shell {
         };
         let shown = self.lake_shown();
         self.lake.view.update(cx, |view, cx| {
-            view.set_place(said.into(), &place.connection, cx);
+            view.set_place(said.into(), &place.connection, self.saved.as_ref(), cx);
             if shown {
                 view.look(cx);
             }
@@ -72,6 +75,38 @@ impl Shell {
             LakeEvent::Open { schema, name } => {
                 self.open_object(schema, name, ObjectKind::Table, true, true, window, cx);
             }
+            // The section's own: it shows the page itself.
+            LakeEvent::Upkeep => {}
+            LakeEvent::Watched(found) => self.watched(*found, cx),
+            LakeEvent::CatalogServer => self.open_catalog_server(cx),
         }
+    }
+
+    /// The server the lake's catalog is on, in Monitor: the connection
+    /// saved for that database, or the form for one, filled in but for
+    /// its password, which stays with the lake.
+    fn open_catalog_server(&self, cx: &Context<Self>) {
+        let Some(lake) = &self.saved else {
+            return;
+        };
+        let (host, port) = (lake.host.clone(), lake.port); // the task's own
+        let database = lake.database.clone();
+        let url = sequelizer_pg::url_of((&host, port), &lake.user, &database, lake.tls);
+        let asking = cx.global::<Local>().ask(|store| store.connections());
+        cx.spawn(async move |_, cx| {
+            let saved = asking.await.and_then(Result::ok).unwrap_or_default();
+            let same = saved.iter().find(|one| {
+                one.lake.is_none()
+                    && one.host == host
+                    && one.port == port
+                    && one.database == database
+            });
+            let id = same.map(|one| one.id);
+            cx.update(|cx| match id {
+                Some(id) => windows::open_saved(id, Then::See(Pending::Monitor), cx),
+                None => windows::show_launcher(Ask::New(Some(url.into())), cx),
+            });
+        })
+        .detach();
     }
 }

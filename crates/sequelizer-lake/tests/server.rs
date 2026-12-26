@@ -9,6 +9,7 @@
 
 use sequelizer_engine::result::Limits;
 use sequelizer_engine::{AiAccess, AiScope, ConnectProblem, Marked, Personal};
+use sequelizer_lake::listed::PartKind;
 use sequelizer_lake::{
     Address, AiLake, Catalog, Keys, Lake, Opening, Ran, Reading, Storage, Store, literal,
 };
@@ -108,6 +109,56 @@ fn a_lake_in_postgresql_and_s3_is_read_changed_and_looked_back_on() {
                ORDER BY 1 DESC LIMIT 1";
     assert_eq!(count(&lake, own), 1);
     assert_eq!(count(&lake, "FROM orders"), 99_900);
+}
+
+/// Sessions of this database that have waited on a lock at all.
+const TROUBLE: &str = "SELECT count(*), 7, 3, 100 FROM pg_locks l
+    JOIN pg_stat_activity a ON a.pid = l.pid
+    WHERE NOT l.granted AND a.datname = current_database()";
+
+#[test]
+fn how_its_catalog_is_doing_is_read_from_the_server_it_is_on() {
+    let servers = Servers::new();
+    servers.make("t_now");
+    let address = servers.address("t_now", Some("sqz"));
+    let lake = Lake::open(&address, Opening::default()).unwrap();
+    assert!(lake.is_on_server());
+    let now = lake.catalog_now(TROUBLE).unwrap();
+    let server = now.server.unwrap();
+    assert!(server.version.starts_with("17."), "{}", server.version);
+    let trouble = server.trouble.unwrap();
+    assert_eq!((trouble.connections, trouble.allowed), (3, 100));
+    assert!(now.bytes > 0 && now.bytes <= server.database_bytes);
+    assert!(now.parts.iter().any(|p| p.kind == PartKind::Files));
+
+    // A server that doesn't know what is asked says the rest.
+    let older = lake.catalog_now("SELECT no_such_column").unwrap();
+    assert_eq!(older.server.unwrap().trouble, None);
+    lake.trouble("SELECT no_such_column").unwrap_err();
+
+    // A table of the lake's that is locked is sized without waiting.
+    let other = duckdb::Connection::open_in_memory().unwrap();
+    other
+        .execute_batch(&format!(
+            "ATTACH 'host=127.0.0.1 port={} user=postgres password=sqz dbname=lake' AS pg (TYPE postgres);
+             BEGIN;
+             CALL postgres_execute('pg', 'LOCK TABLE t_now.ducklake_data_file');",
+            servers.port
+        ))
+        .unwrap();
+    assert!(lake.catalog_now(TROUBLE).unwrap().bytes > 0);
+    other.execute_batch("ROLLBACK").unwrap();
+
+    // Its connections cut, as by a restart: said, or already made again,
+    // and soon answered as before.
+    other
+        .execute_batch(
+            "CALL postgres_execute('pg', 'SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+               WHERE pid <> pg_backend_pid() AND query LIKE ''%t_now%''');",
+        )
+        .unwrap();
+    let again = (0..5).any(|_| lake.catalog_now(TROUBLE).is_ok());
+    assert!(again, "{:?}", lake.catalog_now(TROUBLE));
 }
 
 #[test]

@@ -241,16 +241,11 @@ impl Shell {
                     || Box::new(ShowOptimise),
                 )
             }))
-            .children(self.can().snapshots.then(|| {
-                page(
-                    Section::Lake,
-                    "rail-lake",
-                    (Icon::Stack, "Lake"),
-                    "Lake: every change to it, and its upkeep",
-                    "⌘6",
-                    || Box::new(ShowOptimise),
-                )
-            }))
+            .children(
+                self.can()
+                    .snapshots
+                    .then(|| self.rail_lake(front == Section::Lake, palette)),
+            )
             .children(
                 self.can()
                     .has_monitor()
@@ -276,20 +271,28 @@ impl Shell {
             .on_click(cx.listener(|shell, _, window, cx| shell.show_page(window, cx)))
     }
 
+    /// Lake, with a dot while its catalog's server needs a person.
+    fn rail_lake(&self, front: bool, palette: &Palette) -> Stateful<Div> {
+        let trouble = self.trouble();
+        item("rail-lake", Icon::Stack, "Lake", front, palette)
+            .relative()
+            .children(trouble.is_some().then(|| rail_trouble(palette)))
+            .tooltip(tip(
+                trouble.map_or_else(
+                    || "Lake: every change to it, and its upkeep".to_owned(),
+                    |said| format!("The catalog: {said}"),
+                ),
+                Some("⌘6"),
+            ))
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowOptimise), cx))
+    }
+
     /// Monitor, with a dot while something on the server needs a person.
     fn rail_monitor(&self, front: bool, palette: &Palette) -> Stateful<Div> {
         let trouble = self.trouble();
         item("rail-monitor", Icon::Pulse, "Monitor", front, palette)
             .relative()
-            // Over the icon's corner: nothing moves as it comes.
-            .children(trouble.is_some().then(|| {
-                div()
-                    .debug_selector(|| "rail-trouble".to_owned())
-                    .absolute()
-                    .top(px(S1))
-                    .right(px(S2))
-                    .child(dot(palette.amber, 8.))
-            }))
+            .children(trouble.is_some().then(|| rail_trouble(palette)))
             .tooltip(tip(
                 trouble.unwrap_or_else(|| "Monitor: what the server is doing now".to_owned()),
                 Some("⌘7"),
@@ -356,6 +359,16 @@ fn rail_settings(palette: &Palette) -> Stateful<Div> {
         .on_click(|_, window, cx| {
             window.dispatch_action(Box::new(crate::ShowSettings), cx);
         })
+}
+
+/// The dot over an icon's corner: nothing moves as it comes.
+fn rail_trouble(palette: &Palette) -> Div {
+    div()
+        .debug_selector(|| "rail-trouble".to_owned())
+        .absolute()
+        .top(px(S1))
+        .right(px(S2))
+        .child(dot(palette.amber, 8.))
 }
 
 /// A section on the rail: its icon over its name, on a raised card while

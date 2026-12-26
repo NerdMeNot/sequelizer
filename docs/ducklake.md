@@ -21,7 +21,16 @@ is linked into the app, so nothing is installed or downloaded.
 | Partitions, sorted tables, upkeep | Sessions, locks or statement statistics |
 
 So Relations, Indexes, Grants, Optimise and Monitor aren't drawn for one
-(`Capabilities`), and it has Lake, History and Files of its own.
+(`Capabilities`), and it has Lake, History and Files of its own. A catalog in
+PostgreSQL is a server all the same, which everyone waits on: Lake › Catalog
+says how it is doing, and opens it in Monitor on a connection of its own.
+
+`DuckDB` writes a type in capitals (`BIGINT`) where PostgreSQL doesn't: compare
+one with `Family::of` or in any case, never as PostgreSQL spells it.
+
+The assistant's golden questions score the same on a lake as on PostgreSQL
+(2026-12-26: 33 of 33 on both, one run each; earlier runs on a lake that day
+31 to 33; `scripts/eval/ask.py --lake`).
 
 ## Decided
 

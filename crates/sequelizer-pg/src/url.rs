@@ -1,6 +1,7 @@
 //! Reading a connection URL (`postgres://user@host:5432/db?sslmode=…`) or
 //! a libpq key=value string into its parts.
 
+use std::fmt::Write as _;
 use std::str::FromStr;
 
 use sequelizer_engine::TlsMode;
@@ -65,6 +66,38 @@ pub fn parse_url(text: &str) -> Result<ParsedUrl, Error> {
             .map(Box::from),
         tls,
     })
+}
+
+/// The URL of a database, without a password: what [`parse_url`] reads
+/// back into the same parts.
+#[must_use]
+pub fn url_of((host, port): (&str, u16), user: &str, database: &str, tls: TlsMode) -> String {
+    let escaped = |text: &str| {
+        text.bytes().fold(String::new(), |mut out, byte| {
+            if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+                out.push(char::from(byte));
+            } else {
+                // Writing to a `String` can't fail.
+                write!(out, "%{byte:02X}").ok();
+            }
+            out
+        })
+    };
+    let host = if host.contains(':') {
+        format!("[{host}]")
+    } else {
+        host.to_owned()
+    };
+    let mode = match tls {
+        TlsMode::Off => "disable",
+        TlsMode::Require => "require",
+        TlsMode::Verify => "verify-full",
+    };
+    format!(
+        "postgres://{}@{host}:{port}/{}?sslmode={mode}",
+        escaped(user),
+        escaped(database)
+    )
 }
 
 /// Reads what a person types or pastes in Home's one box: a URL, a
@@ -156,7 +189,7 @@ fn take_sslmode(text: &str) -> (String, Option<&str>) {
 mod tests {
     use sequelizer_engine::TlsMode;
 
-    use super::{parse_url, read_address};
+    use super::{parse_url, read_address, url_of};
 
     #[test]
     fn a_full_url_is_read_including_the_verify_modes_the_driver_refuses() {
@@ -169,6 +202,23 @@ mod tests {
         assert_eq!(url.tls, Some(TlsMode::Verify));
         // The password never shows in debug output.
         assert!(!format!("{url:?}").contains("cret"));
+    }
+
+    #[test]
+    fn a_url_made_of_parts_reads_back_as_them() {
+        for (host, user, database, tls) in [
+            ("127.0.0.1", "postgres", "lake", TlsMode::Off),
+            ("db.example.eu", "ana@team", "the lake/é?", TlsMode::Verify),
+            ("::1", "a:b", "x%20y", TlsMode::Require),
+        ] {
+            let url = url_of((host, 6432), user, database, tls);
+            let read = parse_url(&url).unwrap();
+            assert_eq!(read.host.as_deref(), Some(host), "{url}");
+            assert_eq!(read.port, Some(6432));
+            assert_eq!(read.user.as_deref(), Some(user));
+            assert_eq!(read.database.as_deref(), Some(database));
+            assert_eq!((read.password, read.tls), (None, Some(tls)));
+        }
     }
 
     #[test]

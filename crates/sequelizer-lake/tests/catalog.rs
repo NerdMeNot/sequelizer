@@ -361,3 +361,18 @@ fn a_profile_shows_what_columns_hold() {
         3
     );
 }
+
+#[test]
+fn a_catalog_in_a_file_says_its_size_and_that_nobody_waits_for_it() {
+    let folder = shop();
+    let lake = open(&folder);
+    assert!(!lake.is_on_server());
+    // What a server would be asked is never sent.
+    let now = lake.catalog_now("not a statement").unwrap();
+    assert!(now.server.is_none() && now.parts.is_empty());
+    assert_eq!(
+        now.bytes,
+        std::fs::metadata(folder.catalog()).unwrap().len()
+    );
+    assert_eq!(lake.trouble("not a statement").unwrap(), None);
+}

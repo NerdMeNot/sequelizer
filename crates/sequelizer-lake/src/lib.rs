@@ -29,6 +29,7 @@ pub mod drafted;
 mod error;
 pub mod history;
 pub mod import;
+pub mod listed;
 mod plan;
 mod rows;
 mod shared;
@@ -54,6 +55,8 @@ pub struct Lake {
     alias: Box<str>,
     /// The catalog's own tables, as a prefix: `"__ducklake_metadata_x"."public"`.
     meta: Box<str>,
+    /// Where the catalog is.
+    listed: listed::Listed,
     /// The lake's format.
     version: Version,
     transaction: StdCell<Transaction>,
@@ -148,6 +151,7 @@ impl Lake {
         Ok(Self {
             person,
             side,
+            listed: address.catalog.listed(&alias),
             alias: alias.into(),
             meta: meta.into(),
             version,

@@ -86,8 +86,8 @@ impl Shell {
     }
 
     /// Another connection, or none: what was found was the last one's.
-    pub(super) fn watch_anew(&mut self, cx: &Context<Self>) {
-        self.watch.found = None;
+    pub(super) fn watch_anew(&mut self, cx: &mut Context<Self>) {
+        self.note_trouble(None, cx);
         self.watch.read = None;
         self.watch.reading = None;
         self.watch_again(cx);
@@ -95,9 +95,7 @@ impl Shell {
 
     /// Starts reading, or stops, as things now are.
     fn watch_again(&mut self, cx: &Context<Self>) {
-        let connection = self.link.connection();
-        let has_page = connection.is_some_and(|c| c.capabilities().has_monitor());
-        if self.watch.off || !self.watch.in_front || !has_page {
+        if self.watch.off || !self.watch.in_front || !self.is_served() {
             self.watch.reading = None;
             return;
         }
@@ -125,10 +123,7 @@ impl Shell {
                 };
                 let told = shell.update(cx, |shell, cx| {
                     shell.watch.read = Some(Instant::now());
-                    if shell.watch.found != Some(found) {
-                        shell.watch.found = Some(found);
-                        cx.notify();
-                    }
+                    shell.note_trouble(Some(found), cx);
                 });
                 if told.is_err() {
                     return;
@@ -144,12 +139,24 @@ impl Shell {
         self.connection().filter(|_| !busy).cloned()
     }
 
-    /// Monitor read the server just now: what it found stands.
+    /// Monitor, or a lake's Catalog, read the server just now: what it
+    /// found stands.
     pub(super) fn watched(&mut self, found: Trouble, cx: &mut Context<Self>) {
-        if !self.watch.off && self.watch.found != Some(found) {
-            self.watch.found = Some(found);
-            cx.notify();
+        if !self.watch.off {
+            self.note_trouble(Some(found), cx);
         }
+    }
+
+    fn note_trouble(&mut self, found: Option<Trouble>, cx: &mut Context<Self>) {
+        if self.watch.found == found {
+            return;
+        }
+        self.watch.found = found;
+        let trouble = self.trouble().is_some();
+        self.lake
+            .view
+            .update(cx, |view, cx| view.set_trouble(trouble, cx));
+        cx.notify();
     }
 
     /// What needs a person, in a line.
@@ -184,12 +191,12 @@ impl Shell {
     /// For tests: as if a session had waited a minute.
     #[cfg(all(test, feature = "server-tests"))]
     pub(super) fn show_trouble(&mut self, cx: &mut Context<Self>) {
-        self.watch.found = Some(Trouble {
+        let found = Trouble {
             waiting: 1,
             waited: 60,
             ..Trouble::default()
-        });
-        cx.notify();
+        };
+        self.note_trouble(Some(found), cx);
     }
 
     /// The connection card's line about it, with its switch.

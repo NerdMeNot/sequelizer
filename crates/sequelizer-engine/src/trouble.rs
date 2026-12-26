@@ -30,14 +30,18 @@ impl Trouble {
             };
             return Some(format!("{who} waited on a lock, up to {long}"));
         }
-        // Nine tenths full: new connections are about to be refused.
-        (self.allowed > 0 && self.connections.saturating_mul(10) >= self.allowed.saturating_mul(9))
-            .then(|| {
-                format!(
-                    "{} of {} connections are in use",
-                    self.connections, self.allowed
-                )
-            })
+        self.is_almost_full().then(|| {
+            format!(
+                "{} of {} connections are in use",
+                self.connections, self.allowed
+            )
+        })
+    }
+
+    /// Nine tenths full: new connections are about to be refused.
+    #[must_use]
+    pub const fn is_almost_full(&self) -> bool {
+        self.allowed > 0 && self.connections.saturating_mul(10) >= self.allowed.saturating_mul(9)
     }
 }
 

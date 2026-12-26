@@ -42,6 +42,7 @@ pub use error::Error;
 use lake::LakeRequest;
 pub use lake::{LakeTarget, storage_account_for};
 pub use sequelizer_lake::history::{Change, Did, Files, Snapshot, Tidy, Upkeep};
+pub use sequelizer_lake::listed::{CatalogNow, CatalogServer};
 
 /// The batches a reader thread sends, as the driver takes them.
 struct Queue(mpsc::Receiver<crate::delimited::Batch>);
@@ -865,6 +866,8 @@ pub struct Connection {
     user: Box<str>,
     canceller: Stop,
     capabilities: Capabilities,
+    /// A server others use too is behind it: a lake's catalog may be a file.
+    served: bool,
     /// The server's version, read once at connect, for the status bar.
     version: Version,
     /// Becomes true once the socket ended: the window says so at once and
@@ -1313,6 +1316,7 @@ impl Connection {
                     user,
                     canceller: Stop::Lake(opened.canceller, opened.alias.into()),
                     capabilities: opened.capabilities,
+                    served: opened.served,
                     version: opened.version,
                     ended: opened.ended,
                 });
@@ -1324,6 +1328,7 @@ impl Connection {
                 user: target.user,
                 canceller: Stop::Pg(Box::new(server.canceller())),
                 capabilities: server.capabilities(),
+                served: true,
                 version: server.version(),
                 ended: server.ended(),
             };
@@ -1387,6 +1392,11 @@ impl Connection {
             Stop::Pg(_) => None,
             Stop::Lake(_, alias) => Some(alias),
         }
+    }
+
+    /// Whether [`Self::trouble`] has a server to ask.
+    pub const fn is_served(&self) -> bool {
+        self.served
     }
 
     /// The engine and its version, as people say them: "PostgreSQL 16.4",
@@ -1569,6 +1579,11 @@ impl Connection {
     /// What a lake would gain from tidying up.
     pub fn upkeep(&self) -> impl Future<Output = Result<Upkeep, Error>> + 'static {
         self.request(|reply| Request::Lake(LakeRequest::Upkeep { reply }))
+    }
+
+    /// How the database that lists a lake is doing.
+    pub fn catalog_now(&self) -> impl Future<Output = Result<CatalogNow, Error>> + 'static {
+        self.request(|reply| Request::Lake(LakeRequest::CatalogNow { reply }))
     }
 
     /// The server as Monitor shows it: one round trip, statistics only.

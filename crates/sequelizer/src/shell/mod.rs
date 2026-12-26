@@ -347,6 +347,8 @@ pub enum Pending {
     Table((Box<str>, Box<str>)),
     /// A question of the database's.
     Question(i64),
+    /// The server as it is now.
+    Monitor,
 }
 
 /// One query tab: its editor, its results, and its last run.
@@ -2258,12 +2260,10 @@ impl Shell {
             || self.lake_shown()
     }
 
-    /// Whether this server says what it is doing now: the rail shows
-    /// Monitor, and trouble is watched for, only then.
-    pub(super) fn has_monitor(&self) -> bool {
-        self.link
-            .connection()
-            .is_some_and(|connection| connection.capabilities().has_monitor())
+    /// Whether there is a server to watch for trouble: the window's own,
+    /// or the one a lake's catalog is on.
+    pub(super) fn is_served(&self) -> bool {
+        self.link.connection().is_some_and(Connection::is_served)
     }
 
     /// The window's engine.
@@ -3392,6 +3392,7 @@ impl Shell {
                     shell.open_object(&schema, &name, ObjectKind::Table, false, false, window, cx);
                 }
                 Pending::Question(id) => shell.show_question(id, window, cx),
+                Pending::Monitor => shell.open_monitor(window, cx),
             });
         }
     }

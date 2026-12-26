@@ -9,6 +9,7 @@ use sequelizer_store::Scope;
 
 mod converse;
 mod dashboards;
+mod lake;
 mod monitor;
 mod moving;
 mod offline;

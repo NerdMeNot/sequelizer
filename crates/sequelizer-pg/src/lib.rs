@@ -60,9 +60,10 @@ pub use ai::{AiSession, Limits, Refused, Rows};
 pub use connect::{Report, Tested, test};
 pub use objects::{column_privilege_check, columns_sql, open_sql};
 pub use origins::{Named, Origin};
+pub use overview::trouble_sql;
 pub use results::{Cell, Outcome, Page, ResultColumn, RowsOpen};
 pub use tls::{ClientCert, TlsFiles};
-pub use url::{ParsedUrl, parse_url, read_address};
+pub use url::{ParsedUrl, parse_url, read_address, url_of};
 
 /// "must be owner of table refunds" is about `refunds`.
 fn named(message: &str) -> Option<&str> {

@@ -18,7 +18,9 @@ use sequelizer_engine::result::{Limits, Outcome, RowsOpen};
 use sequelizer_engine::{AiAccess, Capabilities, Checked, Level, Step, Version};
 use sequelizer_lake::drafted::Finish;
 use sequelizer_lake::history::{Files, Snapshot, Upkeep};
+use sequelizer_lake::listed::CatalogNow;
 use sequelizer_lake::{Address, Canceller, Catalog, Keys, Lake, OpenRows, Opening, Ran, Storage};
+use sequelizer_pg::trouble_sql;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::{Drafted, Error, ImportPlan, Kept, Read, Request, Target, Tls, tell};
@@ -67,6 +69,9 @@ pub(super) enum LakeRequest {
     },
     Upkeep {
         reply: oneshot::Sender<Result<Upkeep, Error>>,
+    },
+    CatalogNow {
+        reply: oneshot::Sender<Result<CatalogNow, Error>>,
     },
 }
 
@@ -147,6 +152,8 @@ pub(super) struct Opened {
     pub alias: Box<str>,
     pub canceller: Canceller,
     pub capabilities: Capabilities,
+    /// Its catalog is on a server.
+    pub served: bool,
     pub version: Version,
     /// Never true: there is no socket to end.
     pub ended: watch::Receiver<bool>,
@@ -189,6 +196,7 @@ pub(super) async fn open(
                 alias: lake.alias().into(),
                 canceller: lake.canceller(),
                 capabilities: lake.capabilities(),
+                served: lake.is_on_server(),
                 version: lake.version(),
                 ended,
             }));
@@ -420,6 +428,9 @@ fn answer_lake(lake: &Lake, request: LakeRequest) {
         LakeRequest::Upkeep { reply } => {
             tell(reply, lake.upkeep());
         }
+        LakeRequest::CatalogNow { reply } => {
+            tell(reply, lake.catalog_now(&trouble_sql(super::WAITED)));
+        }
     }
 }
 
@@ -476,7 +487,11 @@ fn answer_catalog(lake: &Lake, request: Request) {
             reply.send(Ok(Vec::new())).ok();
         }
         Request::OwnerOf { reply, .. } => not_a_lakes(reply),
-        Request::Trouble { reply } => not_a_lakes(reply),
+        // Its catalog's server's, where it is on one.
+        Request::Trouble { reply } => {
+            let found = lake.trouble(&trouble_sql(super::WAITED));
+            tell(reply, found.map(Option::unwrap_or_default));
+        }
         // Answered by `answer`, `answer_table` or `answer_statistics`.
         _ => {}
     }
@@ -749,6 +764,8 @@ mod tests {
         let days = ("2026-02-01", "2026-03-01");
         let span = one(&values::span_probe(at("placed_at"), days));
         assert_eq!(span[0].as_deref(), Some("2026-01-31"));
+        // As `nothing.rs` reads it: a lake writes true in full.
+        assert!(matches!(span[2].as_deref(), Some("true" | "false")));
     }
 
     #[test]

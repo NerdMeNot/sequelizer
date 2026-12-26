@@ -58,7 +58,7 @@ use crate::assets::Icon;
 use crate::charts::{Drawn, Listed};
 use crate::editor::Source;
 use crate::field::{FieldEvent, TextField};
-use crate::local::Local;
+use crate::local::{Local, Newest};
 use crate::theme::size::{LIST, TOOLBAR};
 use crate::theme::ty::Type as _;
 use crate::theme::{self};
@@ -272,6 +272,7 @@ pub(super) struct Dashboards {
     connection: Option<i64>,
     list: Vec<Dashboard>,
     loaded: bool,
+    newest: Newest,
     /// Sequelizer's own file couldn't be opened: nothing can be kept.
     unavailable: bool,
     search: Entity<TextField>,
@@ -338,6 +339,7 @@ impl Dashboards {
             connection: None,
             list: Vec::new(),
             loaded: false,
+            newest: Newest::default(),
             unavailable: false,
             search,
             list_open: true,
@@ -497,7 +499,7 @@ impl Dashboards {
                     .collect::<sequelizer_store::Result<Vec<_>>>()?;
                 Ok((list, asks))
             });
-            (done, read.ok())
+            (done, read.ok().map(|read| (Instant::now(), read)))
         });
         cx.spawn(async move |view, cx| {
             let answer = asked.await;
@@ -508,7 +510,9 @@ impl Dashboards {
                     let reason = "Sequelizer couldn\u{2019}t open its own file on this Mac.";
                     (Err(reason.into()), None)
                 });
-                if let Some((list, asks)) = read {
+                if let Some((at, (list, asks))) = read
+                    && view.newest.takes(at)
+                {
                     view.asks = asks;
                     view.listed(list);
                     cx.emit(DashboardsEvent::Listed);

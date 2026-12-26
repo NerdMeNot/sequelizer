@@ -11,6 +11,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::thread::JoinHandle;
+use std::time::Instant;
 
 use sequelizer_store::Store;
 use tokio::sync::oneshot;
@@ -113,13 +114,40 @@ impl Drop for Local {
     }
 }
 
+/// When the newest read taken in was made, on the store's thread. Two reads
+/// may be answered at once and reach a view in either order: the older one
+/// must never take the newer one's place.
+#[derive(Debug, Default)]
+pub struct Newest(Option<Instant>);
+
+impl Newest {
+    /// Whether a read made `at` is to be taken in: nothing newer has been.
+    pub fn takes(&mut self, at: Instant) -> bool {
+        let is_newest = self.0.is_none_or(|newest| at >= newest);
+        if is_newest {
+            self.0 = Some(at);
+        }
+        is_newest
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use sequelizer_store::{Actor, Ran, Scope};
 
     use std::future::Future;
 
-    use super::Local;
+    use super::{Local, Newest};
+
+    #[test]
+    fn an_older_read_never_replaces_a_newer_one() {
+        let first = std::time::Instant::now();
+        let second = first + std::time::Duration::from_millis(1);
+        let mut newest = Newest::default();
+        assert!(newest.takes(second));
+        assert!(!newest.takes(first), "it came late");
+        assert!(newest.takes(second), "read at the same moment");
+    }
 
     #[test]
     fn queued_writes_are_kept_when_stopping() {

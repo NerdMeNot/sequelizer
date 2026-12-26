@@ -62,7 +62,7 @@ use crate::assets::Icon;
 use crate::charts::{Drawn, Listed};
 use crate::editor::{Source, SqlEditor};
 use crate::field::{FieldEvent, TextField};
-use crate::local::Local;
+use crate::local::{Local, Newest};
 use crate::theme::size::{LIST, RAIL, TOOLBAR};
 use crate::theme::ty::Type as _;
 use crate::theme::{self};
@@ -279,6 +279,7 @@ pub(super) struct Questions {
     list: Vec<Question>,
     /// It has been read.
     loaded: bool,
+    newest: Newest,
     /// Asked for before the list was read: shown once it is.
     to_show: Option<i64>,
     /// Sequelizer's own file couldn't be opened: nothing can be kept.
@@ -359,6 +360,7 @@ impl Questions {
             connection: None,
             list: Vec::new(),
             loaded: false,
+            newest: Newest::default(),
             to_show: None,
             unavailable: false,
             dev: dev::steps(),
@@ -644,7 +646,8 @@ impl Questions {
                 database: &database,
             };
             let done = job(store, scope).map_err(|error| SharedString::from(error.to_string()));
-            (done, store.questions(scope).ok())
+            let list = store.questions(scope).ok();
+            (done, list.map(|list| (Instant::now(), list)))
         });
         cx.spawn(async move |view, cx| {
             let answer = asked.await;
@@ -655,7 +658,9 @@ impl Questions {
                     let reason = "Sequelizer couldn\u{2019}t open its own file on this Mac.";
                     (Err(reason.into()), None)
                 });
-                if let Some(list) = list {
+                if let Some((at, list)) = list
+                    && view.newest.takes(at)
+                {
                     view.listed(list);
                 }
                 then(view, done, cx);

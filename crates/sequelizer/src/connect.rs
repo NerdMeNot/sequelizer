@@ -29,6 +29,7 @@ mod files;
 mod form;
 mod form_view;
 mod guess;
+mod jump;
 mod lake;
 mod save_as;
 mod saved;

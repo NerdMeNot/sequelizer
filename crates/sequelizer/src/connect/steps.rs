@@ -11,7 +11,7 @@ use gpui::{
     Styled as _, Task, Window, div, prelude::*, px, rgb,
 };
 use sequelizer_engine::cloud::Cloud;
-use sequelizer_engine::{Checked, ConnectProblem, Engine, Level, Step, address};
+use sequelizer_engine::{Checked, ConnectProblem, Engine, HostKey, Level, Step, address};
 
 use super::guess::explain;
 use crate::assets::Icon;
@@ -27,12 +27,8 @@ use crate::windows;
 /// What the check asks of the form holding it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CheckEvent {
-    /// Trust this key for the bastion at `host:port`, then try again.
-    Trust {
-        host: Box<str>,
-        port: u16,
-        fingerprint: Box<str>,
-    },
+    /// Trust this key of a bastion's, then try again.
+    Trust(HostKey),
 }
 
 /// How the check ended, once it has.
@@ -44,7 +40,7 @@ enum Outcome {
         problem: ConnectProblem,
         message: Box<str>,
         /// The bastion's key, when it is one Sequelizer hasn't met.
-        fingerprint: Option<Box<str>>,
+        host_key: Option<HostKey>,
     },
 }
 
@@ -336,7 +332,7 @@ impl Check {
                 Err(error) => Outcome::Failed {
                     problem: error.connect_problem(),
                     message: error.to_string().into(),
-                    fingerprint: error.unknown_host_key().map(Box::from),
+                    host_key: error.unknown_host_key().cloned(),
                 },
             };
             check
@@ -371,7 +367,7 @@ impl Check {
     fn trust(&self, palette: &Palette, cx: &Context<Self>) -> Option<Div> {
         let Some(Outcome::Failed {
             problem: problem @ (ConnectProblem::SshHostUnknown | ConnectProblem::SshHostChanged),
-            fingerprint: Some(fingerprint),
+            host_key: Some(key),
             ..
         }) = &self.outcome
         else {
@@ -382,19 +378,24 @@ impl Check {
         } else {
             "Trust this key and try again"
         };
-        let (host, port) = self.who.bastion.as_ref()?;
+        // The last bastion is named above; one on the way to it isn't.
+        let named = self.who.bastion.as_ref();
+        let on_the_way = named.is_none_or(|(host, port)| (host, *port) != (&key.host, key.port));
+        let whose =
+            on_the_way.then(|| format!("This is the first bastion, {}:{}.", key.host, key.port));
         // Copied into the event: the box keeps its own to show.
-        let (event_fingerprint, host, port) = (fingerprint.clone(), host.clone(), *port);
+        let trusted = key.clone();
         Some(
             div()
                 .flex()
                 .flex_col()
                 .items_start()
                 .gap(px(S2))
+                .children(whose)
                 .child(
                     div()
                         .mono()
-                        .child(SharedString::from(fingerprint.to_string())),
+                        .child(SharedString::from(key.fingerprint.to_string())),
                 )
                 .child(
                     Button::new("trust", label)
@@ -402,11 +403,7 @@ impl Check {
                         .small()
                         .render(palette)
                         .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.emit(CheckEvent::Trust {
-                                host: host.clone(),
-                                port,
-                                fingerprint: event_fingerprint.clone(),
-                            });
+                            cx.emit(CheckEvent::Trust(trusted.clone()));
                         })),
                 ),
         )
@@ -437,10 +434,16 @@ impl Render for Check {
                     .into_any_element(),
             ),
             Some(Outcome::Failed {
-                problem, message, ..
+                problem,
+                message,
+                host_key,
             }) => {
                 let says_more = match problem {
                     ConnectProblem::NoFile => false,
+                    // The key is shown under it, to be trusted.
+                    ConnectProblem::SshHostUnknown | ConnectProblem::SshHostChanged => {
+                        host_key.is_none()
+                    }
                     // A status alone, already said in words.
                     ConnectProblem::PasswordNeeded | ConnectProblem::PasswordRefused => {
                         !self.who.engine.takes_token()

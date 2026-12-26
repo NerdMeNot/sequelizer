@@ -90,6 +90,44 @@ pub struct Route {
     pub port: u16,
     pub user: Box<str>,
     pub key: SshKey,
+    /// The bastion this one is reached through, if it is behind another.
+    pub jump: Option<Jump>,
+}
+
+/// A bastion on the way to the bastion, signed in to with the same key.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Jump {
+    pub host: Box<str>,
+    pub port: u16,
+    pub user: Box<str>,
+}
+
+impl Jump {
+    /// For saving, and as people write one: `ana@gate.example.com:22`.
+    #[must_use]
+    pub fn key(&self) -> String {
+        format!("{}@{}:{}", self.user, self.host, self.port)
+    }
+
+    #[must_use]
+    pub fn from_key(key: &str) -> Option<Self> {
+        let (rest, port) = key.rsplit_once(':')?;
+        let (user, host) = rest.rsplit_once('@')?;
+        (!user.is_empty() && !host.is_empty()).then_some(Self {
+            host: host.into(),
+            port: port.parse().ok()?,
+            user: user.into(),
+        })
+    }
+}
+
+/// An SSH server's key, as its SHA256 fingerprint: one the person trusts,
+/// or is asked about.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct HostKey {
+    pub host: Box<str>,
+    pub port: u16,
+    pub fingerprint: Box<str>,
 }
 
 /// What signs in to the bastion: the agent signs, or a key file is
@@ -120,6 +158,7 @@ impl Route {
             port: 22,
             user: user.into(),
             key: SshKey::Agent,
+            jump: None,
         }
     }
 
@@ -131,5 +170,36 @@ impl Route {
     #[must_use]
     pub fn with_key(self, key: SshKey) -> Self {
         Self { key, ..self }
+    }
+
+    #[must_use]
+    pub fn with_jump(self, jump: Option<Jump>) -> Self {
+        Self { jump, ..self }
+    }
+
+    /// Each SSH server on the way, the first reached first.
+    pub fn servers(&self) -> impl Iterator<Item = (&str, u16)> {
+        let jump = self.jump.as_ref().map(|jump| (&*jump.host, jump.port));
+        jump.into_iter().chain([(&*self.host, self.port)])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Jump;
+
+    #[test]
+    fn a_jump_is_kept_as_people_write_it() {
+        for (key, host) in [
+            ("ana@gate.example.com:22", "gate.example.com"),
+            ("ana@::1:2222", "::1"),
+        ] {
+            let jump = Jump::from_key(key).unwrap();
+            assert_eq!(&*jump.host, host);
+            assert_eq!(jump.key(), key);
+        }
+        for odd in ["", "gate", "gate:22", "@gate:22", "ana@:22", "ana@gate:x"] {
+            assert!(Jump::from_key(odd).is_none(), "{odd}");
+        }
     }
 }

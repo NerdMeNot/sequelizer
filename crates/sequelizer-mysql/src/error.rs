@@ -143,9 +143,9 @@ impl Error {
 
     /// The fingerprint of a bastion's key that isn't trusted yet.
     #[must_use]
-    pub fn unknown_host_key(&self) -> Option<&str> {
+    pub fn unknown_host_key(&self) -> Option<&sequelizer_engine::HostKey> {
         match self {
-            Self::Ssh(failure) => failure.fingerprint.as_deref(),
+            Self::Ssh(failure) => failure.host_key.as_ref(),
             _ => None,
         }
     }

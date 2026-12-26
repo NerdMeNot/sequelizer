@@ -28,6 +28,7 @@ use sequelizer_store::{
 
 use super::cloud::CloudFields;
 use super::file::{FileFields, file_address};
+use super::jump::JumpFields;
 use super::lake::{LakeFields, address_hint};
 use super::steps::{Check, CheckEvent, Who};
 use super::store::StoreFields;
@@ -223,6 +224,8 @@ pub struct Form {
     pub(super) bastion_port: Entity<TextField>,
     pub(super) ssh_user: Entity<TextField>,
     pub(super) key: Key,
+    /// The bastion before it, if there is one.
+    pub(super) jump: JumpFields,
     /// The key's passphrase: typed, or empty for the one kept.
     pub(super) ssh_passphrase: Entity<TextField>,
     /// What went wrong choosing a file, and on which row.
@@ -417,6 +420,12 @@ fn kept_or_asked(saved: Option<&SavedConnection>) -> PasswordFrom {
     }
 }
 
+/// A new connection starts in the first shared environment until its names
+/// say otherwise.
+fn environment_of(saved: Option<&SavedConnection>, all: &[Environment]) -> Environment {
+    saved.map_or_else(|| guess::first_shared(all), |s| s.environment.clone())
+}
+
 impl Form {
     /// A form for a new connection, or for editing `editing`.
     pub fn new(
@@ -445,6 +454,7 @@ impl Form {
             FileFields::new(saved, engine, cx),
             CloudFields::new(saved, cx),
         );
+        let jump = JumpFields::new(route, cx);
         let env_query = plain("", "Find or add an environment", cx);
 
         let subscriptions = Self::listen(
@@ -464,6 +474,7 @@ impl Form {
             .chain(lake.fields())
             .chain(store.fields())
             .chain(cloud.fields())
+            .chain(jump.fields())
             .chain([&file.path]),
             &url,
             &env_query,
@@ -491,12 +502,7 @@ impl Form {
             certificates: false,
             ca: None,
             client: None,
-            // A new connection starts in the first shared environment
-            // until its names say otherwise.
-            environment: saved.map_or_else(
-                || guess::first_shared(&environments),
-                |s| s.environment.clone(),
-            ),
+            environment: environment_of(saved, &environments),
             environments,
             group: saved.map(|s| s.group.id),
             replica: saved.is_some_and(|s| s.replica),
@@ -507,6 +513,7 @@ impl Form {
             new_hue: None,
             env_problem: None,
             key,
+            jump,
             editing,
             name,
             host,
@@ -627,6 +634,7 @@ impl Form {
             }
         }
         self.drive_cloud(cx);
+        self.drive_jump(cx);
         if let Ok(ca) = std::env::var("SEQUELIZER_DEV_TLS_CA") {
             self.take_files(Row::Ca, vec![PathBuf::from(ca)], cx);
         }
@@ -951,7 +959,13 @@ impl Form {
             Key::Kept { name, .. } => SshKey::Kept(name.clone()),
             Key::Password => SshKey::Password,
         };
-        Ok(Some(Route::new(host, user).with_port(port).with_key(key)))
+        // A password is one bastion's own: only a key opens two.
+        let jump = match key {
+            SshKey::Password => None,
+            _ => self.jump.typed(user, cx)?,
+        };
+        let route = Route::new(host, user).with_port(port).with_key(key);
+        Ok(Some(route.with_jump(jump)))
     }
 
     /// What was typed, or is kept, is for another way of signing in.
@@ -1339,16 +1353,12 @@ impl Form {
     ) {
         let check = cx.new(|cx| Check::start(target, credentials, cx));
         let events = cx.subscribe(&check, |form, _, event: &CheckEvent, cx| {
-            let CheckEvent::Trust {
-                host,
-                port,
-                fingerprint,
-            } = event;
+            let CheckEvent::Trust(key) = event;
             // Copied into the job on the store's thread.
-            let (host, port, fingerprint) = (host.clone(), *port, fingerprint.clone());
+            let key = key.clone();
             cx.global::<Local>().send(move |store| {
                 // A key that couldn't be stored is asked about again.
-                store.trust_host_key(&host, port, &fingerprint).ok();
+                store.trust_host_key(&key).ok();
             });
             // The store's jobs run in order: the next try reads it.
             let test = matches!(form.state, State::Checked { test: true, .. });
@@ -1548,6 +1558,7 @@ impl Attempt {
 #[cfg(test)]
 mod tests {
     use gpui::TestAppContext;
+    use sequelizer_engine::Jump;
 
     use super::*;
 
@@ -1612,6 +1623,23 @@ mod tests {
             assert_eq!(form.cloud(), Some(Cloud::Google));
             form.pick_engine(Engine::MariaDb, cx);
             assert_eq!(form.cloud(), None);
+        });
+    }
+
+    #[gpui::test]
+    fn a_first_bastion_is_reached_with_the_same_key_and_never_a_password(cx: &mut TestAppContext) {
+        let first = Route::new("bastion", "sam").with_jump(Jump::from_key("sam@gate:22"));
+        let (form, cx) =
+            cx.add_window_view(|_, cx| Form::new(None, Vec::new(), Vec::new(), true, cx));
+        form.update(cx, |form, cx| {
+            form.via = Via::Bastion;
+            for (field, text) in [(&form.bastion, "bastion"), (&form.ssh_user, "sam")] {
+                field.update(cx, |field, cx| field.set_text(text, cx));
+            }
+            form.jump = JumpFields::new(Some(&first), cx);
+            assert_eq!(form.route(cx).unwrap().as_ref(), Some(&first));
+            form.ssh_by_password(cx);
+            assert_eq!(form.route(cx).unwrap().unwrap().jump, None);
         });
     }
 

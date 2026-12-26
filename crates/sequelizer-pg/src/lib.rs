@@ -195,7 +195,7 @@ impl Error {
     /// because it isn't trusted here (not known yet, or changed): what the
     /// person checks before trusting.
     #[must_use]
-    pub fn unknown_host_key(&self) -> Option<&str> {
+    pub fn unknown_host_key(&self) -> Option<&sequelizer_engine::HostKey> {
         match self {
             Self::Ssh(failure)
                 if matches!(
@@ -204,7 +204,7 @@ impl Error {
                         | sequelizer_engine::ConnectProblem::SshHostChanged
                 ) =>
             {
-                failure.fingerprint.as_deref()
+                failure.host_key.as_ref()
             }
             _ => None,
         }
@@ -265,7 +265,7 @@ pub struct ConnectOptions<'a> {
     pub route: Option<&'a Route>,
     /// Bastion host keys the person trusted in Sequelizer, as SHA256
     /// fingerprints: the only ones accepted.
-    pub trusted_hosts: &'a [Box<str>],
+    pub trusted_hosts: &'a [sequelizer_engine::HostKey],
     /// Unlocks the route's key file when it has a passphrase, or is the
     /// bastion's password. Borrowed,
     /// like the password, and never kept.
@@ -346,7 +346,7 @@ impl<'a> ConnectOptions<'a> {
     }
 
     #[must_use]
-    pub const fn with_trusted_hosts(self, trusted_hosts: &'a [Box<str>]) -> Self {
+    pub const fn with_trusted_hosts(self, trusted_hosts: &'a [sequelizer_engine::HostKey]) -> Self {
         Self {
             trusted_hosts,
             ..self

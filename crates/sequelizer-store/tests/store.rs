@@ -6,8 +6,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use sequelizer_context::{Catalog, Column, Name, Reference, Table, TableKind};
 use sequelizer_engine::cloud::CloudLogin;
 use sequelizer_engine::{
-    AiAccess, AiPrivacy, AiScope, Engine, Hue, ObjectKind, Personal, Protection, Route,
-    SAMPLE_ROWS, STARTING_ENVIRONMENTS, SshKey, Surface, TlsMode,
+    AiAccess, AiPrivacy, AiScope, Engine, HostKey, Hue, Jump, ObjectKind, Personal, Protection,
+    Route, SAMPLE_ROWS, STARTING_ENVIRONMENTS, SshKey, Surface, TlsMode,
 };
 use sequelizer_store::{
     Actor, Audit, ConnectionAi, ConnectionSettings, EnvironmentProblem, Error, Joining,
@@ -440,7 +440,8 @@ fn a_bastion_is_saved_with_its_key_and_can_be_taken_away() {
     let agent = Route::new("bastion.example.com", "deploy");
     let filed = Route::new("bastion.example.com", "deploy")
         .with_port(2222)
-        .with_key(SshKey::File("/Users/me/.ssh/id_ed25519".into()));
+        .with_key(SshKey::File("/Users/me/.ssh/id_ed25519".into()))
+        .with_jump(Jump::from_key("ana@gate.example.com:22"));
     let id = store
         .save_connection(
             None,
@@ -492,21 +493,18 @@ fn settings_are_kept_and_replaced() {
 #[test]
 fn host_keys_are_trusted_per_server_once_each() {
     let store = Store::open_in_memory().unwrap();
-    assert_eq!(
-        store.trusted_host_keys("bastion", 22).unwrap(),
-        [] as [Box<str>; 0]
-    );
-    store.trust_host_key("bastion", 22, "SHA256:aaa").unwrap();
-    store.trust_host_key("bastion", 22, "SHA256:aaa").unwrap();
-    store.trust_host_key("bastion", 2222, "SHA256:bbb").unwrap();
-    assert_eq!(
-        store.trusted_host_keys("bastion", 22).unwrap(),
-        ["SHA256:aaa".into()]
-    );
-    assert_eq!(
-        store.trusted_host_keys("bastion", 2222).unwrap(),
-        ["SHA256:bbb".into()]
-    );
+    assert_eq!(store.trusted_host_keys("bastion", 22).unwrap(), []);
+    let key = |port, fingerprint: &str| HostKey {
+        host: "bastion".into(),
+        port,
+        fingerprint: fingerprint.into(),
+    };
+    let (usual, other) = (key(22, "SHA256:aaa"), key(2222, "SHA256:bbb"));
+    for key in [&usual, &usual, &other] {
+        store.trust_host_key(key).unwrap();
+    }
+    assert_eq!(store.trusted_host_keys("bastion", 22).unwrap(), [usual]);
+    assert_eq!(store.trusted_host_keys("bastion", 2222).unwrap(), [other]);
 }
 
 #[test]

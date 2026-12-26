@@ -30,7 +30,7 @@ pub mod trouble;
 pub mod why;
 pub use session::Transaction;
 mod session;
-pub use check::{Checked, Level, Reach, Route, SshKey, Step};
+pub use check::{Checked, HostKey, Jump, Level, Reach, Route, SshKey, Step};
 mod environment;
 mod objects;
 mod privacy;
@@ -849,6 +849,8 @@ pub enum ConnectProblem {
     SshKeysOnly,
     /// The bastion asks for more than a password: a code from a phone.
     SshCodeNeeded,
+    /// The first bastion could not reach the second.
+    SshJump,
     /// The bastion could not open the tunnel to the database's host.
     SshTunnel,
     /// The database is there, or its file isn't yet, and no lake is in it.

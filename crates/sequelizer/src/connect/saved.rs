@@ -280,16 +280,12 @@ impl Connections {
     ) -> Steps {
         let check = cx.new(|cx| Check::start(target, credentials, cx));
         let events = cx.subscribe_in(&check, window, |page, _, event: &CheckEvent, window, cx| {
-            let CheckEvent::Trust {
-                host,
-                port,
-                fingerprint,
-            } = event;
+            let CheckEvent::Trust(key) = event;
             // Copied into the job on the store's thread.
-            let (host, port, fingerprint) = (host.clone(), *port, fingerprint.clone());
+            let key = key.clone();
             cx.global::<Local>().send(move |store| {
                 // A key that couldn't be stored is asked about again.
-                store.trust_host_key(&host, port, &fingerprint).ok();
+                store.trust_host_key(&key).ok();
             });
             // The store's jobs run in order: the next try reads it.
             page.card.state = State::Idle;
@@ -1065,10 +1061,11 @@ fn details(saved: &SavedConnection, changes: Option<bool>, palette: &Palette) ->
         TlsMode::Require => "Required",
         TlsMode::Verify => "Required, and the server verified",
     };
-    let tunnel = saved
-        .route
-        .as_ref()
-        .map(|r| format!("{}@{}:{}", r.user, r.host, r.port));
+    let tunnel = saved.route.as_ref().map(|r| {
+        let jump = r.jump.as_ref();
+        let first = jump.map_or_else(String::new, |jump| format!(", through {}", jump.host));
+        format!("{}@{}:{}{first}", r.user, r.host, r.port)
+    });
     let server = saved
         .server_version
         .as_ref()

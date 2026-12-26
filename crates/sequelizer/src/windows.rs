@@ -598,17 +598,14 @@ pub fn place_of(saved: &SavedConnection) -> String {
 pub fn prepared(target: Target, cx: &App) -> impl Future<Output = Target> + use<> {
     // The bastion's address and the connection's id, copied for the
     // store's thread.
-    let route = target
-        .route
-        .as_ref()
-        .map(|route| (route.host.clone(), route.port));
+    let route = target.route.clone();
     let saved = target.tls_files.saved;
     let asking = (route.is_some() || saved.is_some()).then(|| {
         cx.global::<Local>().ask(move |store| {
-            let trusted = match &route {
-                Some((host, port)) => store.trusted_host_keys(host, *port)?,
-                None => Vec::new(),
-            };
+            let mut trusted = Vec::new();
+            for (host, port) in route.iter().flat_map(sequelizer_engine::Route::servers) {
+                trusted.extend(store.trusted_host_keys(host, port)?);
+            }
             let files = match saved {
                 Some(id) => Some(store.tls_files(id)?),
                 None => None,

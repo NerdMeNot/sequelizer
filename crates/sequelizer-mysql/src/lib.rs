@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use sequelizer_engine::address::is_socket;
 use sequelizer_engine::{
-    Capabilities, Checked, Engine, Level, Reach, Route, Step, Transaction, Version,
+    Capabilities, Checked, Engine, HostKey, Level, Reach, Route, Step, Transaction, Version,
 };
 use sequelizer_net::tls::{Tls, TlsFiles};
 use sequelizer_net::{Report, Road, finish};
@@ -79,7 +79,7 @@ pub struct ConnectOptions<'a> {
     pub tls_files: Option<&'a TlsFiles>,
     /// Through an SSH bastion, if set.
     pub route: Option<&'a Route>,
-    pub trusted_hosts: &'a [Box<str>],
+    pub trusted_hosts: &'a [HostKey],
     pub ssh_passphrase: Option<&'a str>,
     pub ssh_key: Option<&'a str>,
     pub timeout: Duration,

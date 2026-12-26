@@ -718,6 +718,7 @@ impl Form {
         }))
         .children(password)
         .children(self.problem_on(Row::Key, palette))
+        .children((way != Way::Password).then(|| self.jump_part(palette, cx)))
     }
 
     /// Which environment this is, asked first when one is added to a

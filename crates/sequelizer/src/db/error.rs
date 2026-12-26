@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use sequelizer_engine::ConnectProblem;
+use sequelizer_engine::{ConnectProblem, HostKey};
 
 #[derive(Debug)]
 pub enum Error {
@@ -173,7 +173,7 @@ impl Error {
     }
 
     /// The fingerprint of a bastion's key that isn't trusted yet.
-    pub fn unknown_host_key(&self) -> Option<&str> {
+    pub fn unknown_host_key(&self) -> Option<&HostKey> {
         match self {
             Self::Pg(error) => error.unknown_host_key(),
             Self::MySql(error) => error.unknown_host_key(),

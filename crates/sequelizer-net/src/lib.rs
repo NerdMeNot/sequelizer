@@ -15,9 +15,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use sequelizer_engine::address::is_socket;
-use sequelizer_engine::{Checked, ConnectProblem, Level, Route, Step};
+use sequelizer_engine::{Checked, ConnectProblem, HostKey, Level, Route, SshKey, Step};
 
 use dial::{DialError, Dialer, Wire};
+use ssh::{Door, SshFailure, Tunnel};
 
 /// Where reports of each step go. The silent connect drops them.
 pub type Report<'r> = &'r mut (dyn FnMut(Checked) + Send);
@@ -30,9 +31,9 @@ pub struct Road<'a> {
     pub port: u16,
     /// Through an SSH bastion, if set.
     pub route: Option<&'a Route>,
-    /// Bastion host keys the person trusted in Sequelizer, as SHA256
-    /// fingerprints: the only ones accepted.
-    pub trusted_hosts: &'a [Box<str>],
+    /// Bastion host keys the person trusted in Sequelizer: the only ones
+    /// accepted, each from its own server.
+    pub trusted_hosts: &'a [HostKey],
     /// Unlocks the route's key file when it has a passphrase, or is the
     /// login's password ([`sequelizer_engine::SshKey::Password`]).
     pub ssh_passphrase: Option<&'a str>,
@@ -60,7 +61,8 @@ impl Road<'_> {
         }
         let (first_host, first_port) = self
             .route
-            .map_or((self.host, self.port), |route| (&*route.host, route.port));
+            .and_then(|route| route.servers().next())
+            .unwrap_or((self.host, self.port));
 
         let started = Instant::now();
         let addresses = dial::resolve(first_host, first_port, timeout)
@@ -81,19 +83,10 @@ impl Road<'_> {
                 let (stream, _) = dial::first_answering(&addresses, timeout)
                     .await
                     .map_err(DialError::Network)?;
-                tokio::time::timeout(
-                    timeout,
-                    ssh::open(
-                        route,
-                        self.ssh_key,
-                        self.ssh_passphrase,
-                        self.trusted_hosts,
-                        stream,
-                    ),
-                )
-                .await
-                .map_err(|_| DialError::Network(dial::timed_out()))?
-                .map_err(DialError::Ssh)
+                tokio::time::timeout(timeout, self.sign_in(route, Box::new(stream)))
+                    .await
+                    .map_err(|_| DialError::Network(dial::timed_out()))?
+                    .map_err(DialError::Ssh)
             }
             .await;
             // The step's words are a copy of how it signed in: shown, not kept.
@@ -141,6 +134,51 @@ impl Road<'_> {
             (Box::new(stream), Dialer::Direct(address))
         };
         Ok((stream, dialer))
+    }
+
+    /// Signs in to the bastion, through the one before it if there is
+    /// one. `stream` is to the first of them.
+    async fn sign_in(
+        &self,
+        route: &Route,
+        stream: Box<dyn Wire>,
+    ) -> Result<(Tunnel, String), SshFailure> {
+        let bastion = Door {
+            host: &route.host,
+            port: route.port,
+            user: &route.user,
+            key: &route.key,
+            kept: self.ssh_key,
+            passphrase: self.ssh_passphrase,
+            trusted: self.trusted_hosts,
+        };
+        let Some(jump) = &route.jump else {
+            return ssh::open(&bastion, stream, None).await;
+        };
+        if route.key == SshKey::Password {
+            // It is the second one's: the first has no business with it.
+            return Err(SshFailure::new(
+                ConnectProblem::SshKeysOnly,
+                "a password isn't sent to a bastion on the way to another",
+            ));
+        }
+        let first = Door {
+            host: &jump.host,
+            port: jump.port,
+            user: &jump.user,
+            ..bastion
+        };
+        let (tunnel, how) = ssh::open(&first, stream, None).await?;
+        let onward = tunnel.open(Arc::from(&*route.host), route.port);
+        let stream = onward.await.map_err(|failure| {
+            let (host, port) = (&route.host, route.port);
+            SshFailure::new(
+                ConnectProblem::SshJump,
+                format!("{host}:{port} from {}: {}", jump.host, failure.message),
+            )
+        })?;
+        let (tunnel, then) = ssh::open(&bastion, stream, Some(tunnel)).await?;
+        Ok((tunnel, format!("{how}, then {then}")))
     }
 
     /// The server's address as it is dialled.

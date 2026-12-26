@@ -29,8 +29,8 @@ use sequelizer_engine::plan::{Explain, Plan};
 use sequelizer_engine::profile::Profile;
 use sequelizer_engine::trouble::Trouble;
 use sequelizer_engine::{
-    AiAccess, Capabilities, Checked, ConnectProblem, DdlOptions, Dialect, Engine, Level, Listing,
-    ObjectDetails, ObjectKind, Route, Script, SshKey, Step, TableDetails, Transaction,
+    AiAccess, Capabilities, Checked, ConnectProblem, DdlOptions, Dialect, Engine, HostKey, Level,
+    Listing, ObjectDetails, ObjectKind, Route, Script, SshKey, Step, TableDetails, Transaction,
     TriggerDetails, Version, address,
 };
 pub use sequelizer_pg::edit::script;
@@ -294,7 +294,7 @@ pub struct Target {
     /// The SSH bastion the server is reached through, if any.
     pub route: Option<Route>,
     /// The bastion's host keys the person trusted in Sequelizer.
-    pub trusted_hosts: Box<[Box<str>]>,
+    pub trusted_hosts: Box<[HostKey]>,
     /// The TLS files the person chose, copied in.
     pub tls_files: TlsCopies,
     /// For a lake: what lists its tables.
@@ -3141,14 +3141,7 @@ mod tests {
         };
         use sequelizer_engine::{AiAccess, Engine, Route, SshKey, TlsMode};
         use sequelizer_store::{Environment, Group, PasswordFrom, SavedConnection};
-        let route = |key: SshKey| {
-            Some(Route {
-                host: "bastion".into(),
-                port: 22,
-                user: "me".into(),
-                key,
-            })
-        };
+        let route = |key: SshKey| Some(Route::new("bastion", "me").with_key(key));
         let saved = |password: PasswordFrom, route: Option<Route>| SavedConnection {
             id: 7,
             name: "orders".into(),

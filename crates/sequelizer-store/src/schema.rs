@@ -972,6 +972,10 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE open_tab ADD COLUMN file TEXT;
     ALTER TABLE open_tab ADD COLUMN mark INTEGER;
     ",
+    // The bastion a bastion is reached through: `user@host:port`.
+    "
+    ALTER TABLE saved_connection ADD COLUMN ssh_jump TEXT;
+    ",
 ];
 
 /// Brings `db` up to the newest schema this build knows. Each step is one

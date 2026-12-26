@@ -63,7 +63,9 @@ use sequelizer_engine::cloud::CloudLogin;
 use sequelizer_engine::lake::LakePlace;
 use sequelizer_engine::overview::{Reading, TableReading};
 use sequelizer_engine::storage::StoreKeys;
-use sequelizer_engine::{AiAccess, Engine, ObjectKind, Route, SshKey, Surface, TlsMode};
+use sequelizer_engine::{
+    AiAccess, Engine, HostKey, Jump, ObjectKind, Route, SshKey, Surface, TlsMode,
+};
 
 /// What can go wrong with the local store.
 #[derive(Debug, thiserror::Error)]
@@ -560,6 +562,7 @@ impl Store {
             replica,
             password.key(),
             file,
+            route.and_then(|route| route.jump.as_ref()).map(Jump::key),
         ];
         let saved = match id {
             None => tx
@@ -568,9 +571,9 @@ impl Store {
                     "INSERT INTO saved_connection
                      (id, name, engine, host, port, database, login, tls, environment_id, ai_access,
                       ssh_host, ssh_port, ssh_user, ssh_key, group_id, replica, password_from,
-                      file, created_at)
+                      file, ssh_jump, created_at)
                      VALUES (?14, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?15, ?16,
-                             ?17, ?18, unixepoch())",
+                             ?17, ?18, ?19, unixepoch())",
                     values,
                 )
                 .map(|_| tx.last_insert_rowid()),
@@ -579,7 +582,8 @@ impl Store {
                     "UPDATE saved_connection SET name = ?1, engine = ?2, host = ?3, port = ?4,
                      database = ?5, login = ?6, tls = ?7, environment_id = ?8, ai_access = ?9,
                      ssh_host = ?10, ssh_port = ?11, ssh_user = ?12, ssh_key = ?13,
-                     group_id = ?15, replica = ?16, password_from = ?17, file = ?18
+                     group_id = ?15, replica = ?16, password_from = ?17, file = ?18,
+                     ssh_jump = ?19
                      WHERE id = ?14",
                     values,
                 )
@@ -609,7 +613,8 @@ impl Store {
         let mut statement = self.db.prepare(
             "SELECT c.id, c.name, engine, host, port, database, login, tls, e.id, ai_access,
                     last_used_at, ssh_host, ssh_port, ssh_user, ssh_key, server_version,
-                    e.name, e.protection, e.hue, g.id, g.name, c.replica, c.password_from, c.file
+                    e.name, e.protection, e.hue, g.id, g.name, c.replica, c.password_from, c.file,
+                    ssh_jump
              FROM saved_connection c JOIN environment e ON e.id = c.environment_id
                   JOIN database_group g ON g.id = c.group_id
              ORDER BY last_used_at IS NULL, last_used_at DESC, c.name",
@@ -637,6 +642,7 @@ impl Store {
                     row.get::<_, Option<u16>>(12)?,
                     row.get::<_, Option<String>>(13)?,
                     row.get::<_, Option<String>>(14)?,
+                    row.get::<_, Option<String>>(24)?,
                 ),
                 row.get::<_, Option<String>>(15)?,
                 (
@@ -661,7 +667,7 @@ impl Store {
                 environment,
                 ai_access,
                 last_used_at,
-                (ssh_host, ssh_port, ssh_user, ssh_key),
+                bastion,
                 server_version,
                 (group_id, group_name, replica, password, file),
             ) = row?;
@@ -682,7 +688,7 @@ impl Store {
                 port,
                 database: database.into(),
                 user: user.into(),
-                route: route(ssh_host, ssh_port, ssh_user, ssh_key)?,
+                route: route(bastion)?,
                 server_version: server_version.map(String::into_boxed_str),
                 last_used_at,
                 group: Group {
@@ -738,9 +744,13 @@ impl Store {
         Ok(())
     }
 
-    /// Trusts `fingerprint` as the host key of the SSH server at
-    /// `host:port`, as the person confirmed it.
-    pub fn trust_host_key(&self, host: &str, port: u16, fingerprint: &str) -> Result<()> {
+    /// Trusts the key of an SSH server, as the person confirmed it.
+    pub fn trust_host_key(&self, key: &HostKey) -> Result<()> {
+        let HostKey {
+            host,
+            port,
+            fingerprint,
+        } = key;
         self.db.execute(
             "INSERT OR IGNORE INTO ssh_host_key (host, port, fingerprint) VALUES (?1, ?2, ?3)",
             params![host, port, fingerprint],
@@ -887,13 +897,19 @@ impl Store {
     }
 
     /// The host keys trusted for the SSH server at `host:port`.
-    pub fn trusted_host_keys(&self, host: &str, port: u16) -> Result<Vec<Box<str>>> {
+    pub fn trusted_host_keys(&self, host: &str, port: u16) -> Result<Vec<HostKey>> {
         let mut statement = self.db.prepare(
             "SELECT fingerprint FROM ssh_host_key WHERE host = ?1 AND port = ?2 ORDER BY trusted_at",
         )?;
         let rows = statement.query_map(params![host, port], |row| row.get::<_, String>(0))?;
-        rows.map(|row| Ok(row.map(String::into_boxed_str)?))
-            .collect()
+        rows.map(|row| {
+            Ok(HostKey {
+                host: host.into(),
+                port,
+                fingerprint: row?.into(),
+            })
+        })
+        .collect()
     }
 
     /// Saves `sql` under `name` for one database; a name saved before is
@@ -1305,28 +1321,37 @@ fn parse_surface(text: &str) -> Result<Surface> {
     }
 }
 
+/// A bastion's host, port, user, key and the one before it, as saved.
+type SavedRoute = (
+    Option<String>,
+    Option<u16>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
+
 /// A saved bastion, read back: all three of host, port and user, or none.
-fn route(
-    host: Option<String>,
-    port: Option<u16>,
-    user: Option<String>,
-    key: Option<String>,
-) -> Result<Option<Route>> {
-    match (host, port, user) {
-        (None, None, None) => Ok(None),
-        (Some(host), Some(port), Some(user)) => {
-            Ok(Some(Route::new(&host, &user).with_port(port).with_key(
-                key.map_or(SshKey::Agent, |key| match key.strip_prefix(KEPT_KEY) {
-                    Some(name) => SshKey::Kept(name.into()),
-                    None if key == PASSWORD_KEY => SshKey::Password,
-                    None => SshKey::File(key.into()),
-                }),
-            )))
+fn route((host, port, user, key, jump): SavedRoute) -> Result<Option<Route>> {
+    let (host, port, user) = match (host, port, user) {
+        (None, None, None) => return Ok(None),
+        (Some(host), Some(port), Some(user)) => (host, port, user),
+        _ => {
+            return Err(Error::Unreadable(
+                "an SSH bastion missing its host, port or user".into(),
+            ));
         }
-        _ => Err(Error::Unreadable(
-            "an SSH bastion missing its host, port or user".into(),
-        )),
-    }
+    };
+    let key = key.map_or(SshKey::Agent, |key| match key.strip_prefix(KEPT_KEY) {
+        Some(name) => SshKey::Kept(name.into()),
+        None if key == PASSWORD_KEY => SshKey::Password,
+        None => SshKey::File(key.into()),
+    });
+    let jump = jump.map(|text| {
+        Jump::from_key(&text)
+            .ok_or_else(|| Error::Unreadable(format!("first bastion {text:?}").into()))
+    });
+    let route = Route::new(&host, &user).with_port(port).with_key(key);
+    Ok(Some(route.with_jump(jump.transpose()?)))
 }
 
 /// Readings older than this are forgotten.

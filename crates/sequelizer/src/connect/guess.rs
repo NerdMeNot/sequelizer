@@ -265,6 +265,10 @@ const fn explain_ssh(problem: ConnectProblem) -> Option<(&'static str, &'static 
             "The bastion asks for a code too",
             "Sequelizer can’t answer that. Use a key the bastion lets in without one.",
         )),
+        ConnectProblem::SshJump => Some((
+            "The first bastion couldn’t reach the second",
+            "SSH signed in to the first, but it couldn’t open a connection to the other. Check the bastion’s host as the first one sees it, and that the first allows forwarding.",
+        )),
         ConnectProblem::SshTunnel => Some((
             "The bastion couldn’t reach the database",
             "SSH signed in, but the bastion couldn’t open a connection to the database’s host and port. Check the host as the bastion sees it, and that the bastion allows forwarding.",
@@ -435,6 +439,7 @@ mod tests {
             ConnectProblem::SshKeysOnly,
             ConnectProblem::SshCodeNeeded,
             ConnectProblem::SshTunnel,
+            ConnectProblem::SshJump,
         ] {
             let (unsaid, _) = explain(ConnectProblem::Other, Engine::Postgres);
             let (headline, _) = explain(problem, Engine::Postgres);

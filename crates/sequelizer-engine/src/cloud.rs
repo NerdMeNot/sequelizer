@@ -75,13 +75,13 @@ impl CloudLogin {
         }
     }
 
-    /// In a line: `AWS, as the profile work`.
+    /// In a few words, where a password would be: `None: AWS profile work`.
     #[must_use]
     pub fn described(&self) -> String {
         match self {
-            Self::Aws { profile, .. } => format!("AWS, as the profile {profile}"),
-            Self::Azure { .. } => "Azure, as whoever az login signed in".to_owned(),
-            Self::Google => "Google, as whoever gcloud auth login signed in".to_owned(),
+            Self::Aws { profile, .. } => format!("None: AWS profile {profile}"),
+            Self::Azure { .. } => "None: signed in by Azure".to_owned(),
+            Self::Google => "None: signed in by Google".to_owned(),
         }
     }
 

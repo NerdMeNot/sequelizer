@@ -1328,7 +1328,7 @@ async fn a_failed_connect_says_why_in_engine_neutral_terms() {
 mod bastion {
     use std::path::PathBuf;
 
-    use sequelizer_engine::{Route, SshKey};
+    use sequelizer_engine::{HostKey, Route, SshKey};
 
     pub fn dir() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/test-ssh")
@@ -1342,10 +1342,19 @@ mod bastion {
     }
 
     /// The bastion's host key, as trusted in Sequelizer.
-    pub fn trusted() -> Vec<Box<str>> {
+    pub fn trusted() -> Vec<HostKey> {
+        vec![at("127.0.0.1", 2222)]
+    }
+
+    /// The same key, of the bastion as it is seen at `host:port`.
+    pub fn at(host: &str, port: u16) -> HostKey {
         let text = std::fs::read_to_string(dir().join("host-fingerprint"))
             .expect("run scripts/test-servers.sh: it writes the bastion's fingerprint");
-        vec![text.trim().into()]
+        HostKey {
+            host: host.into(),
+            port,
+            fingerprint: text.trim().into(),
+        }
     }
 
     /// The server under test, by its name on the bastion's network.
@@ -1468,6 +1477,66 @@ async fn connects_through_the_bastion_and_cancels_through_it_too() {
     ));
 }
 
+/// The bastion reached from itself, by the name it has on its own network,
+/// stands for one behind another.
+#[tokio::test]
+async fn a_bastion_behind_another_is_reached_through_it() {
+    use sequelizer_engine::{Jump, SshKey};
+    let route = sequelizer_engine::Route {
+        host: "sequelizer-ssh".into(),
+        port: 22,
+        ..bastion::route()
+    }
+    .with_jump(Jump::from_key("tunnel@127.0.0.1:2222"));
+    let both = [
+        bastion::at("127.0.0.1", 2222),
+        bastion::at("sequelizer-ssh", 22),
+    ];
+    let host = bastion::database_host();
+    let mut server = Server::connect(&behind(host, &route, &both)).await.unwrap();
+    // A cancel goes the same way.
+    let canceller = server.canceller();
+    let (ran, stopped) = tokio::join!(server.run("SELECT pg_sleep(30)", 10), async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        canceller.cancel().await
+    });
+    stopped.unwrap();
+    assert_eq!(ran.unwrap_err().sql_state(), Some("57014"));
+    // Each is trusted by itself, and asked about by its own name.
+    for (trusted, unknown) in [(&both[1..], &both[0]), (&both[..1], &both[1])] {
+        let error = Server::connect(&behind(host, &route, trusted))
+            .await
+            .unwrap_err();
+        assert_eq!(error.connect_problem(), ConnectProblem::SshHostUnknown);
+        assert_eq!(error.unknown_host_key(), Some(unknown));
+    }
+    let nowhere = sequelizer_engine::Route {
+        host: "nowhere.invalid".into(),
+        ..route.clone()
+    };
+    let error = Server::connect(&behind(host, &nowhere, &both))
+        .await
+        .unwrap_err();
+    assert_eq!(error.connect_problem(), ConnectProblem::SshJump);
+    // The second's password is never told to the first.
+    let typed = route.with_key(SshKey::Password);
+    let options = behind(host, &typed, &both).with_ssh_passphrase("sqz tunnel");
+    let error = Server::connect(&options).await.unwrap_err();
+    assert_eq!(error.connect_problem(), ConnectProblem::SshKeysOnly);
+}
+
+fn behind<'a>(
+    host: &'a str,
+    route: &'a sequelizer_engine::Route,
+    trusted: &'a [sequelizer_engine::HostKey],
+) -> sequelizer_pg::ConnectOptions<'a> {
+    sequelizer_pg::ConnectOptions::new(host, "postgres", "postgres")
+        .with_password("sqz")
+        .with_tls(Tls::Require)
+        .with_route(route)
+        .with_trusted_hosts(trusted)
+}
+
 #[tokio::test]
 async fn tls_works_inside_the_tunnel() {
     let route = bastion::route();
@@ -1513,10 +1582,7 @@ async fn an_unknown_bastion_is_refused_with_its_fingerprint() {
         .await
         .unwrap_err();
     assert_eq!(error.connect_problem(), ConnectProblem::SshHostUnknown);
-    assert_eq!(
-        error.unknown_host_key(),
-        bastion::trusted().first().map(|f| &**f)
-    );
+    assert_eq!(error.unknown_host_key(), bastion::trusted().first());
     assert_eq!(
         (steps.last().unwrap().step, steps.last().unwrap().level),
         (Step::Ssh, Level::Failed)
@@ -1529,7 +1595,10 @@ async fn an_unknown_bastion_is_refused_with_its_fingerprint() {
 async fn a_bastion_unlike_the_one_trusted_is_refused_as_changed() {
     let route = bastion::route();
     // Another key was trusted for this bastion: this one is not it.
-    let trusted: Vec<Box<str>> = vec!["SHA256:not-this-bastions-key".into()];
+    let trusted = [sequelizer_engine::HostKey {
+        fingerprint: "SHA256:not-this-bastions-key".into(),
+        ..bastion::at("127.0.0.1", 2222)
+    }];
     let options =
         sequelizer_pg::ConnectOptions::new(bastion::database_host(), "postgres", "postgres")
             .with_password("sqz")
@@ -1539,10 +1608,7 @@ async fn a_bastion_unlike_the_one_trusted_is_refused_as_changed() {
     let error = Server::connect(&options).await.unwrap_err();
     assert_eq!(error.connect_problem(), ConnectProblem::SshHostChanged);
     // Its fingerprint, for the person to check and trust again.
-    assert_eq!(
-        error.unknown_host_key(),
-        bastion::trusted().first().map(|f| &**f)
-    );
+    assert_eq!(error.unknown_host_key(), bastion::trusted().first());
 }
 
 #[tokio::test]

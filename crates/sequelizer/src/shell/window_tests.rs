@@ -17,6 +17,7 @@ mod moving;
 mod offline;
 mod optimise;
 mod questions;
+mod reader;
 mod why;
 
 use super::sections::Section;

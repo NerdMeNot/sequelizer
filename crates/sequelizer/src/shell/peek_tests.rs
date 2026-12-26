@@ -214,7 +214,10 @@ fn a_container_is_not_filtered_by_and_escape_closes(cx: &mut TestAppContext) {
     click(cx, "peek-line-1");
     peek.read_with(cx, |peek, _| {
         assert_eq!(peek.chosen, Some(1));
-        assert!(peek.chosen_line().is_some_and(|l| l.scalar.is_none()));
+        assert!(
+            peek.chosen_line()
+                .is_some_and(|(d, line)| d.scalar(line).is_none())
+        );
     });
     cx.simulate_keystrokes("escape");
     assert_eq!(events.read_with(cx, |e, _| e.clone()), [PeekEvent::Closed]);

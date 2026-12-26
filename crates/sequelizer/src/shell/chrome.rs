@@ -91,7 +91,7 @@ impl Shell {
             return div().flex_1();
         };
         if tab.waiting.is_some() || tab.object.is_some() {
-            return self.object_area(tab, page, palette, cx);
+            return self.object_area(tab, page, panel, palette, cx);
         }
         let under = self
             .optimise_under(tab, palette, cx)
@@ -139,7 +139,8 @@ impl Shell {
                                 _ if under.is_some() => d.children(under),
                                 _ if !Self::has_results(tab, cx) => d.child(rows_here(palette)),
                                 Panel::Result(_) => {
-                                    d.child(self.rows_and_chart(tab, panel, palette, cx))
+                                    let rows = self.rows_and_chart(tab, panel, palette, cx);
+                                    d.child(self.with_reader(tab, rows, panel, cx))
                                 }
                                 // Entity handles are cheap references.
                                 Panel::Chart => d.child(tab.chart.clone()),
@@ -157,6 +158,7 @@ impl Shell {
         &self,
         tab: &QueryTab,
         page: Option<AnyView>,
+        panel: f32,
         palette: &Palette,
         cx: &Context<Self>,
     ) -> Div {
@@ -180,7 +182,7 @@ impl Shell {
                 if unread && self.link.connection().is_none() {
                     area.child(self.not_open(palette))
                 } else if let Some(page) = page {
-                    area.child(page)
+                    area.child(self.with_reader(tab, page.into_any_element(), panel, cx))
                 } else {
                     // Read on the next frame.
                     area.bg(rgb(palette.work))

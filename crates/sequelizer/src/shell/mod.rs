@@ -41,6 +41,7 @@ mod plan;
 mod profile;
 mod query_chart;
 mod questions;
+mod reader;
 mod run_bar;
 mod saved;
 mod schema;
@@ -112,6 +113,7 @@ pub use explorer::bind_keys as bind_explorer_keys;
 pub use filters::bind_keys as bind_filter_keys;
 pub use finder::bind_keys as bind_finder_keys;
 pub use peek::bind_keys as bind_peek_keys;
+pub use reader::bind_keys as bind_reader_keys;
 
 pub use assistant::converse::{AskOnTheSide, EarlierQuestion, FindInConversation, LaterQuestion};
 
@@ -332,6 +334,8 @@ pub struct Shell {
     peek: Entity<PeekView>,
     peeking: Option<CellAt>,
     _peek_events: Subscription,
+    /// The value of the cell picked, beside the rows while it is open.
+    reader: reader::window::ReaderHold,
     /// The assistant beside the work, while the dock shows it.
     assistant: Entity<Assistant>,
     dock: Dock,
@@ -529,7 +533,13 @@ fn watch_grid(
             }
             // The header's summary of the result changed, or the
             // pending edits the status bar counts.
-            ResultEvent::Changed | ResultEvent::Edited => cx.notify(),
+            ResultEvent::Changed | ResultEvent::Edited => {
+                shell.reader_follows(cx);
+                cx.notify();
+            }
+            ResultEvent::Picked => shell.reader_follows(cx),
+            ResultEvent::Beside => shell.toggle_reader(window, cx),
+            ResultEvent::Find => shell.find_in_value(window, cx),
             // A table's view says why, and reviews its edits.
             ResultEvent::CannotEdit { .. } | ResultEvent::Review => {}
             ResultEvent::ExplainError => {
@@ -892,6 +902,7 @@ impl Shell {
             peek,
             peeking: None,
             _peek_events: peek_events,
+            reader: reader::window::ReaderHold::new(window, cx),
             history,
             _history_events: history_events,
             converse,
@@ -1161,6 +1172,7 @@ impl Shell {
         }
         self.refresh_tray(cx);
         self.note_tabs(cx);
+        self.reader_follows(cx);
         cx.notify();
     }
 
@@ -3255,6 +3267,19 @@ impl Shell {
                     self.peek.update(cx, |peek, cx| peek.read_on(whole, cx));
                 }
             }
+            PeekEvent::Beside => {
+                self.peek.update(cx, PeekView::close);
+                if let Some(at) = from {
+                    let grid = self
+                        .active_tab()
+                        .and_then(|tab| tab.grid(at.index))
+                        .cloned();
+                    if let Some(grid) = grid {
+                        grid.update(cx, |grid, cx| grid.pick(at.row, at.column, cx));
+                    }
+                }
+                self.open_reader(window, cx);
+            }
             PeekEvent::Filter(filters) => {
                 let view = self
                     .tabs
@@ -4863,7 +4888,9 @@ impl Render for Shell {
         }
         let (surface, page) = self.what_to_draw(cx);
         let waiting = self.keyboard_of_undrawn(surface, page.as_ref(), window, cx);
-        let work = self.work_area(page, self.panel_width(window), palette, cx);
+        let panel = self.panel_width(window);
+        self.fit_reader(panel, cx);
+        let work = self.work_area(page, panel, palette, cx);
         let full = surface == Surface::Dashboards && self.dashboards.view.read(cx).is_full();
         Self::moving_actions(div(), cx)
             .ui()

@@ -72,6 +72,9 @@ fn sections() -> [Section; 7] {
         (
             "Results",
             vec![
+                ("Peek at a value", Box::new(grid::Peek)),
+                ("Read a value beside the rows", Box::new(grid::Beside)),
+                ("Find in a value", Box::new(grid::Find)),
                 ("Copy as text", Box::new(grid::Copy)),
                 ("Copy with column names", Box::new(grid::CopyWithNames)),
                 ("Select whole rows", Box::new(grid::SelectRows)),

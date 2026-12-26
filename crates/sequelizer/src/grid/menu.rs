@@ -272,6 +272,19 @@ impl ResultGrid {
                     grid.copy(true, cx);
                 })),
             )
+            .child(
+                menu_row(
+                    "menu-beside",
+                    "Read it beside the rows",
+                    Some("⌥Space"),
+                    true,
+                    palette,
+                )
+                .on_click(cx.listener(|grid, _, _, cx| {
+                    grid.menu = None;
+                    cx.emit(ResultEvent::Beside);
+                })),
+            )
             .child(menu_rule(palette))
             .child(copy("menu-csv", "Copy as CSV", CopyAs::Text(Format::Csv)))
             .child(copy("menu-tsv", "Copy as TSV", CopyAs::Text(Format::Tsv)))

@@ -60,6 +60,8 @@ gpui::actions!(
         First,
         Last,
         Peek,
+        Beside,
+        Find,
         Edit,
         SetNull,
         DeleteRows,
@@ -89,6 +91,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-up", First, c),
         KeyBinding::new("cmd-down", Last, c),
         KeyBinding::new("space", Peek, c),
+        KeyBinding::new("alt-space", Beside, c),
+        KeyBinding::new("cmd-f", Find, c),
         KeyBinding::new("enter", Edit, c),
         KeyBinding::new("backspace", SetNull, c),
         KeyBinding::new("delete", SetNull, c),
@@ -472,6 +476,13 @@ pub enum ResultEvent {
         column: usize,
         anchor: Point<Pixels>,
     },
+    /// Another cell is picked.
+    Picked,
+    /// ⌥Space: show the picked cell's value beside the rows, or put it
+    /// away.
+    Beside,
+    /// ⌘F: find something in the picked cell's value.
+    Find,
     /// The pending edits changed.
     Edited,
     /// A cell or row can't be changed as asked: say why, at `anchor`.
@@ -589,6 +600,11 @@ impl ResultGrid {
         let at = At { row: *row, column };
         self.dev_peek = None;
         self.select(cx, |_, _| Some(Selection::at(at)));
+        // SEQUELIZER_DEV_READ=1: reads it beside the rows instead.
+        if std::env::var_os("SEQUELIZER_DEV_READ").is_some() {
+            cx.emit(ResultEvent::Beside);
+            return;
+        }
         self.peek(cx);
     }
 
@@ -688,6 +704,20 @@ impl ResultGrid {
         };
         let (page, within) = rows.pages.row(row)?;
         sequelizer_engine::rows::key_of(page, within, &keyset.key_at)
+    }
+
+    /// The cell picked: its row and column.
+    pub fn picked(&self) -> Option<(u64, usize)> {
+        let State::Rows(rows) = &self.state else {
+            return None;
+        };
+        let head = rows.selection?.head();
+        Some((head.row, head.column))
+    }
+
+    /// Picks a cell, as a press on it does.
+    pub fn pick(&mut self, row: u64, column: usize, cx: &mut Context<Self>) {
+        self.select(cx, |_, _| Some(Selection::at(At { row, column })));
     }
 
     /// Space: peek at the selection's head.
@@ -1242,7 +1272,11 @@ impl ResultGrid {
         if bounds.rows == 0 || bounds.columns == 0 {
             return;
         }
+        let head = rows.selection.map(|s| s.head());
         rows.selection = change(rows.selection, bounds);
+        if rows.selection.map(|s| s.head()) != head {
+            cx.emit(ResultEvent::Picked);
+        }
         rows.active = Instant::now();
         self.explained = None;
         if rows.note.take().is_some() {
@@ -1261,7 +1295,7 @@ impl ResultGrid {
 
     /// An arrow: moves the selection, or with shift grows it. With nothing
     /// selected, the first cell is.
-    fn step(&mut self, rows: i64, columns: i64, grow: bool, cx: &mut Context<Self>) {
+    pub fn step(&mut self, rows: i64, columns: i64, grow: bool, cx: &mut Context<Self>) {
         self.select(cx, |selection, bounds| {
             Some(match selection {
                 None => Selection::at(At { row: 0, column: 0 }),
@@ -1588,6 +1622,8 @@ impl ResultGrid {
         base.key_context(CONTEXT)
             .on_action(cx.listener(|grid, _: &Copy, _, cx| grid.copy(false, cx)))
             .on_action(cx.listener(|grid, _: &Peek, _, cx| grid.peek(cx)))
+            .on_action(cx.listener(|_, _: &Beside, _, cx| cx.emit(ResultEvent::Beside)))
+            .on_action(cx.listener(|_, _: &Find, _, cx| cx.emit(ResultEvent::Find)))
             .on_action(cx.listener(|grid, _: &Edit, window, cx| grid.begin_edit(window, cx)))
             .on_action(cx.listener(|grid, _: &SetNull, _, cx| grid.set_null(cx)))
             .on_action(cx.listener(|grid, _: &DeleteRows, _, cx| grid.toggle_delete(cx)))

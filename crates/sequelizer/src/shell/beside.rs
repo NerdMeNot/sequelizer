@@ -87,6 +87,8 @@ impl Shell {
         let rows = tab.shown().clone();
         let beside =
             Self::rows_beside(tab, panel, cx).filter(|_| self.chart_beside == Beside::Shown);
+        // The reader takes its place while it is open.
+        let beside = beside.filter(|_| !self.reader.view.read(cx).is_open());
         let Some(width) = beside else {
             return rows.into_any_element();
         };

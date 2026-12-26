@@ -299,6 +299,11 @@ impl ObjectView {
         self.grid.is_some()
     }
 
+    /// Whether its rows are what is drawn.
+    pub(super) fn shows_rows(&self) -> bool {
+        self.tabbed() && self.shown == Sub::Data
+    }
+
     fn show(&mut self, sub: Sub, cx: &mut Context<Self>) {
         self.shown = sub;
         self.read_rows(cx);

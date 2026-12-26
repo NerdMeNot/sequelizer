@@ -1,10 +1,11 @@
-//! A JSON document laid out a member a line, each line knowing the path
-//! to its value, for the grid's JSON viewer: "Copy path" and "Filter by
-//! this value" start from the line clicked. Reads text that came from a
+//! JSON read: laid out a member a line ([`Document`]) for looking at a
+//! value, or as a tree. Reads text that came from a
 //! database, so it never panics: anything that isn't JSON (or nests
 //! deeper than [`DEPTH`]) gives `None`.
 
 use std::fmt::Write as _;
+
+use crate::document::Document;
 
 /// The deepest nesting read; deeper documents are shown as text.
 pub const DEPTH: usize = 64;
@@ -40,7 +41,7 @@ impl Scalar {
     }
 }
 
-/// One line of the laid-out document.
+/// One line of a laid-out document, with all there is to know of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Line {
     /// How many levels in.
@@ -53,13 +54,32 @@ pub struct Line {
     pub scalar: Option<Scalar>,
 }
 
-/// `text` laid out a member a line, or `None` if it isn't JSON.
+/// `text` a member a line, or `None` if it isn't JSON: for what a server
+/// answers, read whole. A value to look at is a [`Document`].
 #[must_use]
 pub fn lines(text: &str) -> Option<Vec<Line>> {
+    let laid = laid_out(text)?;
+    let count = u32::try_from(laid.len()).ok()?;
+    let line = |at| Line {
+        depth: laid.depth(at),
+        text: laid.line(at).to_owned(),
+        path: laid.path(at),
+        scalar: laid.scalar(at),
+    };
+    Some((0..count).map(line).collect())
+}
+
+/// `text` laid out a member a line, or `None` if it isn't JSON.
+pub(crate) fn laid_out(text: &str) -> Option<Document> {
     let mut reader = Reader::new(text);
-    reader.value(None, 0)?;
+    reader.value(None, 0, None)?;
     reader.blank();
-    (reader.at == reader.text.len()).then_some(reader.lines)
+    (reader.at == reader.text.len()).then_some(reader.laid)
+}
+
+/// What a string says, as JSON writes it: its quotes and escapes undone.
+pub(crate) fn text_of(raw: &str) -> Option<Box<str>> {
+    Reader::new(raw).string().map(|(_, decoded)| decoded.into())
 }
 
 /// A document as a tree, for reading what a server answers.
@@ -134,8 +154,7 @@ struct Reader<'a> {
     text: &'a [u8],
     source: &'a str,
     at: usize,
-    lines: Vec<Line>,
-    path: Vec<Step>,
+    laid: Document,
 }
 
 impl<'a> Reader<'a> {
@@ -144,8 +163,7 @@ impl<'a> Reader<'a> {
             text: text.as_bytes(),
             source: text,
             at: 0,
-            lines: Vec::new(),
-            path: Vec::new(),
+            laid: Document::new(true),
         }
     }
 
@@ -240,107 +258,81 @@ impl<'a> Reader<'a> {
         (self.peek()? == byte).then(|| self.at += 1)
     }
 
-    /// The line a value starts, with its key when it is a member's.
-    fn start(&self, key: Option<&str>, depth: usize, rest: &str) -> Line {
-        let text = match key {
-            Some(key) => format!("{key}: {rest}"),
-            None => rest.to_owned(),
-        };
-        Line {
-            depth,
-            text,
-            path: Some(self.path.clone().into_boxed_slice()),
-            scalar: None,
+    /// A line of the laid-out document, in what `within` opened.
+    fn line(
+        &mut self,
+        key: Option<&str>,
+        depth: usize,
+        within: Option<u32>,
+        rest: &str,
+    ) -> Option<u32> {
+        let line = self.laid.push(key, depth, rest)?;
+        if let Some(open) = within {
+            self.laid.put_within(line, open);
         }
+        Some(line)
     }
 
     /// Reads one value at `depth`, adding its lines. `key` is the member's
-    /// key as written (quotes and escapes kept), for display.
-    fn value(&mut self, key: Option<&str>, depth: usize) -> Option<()> {
+    /// key as written (quotes and escapes kept).
+    fn value(&mut self, key: Option<&str>, depth: usize, within: Option<u32>) -> Option<()> {
         if depth > DEPTH {
             return None;
         }
         self.blank();
-        match self.peek()? {
-            b'{' => self.container(key, depth, b'}'),
-            b'[' => self.container(key, depth, b']'),
-            b'"' => {
-                let (raw, decoded) = self.string()?;
-                let mut line = self.start(key, depth, raw);
-                line.scalar = Some(Scalar::Text(decoded.into()));
-                self.lines.push(line);
-                Some(())
-            }
-            b't' => self.word("true", Scalar::Bool(true), key, depth),
-            b'f' => self.word("false", Scalar::Bool(false), key, depth),
-            b'n' => self.word("null", Scalar::Null, key, depth),
-            b'-' | b'0'..=b'9' => {
-                let raw = self.number()?;
-                let mut line = self.start(key, depth, raw);
-                line.scalar = Some(Scalar::Number(raw.into()));
-                self.lines.push(line);
-                Some(())
-            }
-            _ => None,
-        }
-    }
-
-    fn word(&mut self, word: &str, scalar: Scalar, key: Option<&str>, depth: usize) -> Option<()> {
-        self.is(word).then_some(())?;
-        let mut line = self.start(key, depth, word);
-        line.scalar = Some(scalar);
-        self.lines.push(line);
+        let raw = match self.peek()? {
+            b'{' => return self.container(key, depth, within, b'}'),
+            b'[' => return self.container(key, depth, within, b']'),
+            b'"' => self.string()?.0,
+            b't' => self.is("true").then_some("true")?,
+            b'f' => self.is("false").then_some("false")?,
+            b'n' => self.is("null").then_some("null")?,
+            _ => self.number()?,
+        };
+        self.line(key, depth, within, raw)?;
         Some(())
     }
 
     /// An object or an array: its opening line, its members a line each
     /// one level in, its closing line. Empty ones take one line.
-    fn container(&mut self, key: Option<&str>, depth: usize, close: u8) -> Option<()> {
+    fn container(
+        &mut self,
+        key: Option<&str>,
+        depth: usize,
+        within: Option<u32>,
+        close: u8,
+    ) -> Option<()> {
         let object = close == b'}';
         self.at += 1;
         self.blank();
         if self.peek()? == close {
             self.at += 1;
-            let empty = if object { "{}" } else { "[]" };
-            self.lines.push(self.start(key, depth, empty));
+            self.line(key, depth, within, if object { "{}" } else { "[]" })?;
             return Some(());
         }
-        let open = if object { "{" } else { "[" };
-        self.lines.push(self.start(key, depth, open));
-        let mut index = 0;
+        let open = self.line(key, depth, within, if object { "{" } else { "[" })?;
         loop {
-            if object {
+            let key = if object {
                 self.blank();
-                let (raw, decoded) = self.string()?;
+                let (raw, _) = self.string()?;
                 self.eat(b':')?;
-                self.path.push(Step::Key(decoded.into()));
-                self.value(Some(raw), depth + 1)?;
+                Some(raw)
             } else {
-                self.path.push(Step::Index(index));
-                self.value(None, depth + 1)?;
-            }
-            self.path.pop();
-            index += 1;
+                None
+            };
+            self.value(key, depth + 1, Some(open))?;
             self.blank();
-            match self.peek()? {
-                b',' => {
-                    self.at += 1;
-                    self.lines.last_mut()?.text.push(',');
-                }
-                b if b == close => {
-                    self.at += 1;
-                    break;
-                }
+            let next = self.peek()?;
+            self.at += 1;
+            match next {
+                b',' => self.laid.comma()?,
+                next if next == close => break,
                 _ => return None,
             }
         }
-        self.lines.push(Line {
-            depth,
-            text: if object { "}" } else { "]" }.to_owned(),
-            path: None,
-            scalar: None,
-        });
-        Some(())
+        self.laid
+            .push(None, depth, if object { "}" } else { "]" })?;
+        self.laid.close(open)
     }
 
     /// A string: as written (quotes and escapes kept, borrowed from the
@@ -405,14 +397,11 @@ impl<'a> Reader<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::{DEPTH, Scalar, Step, lines, quoted, read};
+    use super::{DEPTH, laid_out, quoted, read};
 
     fn shown(text: &str) -> Vec<String> {
-        lines(text)
-            .unwrap()
-            .iter()
-            .map(|l| format!("{}{}", "  ".repeat(l.depth), l.text))
-            .collect()
+        let written = laid_out(text).unwrap().written();
+        written.lines().map(str::to_owned).collect()
     }
 
     #[test]
@@ -441,27 +430,6 @@ mod tests {
     }
 
     #[test]
-    fn each_line_knows_the_path_to_its_value() {
-        let laid = lines(r#"{"device": {"os": "iÖS"}, "tags": ["a", "b"]}"#).unwrap();
-        let os = laid.iter().find(|l| l.text.starts_with(r#""os""#)).unwrap();
-        assert_eq!(
-            os.path.as_deref(),
-            Some(&[Step::Key("device".into()), Step::Key("os".into())][..])
-        );
-        // Decoded for filtering; as written for display.
-        assert_eq!(os.scalar, Some(Scalar::Text("iÖS".into())));
-        assert_eq!(os.text, r#""os": "iÖS""#);
-        let b = laid.iter().find(|l| l.text == r#""b""#).unwrap();
-        assert_eq!(
-            b.path.as_deref(),
-            Some(&[Step::Key("tags".into()), Step::Index(1)][..])
-        );
-        assert_eq!(laid.last().unwrap().path, None, "a closing line");
-        assert_eq!(Scalar::Bool(true).text(), Some("true"));
-        assert_eq!(Scalar::Null.text(), None);
-    }
-
-    #[test]
     fn what_isnt_json_is_refused_never_a_panic() {
         for bad in [
             "",
@@ -477,12 +445,12 @@ mod tests {
             "{\"a\": \"\u{1}\"}",
             "--1",
         ] {
-            assert_eq!(lines(bad), None, "{bad:?}");
+            assert_eq!(laid_out(bad), None, "{bad:?}");
         }
         let deep = format!("{}{}", "[".repeat(DEPTH + 2), "]".repeat(DEPTH + 2));
-        assert_eq!(lines(&deep), None, "too deep to lay out");
+        assert_eq!(laid_out(&deep), None, "too deep to lay out");
         let fine = format!("{}{}", "[".repeat(DEPTH), "]".repeat(DEPTH));
-        assert!(lines(&fine).is_some());
+        assert!(laid_out(&fine).is_some());
         assert_eq!(shown(r#""😀 😀""#), [r#""😀 😀""#]);
     }
 

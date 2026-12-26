@@ -1032,6 +1032,11 @@ impl TableView {
 
     /// Whether Data's bar is shown: not without a key, where the rows
     /// come from the tab's own statement.
+    /// Whether its rows are what is drawn.
+    pub(super) fn shows_rows(&self) -> bool {
+        self.shown == Sub::Data && self.nothing.is_none()
+    }
+
     fn has_data_bar(&self) -> bool {
         self.shown == Sub::Data && !self.keyless && self.table().is_some()
     }

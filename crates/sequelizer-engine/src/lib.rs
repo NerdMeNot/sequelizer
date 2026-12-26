@@ -39,6 +39,7 @@ mod scope;
 mod switches;
 pub use scope::{AiScope, ScopeEntry, ScopeError};
 pub use switches::AiSwitches;
+pub mod document;
 pub mod edit;
 pub mod export;
 pub mod filter;

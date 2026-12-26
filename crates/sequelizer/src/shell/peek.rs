@@ -5,26 +5,29 @@
 //! it; a result's cells are shown as the grid holds them.
 
 use std::future::Future;
+use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, IntoElement,
     KeyBinding, ParentElement, Pixels, Point, Render, SharedString, Styled, Task, Window, actions,
     anchored, deferred, div, prelude::*, px, rgb,
 };
+use sequelizer_engine::document::Document;
 use sequelizer_engine::filter::{Family, Filter, Test};
-use sequelizer_engine::json::{self, Line, Scalar};
+use sequelizer_engine::json::{Scalar, Step};
 use sequelizer_engine::{Dialect, Reference};
 
 use super::whole::Whole;
+use crate::assets::Icon;
 use crate::db::{Fields, json_path};
 use crate::grid::ResultGrid;
 use crate::theme::size::{RADIUS, RADIUS_LARGE, S1, S2, S3, S4};
 use crate::theme::ty::Type as _;
 use crate::theme::{self, Palette};
-use crate::ui::{Button, popover_shadow};
+use crate::ui::{Button, icon_button, popover_shadow, tip};
 use crate::units;
 
-actions!(peek, [Close]);
+actions!(peek, [Close, Beside]);
 
 const CONTEXT: &str = "Peek";
 
@@ -32,6 +35,7 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("escape", Close, Some(CONTEXT)),
         KeyBinding::new("space", Close, Some(CONTEXT)),
+        KeyBinding::new("enter", Beside, Some(CONTEXT)),
     ]);
 }
 
@@ -43,6 +47,8 @@ pub enum PeekEvent {
     Closed,
     /// Run the query again for the rest of the value.
     ReadOn,
+    /// Show the value beside the rows, where there is room to read it.
+    Beside,
     /// Narrow the table's rows by these.
     Filter(Vec<Filter>),
     /// Open a table, narrowed by these.
@@ -79,6 +85,23 @@ fn opened_filters(pointed: &Pointed) -> Vec<Filter> {
             test: Test::Equals(value.clone()),
         })
         .collect()
+}
+
+/// The test that a JSON column holds what this line of a value does, where
+/// it does; `None` for a line that holds others, or null.
+pub(super) fn holds_there(document: &Document, line: u32) -> Option<Test> {
+    let path = document.path(line)?;
+    let scalar = document.scalar(line)?;
+    Some(Test::PathEquals {
+        path: path
+            .iter()
+            .map(|step| match step {
+                Step::Key(key) => key.clone(),
+                Step::Index(i) => i.to_string().into(),
+            })
+            .collect(),
+        value: Scalar::text(&scalar)?.into(),
+    })
 }
 
 /// How to show a cell.
@@ -162,13 +185,23 @@ pub(super) enum Cut {
     Gone(SharedString),
 }
 
+impl Cut {
+    pub(super) fn words(&self) -> SharedString {
+        match self {
+            Self::Reading => "Only its start so far. Reading the rest…".into(),
+            Self::AskAgain => "Only its start is here. The rest needs the query run again.".into(),
+            Self::Gone(why) => format!("Only its start is here. {why}").into(),
+        }
+    }
+}
+
 /// What the peek shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Body {
     Reading,
     Null,
     Text(SharedString),
-    Json(Vec<Line>),
+    Json(Arc<Document>),
     /// The row a key points to, or `None` when no row has those values.
     Row {
         pointed: Box<Pointed>,
@@ -195,7 +228,7 @@ pub(super) struct PeekView {
     /// Set while `body` is only the value's start.
     cut: Option<Cut>,
     /// The JSON line chosen, for its path.
-    chosen: Option<usize>,
+    chosen: Option<u32>,
     copied: Option<SharedString>,
     reading: Option<Task<()>>,
 }
@@ -271,9 +304,9 @@ impl PeekView {
             return Body::Null;
         };
         if Family::of(type_name) == Family::Json
-            && let Some(lines) = json::lines(value)
+            && let Some(document) = Document::json(value)
         {
-            return Body::Json(lines);
+            return Body::Json(Arc::new(document));
         }
         Body::Text(value.to_owned().into())
     }
@@ -281,7 +314,7 @@ impl PeekView {
     pub(super) fn set_body(&mut self, body: Body, cx: &mut Context<Self>) {
         let size = match &body {
             Body::Text(text) => Some(text.len()),
-            Body::Json(lines) => Some(lines.iter().map(|l| l.text.len() + l.depth * 2).sum()),
+            Body::Json(document) => Some(document.size()),
             _ => None,
         };
         if let Some(size) = size {
@@ -357,7 +390,7 @@ impl PeekView {
         }
     }
 
-    fn close(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn close(&mut self, cx: &mut Context<Self>) {
         self.open = false;
         self.reading = None;
         cx.emit(PeekEvent::Closed);
@@ -370,34 +403,21 @@ impl PeekView {
         cx.notify();
     }
 
-    /// The chosen JSON line's path and value, when it has a value.
-    fn chosen_line(&self) -> Option<&Line> {
-        let Body::Json(lines) = &self.body else {
+    /// The document shown, and the line of it chosen.
+    fn chosen_line(&self) -> Option<(&Document, u32)> {
+        let Body::Json(document) = &self.body else {
             return None;
         };
-        lines.get(self.chosen?)
+        Some((document, self.chosen?))
     }
 
     fn filter_by_value(&mut self, cx: &mut Context<Self>) {
         let filter = match (&self.body, self.chosen_line()) {
-            (Body::Json(_), Some(line)) => {
-                let (Some(path), Some(value)) = (
-                    line.path.as_deref(),
-                    line.scalar.as_ref().and_then(Scalar::text),
-                ) else {
+            (Body::Json(_), Some((document, line))) => {
+                let Some(test) = holds_there(document, line) else {
                     return;
                 };
-                let path: Vec<Box<str>> = path
-                    .iter()
-                    .map(|step| match step {
-                        json::Step::Key(key) => key.clone(),
-                        json::Step::Index(i) => i.to_string().into(),
-                    })
-                    .collect();
-                Test::PathEquals {
-                    path: path.into(),
-                    value: value.into(),
-                }
+                test
             }
             (Body::Text(text), _) => Test::Equals(text.to_string().into()),
             (Body::Null, _) => Test::IsNull,
@@ -414,24 +434,22 @@ impl PeekView {
 
     // ---- Drawing ----
 
-    fn json(&self, lines: &[Line], palette: &Palette, cx: &Context<Self>) -> AnyElement {
-        let more = lines.len().saturating_sub(JSON_LINES);
+    fn json(&self, document: &Document, palette: &Palette, cx: &Context<Self>) -> AnyElement {
+        let more = document.len().saturating_sub(JSON_LINES);
+        let shown = u32::try_from(document.len().min(JSON_LINES)).unwrap_or(u32::MAX);
         div()
             .id("peek-json")
             .max_h(px(320.))
             .overflow_y_scroll()
             .py(px(S1))
-            .children(lines.iter().take(JSON_LINES).enumerate().map(|(i, line)| {
+            .children((0..shown).map(|i| {
                 let on = self.chosen == Some(i);
-                let choosable = line.path.is_some();
+                let choosable = !document.is_closing(i);
+                let indent = f32::from(u16::try_from(document.depth(i)).unwrap_or(u16::MAX));
                 div()
                     .id(("peek-line", i))
                     .debug_selector(move || format!("peek-line-{i}"))
-                    .pl(px(S3
-                        + 14.
-                            * f32::from(
-                                u16::try_from(line.depth).unwrap_or(u16::MAX),
-                            )))
+                    .pl(px(S3 + 14. * indent))
                     .pr(px(S3))
                     .rounded(px(RADIUS))
                     .mono()
@@ -446,7 +464,7 @@ impl PeekView {
                                 cx.notify();
                             }))
                     })
-                    .child(line.text.clone())
+                    .child(document.line(i).to_owned())
             }))
             .when(more > 0, |d| {
                 d.child(
@@ -562,12 +580,7 @@ impl PeekView {
     /// Said under a value of which only the start is here.
     fn cut_line(&self, palette: &Palette, cx: &Context<Self>) -> Option<AnyElement> {
         let cut = self.cut.as_ref()?;
-        let words: SharedString = match cut {
-            Cut::Reading => "Only its start so far. Reading the rest…".into(),
-            Cut::AskAgain => "Only its start is here. The rest needs the query run again.".into(),
-            // A shared string.
-            Cut::Gone(why) => format!("Only its start is here. {why}").into(),
-        };
+        let words = cut.words();
         let ink = match cut {
             Cut::Reading | Cut::AskAgain => palette.muted,
             Cut::Gone(_) => palette.warning,
@@ -600,20 +613,13 @@ impl PeekView {
     }
 
     fn actions(&self, palette: &Palette, cx: &Context<Self>) -> Option<AnyElement> {
-        let path = self.chosen_line().and_then(|line| line.path.as_deref());
-        let (copy_label, copy_text): (String, Option<String>) = match (&self.body, path) {
+        let path = self.chosen_line().and_then(|(d, line)| d.path(line));
+        let (copy_label, copy_text): (String, Option<String>) = match (&self.body, &path) {
             (Body::Json(_), Some(path)) => {
                 let sql = json_path(self.dialect, &self.column, path);
                 (format!("Copy path {sql}"), Some(sql))
             }
-            (Body::Json(lines), None) => {
-                let text = lines
-                    .iter()
-                    .map(|l| format!("{}{}", "  ".repeat(l.depth), l.text))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                ("Copy value".to_owned(), Some(text))
-            }
+            (Body::Json(document), None) => ("Copy value".to_owned(), Some(document.written())),
             (Body::Text(text), _) => {
                 let label = if self.cut.is_some() {
                     "Copy its start"
@@ -629,7 +635,7 @@ impl PeekView {
             && match &self.body {
                 Body::Json(_) => self
                     .chosen_line()
-                    .is_some_and(|l| l.scalar.as_ref().is_some_and(|s| s.text().is_some())),
+                    .is_some_and(|(document, line)| holds_there(document, line).is_some()),
                 Body::Text(text) => text.len() < 1024 && !text.contains('\n'),
                 Body::Null => true,
                 _ => false,
@@ -697,7 +703,7 @@ impl Render for PeekView {
                 .mono()
                 .child(text.clone())
                 .into_any_element(),
-            Body::Json(lines) => self.json(lines, palette, cx),
+            Body::Json(document) => self.json(document, palette, cx),
             Body::Row { pointed, row } => self.row(pointed, row.as_ref(), palette, cx),
             Body::Gone(why) => div()
                 .body()
@@ -705,6 +711,12 @@ impl Render for PeekView {
                 .child(why.clone())
                 .into_any_element(),
         };
+        let beside = matches!(self.body, Body::Text(_) | Body::Json(_)).then(|| {
+            icon_button("peek-beside", Icon::Sidebar, palette.muted, palette)
+                .debug_selector(|| "peek-beside".to_owned())
+                .tooltip(tip("Read it beside the rows", Some("↵")))
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(PeekEvent::Beside)))
+        });
         let actions = self.actions(palette, cx);
         let cut = self.cut_line(palette, cx);
         deferred(
@@ -715,6 +727,7 @@ impl Render for PeekView {
                     .key_context(CONTEXT)
                     .track_focus(&self.focus)
                     .on_action(cx.listener(|peek, _: &Close, _, cx| peek.close(cx)))
+                    .on_action(cx.listener(|_, _: &Beside, _, cx| cx.emit(PeekEvent::Beside)))
                     .on_mouse_down_out(cx.listener(|peek, _, _, cx| peek.close(cx)))
                     .occlude()
                     .mt(px(S1))
@@ -737,9 +750,16 @@ impl Render for PeekView {
                             .child(div().body().semibold().mono().child(self.title.clone()))
                             .child(
                                 div()
-                                    .caption()
-                                    .text_color(rgb(palette.muted))
-                                    .child(self.note.clone()),
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(S2))
+                                    .child(
+                                        div()
+                                            .caption()
+                                            .text_color(rgb(palette.muted))
+                                            .child(self.note.clone()),
+                                    )
+                                    .children(beside),
                             ),
                     )
                     .child(body)

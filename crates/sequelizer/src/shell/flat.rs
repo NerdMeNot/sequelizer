@@ -7,11 +7,13 @@ use gpui::{
     rgb,
 };
 
+use crate::assets::Icon;
 use crate::field::TextField;
 use crate::sideways::across;
 use crate::theme::Palette;
-use crate::theme::size::{FLAT_ROW, LIST_ROW, RADIUS, RADIUS_LARGE, S1, S2, S3, S4, S6};
+use crate::theme::size::{FLAT_ROW, ICON, LIST_ROW, RADIUS, RADIUS_LARGE, S1, S2, S3, S4, S6};
 use crate::theme::ty::Type as _;
+use crate::ui::icon;
 
 /// A white card on the tab's ground.
 pub(in crate::shell) fn card(palette: &Palette) -> Div {
@@ -243,6 +245,21 @@ pub(super) fn list_heading(words: impl Into<SharedString>, palette: &Palette) ->
         .small()
         .text_color(rgb(palette.muted))
         .child(words.into())
+}
+
+/// The first row of a section's list: makes one more, and says so.
+pub(super) fn begin_row(
+    id: &'static str,
+    words: &'static str,
+    palette: &Palette,
+) -> gpui::Stateful<Div> {
+    list_row(palette)
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .cursor_pointer()
+        .hover(|s| s.bg(rgb(palette.hover_side)))
+        .child(icon(Icon::Plus, ICON, palette.rail_ink))
+        .child(words)
 }
 
 /// A list with nothing in it: what it is for, in a sentence or two.

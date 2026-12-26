@@ -59,7 +59,8 @@ impl Dashboards {
         let edit = open.edit.as_deref();
         let picked = edit.is_some_and(|edit| edit.picked == Some(id));
         let heading = matches!(tile.shows, Shows::Heading(_));
-        let edge = if picked || held {
+        let landed = open.landed.as_ref().is_some_and(|(tile, _)| *tile == id);
+        let edge = if picked || held || landed {
             palette.accent
         } else if heading {
             palette.tree

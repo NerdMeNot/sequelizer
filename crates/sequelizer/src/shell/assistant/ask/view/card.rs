@@ -402,7 +402,12 @@ pub(super) fn answer(
     this: &WeakEntity<Assistant>,
     (index, name): (usize, String),
     (asking, ran): (&Asking, &Ran),
-    (dialect, about, looks): (sequelizer_sql::Dialect, Option<&Origin>, bool),
+    (dialect, about, looks, made_for): (
+        sequelizer_sql::Dialect,
+        Option<&Origin>,
+        bool,
+        Option<&SharedString>,
+    ),
     palette: &Palette,
 ) -> Div {
     let (faces, shown) = asking.faces(ran);
@@ -468,7 +473,13 @@ pub(super) fn answer(
                     Some(Origin::Query(Some(_))) => Some("Use it in the query"),
                     _ => None,
                 };
-                answer_foot(this, (index, home), (asking, ran, shown), looks, palette)
+                answer_foot(
+                    this,
+                    (index, home, made_for),
+                    (asking, ran, shown),
+                    looks,
+                    palette,
+                )
             }
         })
 }
@@ -662,22 +673,29 @@ fn face_switch(
         }))
 }
 
-/// Puts the answer on a dashboard, or leads to the one it is on.
+/// Puts the answer on a dashboard, the one it was asked for where there is
+/// one, or leads to the one it is on.
 fn put_button(
     this: &WeakEntity<Assistant>,
     index: usize,
-    board: Option<&(i64, SharedString)>,
+    (board, made_for): (Option<&(i64, SharedString)>, Option<&SharedString>),
     kept: Option<i64>,
     palette: &Palette,
-) -> impl IntoElement {
+) -> impl IntoElement + use<> {
     let put = WeakEntity::clone(this);
     let shown = board.map(|(id, _)| *id).zip(kept);
-    let (label, mark) = board.map_or_else(
-        || (SharedString::from("Add to dashboard"), Icon::Overview),
-        |(_, name)| (format!("On {name}").into(), Icon::Check),
-    );
+    let (label, mark, kind) = match (board, made_for) {
+        (Some((_, name)), _) => (format!("On {name}").into(), Icon::Check, Kind::Secondary),
+        (None, Some(name)) => (format!("Put on {name}").into(), Icon::Plus, Kind::Primary),
+        (None, None) => (
+            SharedString::from("Add to dashboard"),
+            Icon::Overview,
+            Kind::Secondary,
+        ),
+    };
     Button::new(("ask-put", index), label)
         .icon(mark)
+        .kind(kind)
         .render(palette)
         .debug_selector(move || format!("ask-put-{index}"))
         .on_click(move |_, _, cx| {
@@ -814,7 +832,7 @@ fn gauged(said: String, ink: u32) -> Div {
 /// long it took.
 fn answer_foot(
     this: &WeakEntity<Assistant>,
-    (index, home): (usize, Option<&'static str>),
+    (index, home, made_for): (usize, Option<&'static str>, Option<&SharedString>),
     (asking, ran, shown): (&Asking, &Ran, Face),
     looks: bool,
     palette: &Palette,
@@ -840,8 +858,19 @@ fn answer_foot(
     });
     // Its own place first: then a dashboard is a step further.
     let elsewhere = home.is_none();
+    let put = elsewhere.then(|| {
+        let board = asking.board.as_ref();
+        put_button(this, index, (board, made_for), kept, palette)
+    });
+    // Asked for, for a dashboard: that comes first.
+    let (first, last) = if made_for.is_some() {
+        (put, None)
+    } else {
+        (None, put)
+    };
     foot(palette)
         .children(home)
+        .children(first)
         .child(open_button(this, index, palette))
         .child(
             save_button(("ask-keep", index), kept)
@@ -861,7 +890,7 @@ fn answer_foot(
                     .ok();
                 }),
         )
-        .children(elsewhere.then(|| put_button(this, index, asking.board.as_ref(), kept, palette)))
+        .children(last)
         .child(took_said(this, index, (asking, ran, shown), looks, palette))
 }
 

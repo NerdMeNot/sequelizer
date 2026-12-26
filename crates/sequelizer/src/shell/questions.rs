@@ -52,6 +52,7 @@ use self::reader::{MOST, OFFLINE, Reader};
 use self::sheet::{Missing, Sheet};
 use super::assistant::about::{About, Origin};
 use super::dashboards::Dashboards;
+use super::dashboards::errand::MadeFor;
 use super::dashboards::window::Place;
 use super::meaning::Meaning;
 use crate::ai_switch;
@@ -97,6 +98,8 @@ pub(super) enum QuestionsEvent {
     Tell(Box<Question>),
     /// Put question `0` on dashboard `1`, or on a new one.
     Put(i64, Option<i64>),
+    /// The same, on the dashboard the person came from, and back there.
+    PutThere(i64, MadeFor),
     /// Show this dashboard.
     Dashboard(i64),
     /// Show question `0` in this connection's window.
@@ -140,6 +143,8 @@ pub(super) enum KeptFrom {
     Answer(u64),
     /// The same, on its way onto a dashboard.
     Put { turn: u64, on: Place },
+    /// The query tab of this number, the same.
+    PutQuery { number: u32, on: Place },
 }
 
 /// Which questions are listed.
@@ -283,6 +288,8 @@ pub(super) struct Questions {
     /// Room over the page for the window's bar, which says where it was
     /// opened from: set as the window is drawn.
     room: f32,
+    /// The dashboard the person came from: set as the window is drawn.
+    from: Option<MadeFor>,
     choosing: Option<Choosing>,
     open: Option<Box<Open>>,
     reader: Entity<Reader>,
@@ -349,6 +356,7 @@ impl Questions {
             shelf: Shelf::All,
             list_open: true,
             room: 0.,
+            from: None,
             choosing: None,
             open: None,
             reader,
@@ -443,6 +451,11 @@ impl Questions {
     /// Leaves room over the page for the window's bar, or takes it back.
     pub(super) const fn leave_room(&mut self, barred: bool) {
         self.room = if barred { TOOLBAR } else { 0. };
+    }
+
+    /// The dashboard the person came from, if they did.
+    pub(super) const fn comes_from(&mut self, dashboard: Option<MadeFor>) {
+        self.from = dashboard;
     }
 
     /// ⌘B hides or shows the list beside the rail.

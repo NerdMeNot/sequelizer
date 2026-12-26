@@ -17,7 +17,7 @@ use crate::theme::Palette;
 use crate::theme::size::{PAGE, RADIUS_LARGE};
 
 /// A row's place from the top.
-fn down(rows: u16) -> f32 {
+pub(super) fn down(rows: u16) -> f32 {
     f32::from(rows) * (ROW + GAP)
 }
 
@@ -42,7 +42,7 @@ fn at(spot: Spot) -> Div {
 impl Dashboards {
     /// The board as it is drawn: with what is held where it would land,
     /// and without the tiles that hide when they are empty.
-    fn arranged(open: &Open) -> (Vec<Placed>, &sequelizer_engine::dashboard::Board) {
+    pub(super) fn arranged(open: &Open) -> (Vec<Placed>, &sequelizer_engine::dashboard::Board) {
         let held = open.edit.as_ref().and_then(|edit| edit.held.as_ref());
         if let Some((next, _)) = held.and_then(|held| held.next.as_ref()) {
             return (next.placed(open.tab()), next);
@@ -70,7 +70,7 @@ impl Dashboards {
         let (placed, board) = Self::arranged(open);
         let held = open.edit.as_ref().and_then(|edit| edit.held.as_ref());
         let over = held.and_then(|held| Some((held, held.next.as_ref()?.1)));
-        let empty = placed.is_empty() && editing;
+        let empty = placed.is_empty() && open.board.on(open.tab()).next().is_none();
         let tiles = placed.iter().filter_map(|&(id, spot)| {
             let tile = board.tile(id)?;
             let is_held = over.is_some_and(|(_, held)| held == id);
@@ -109,7 +109,7 @@ impl Dashboards {
             .mr(px(-GAP))
             // Room to drop something under them all.
             .h(px(down(rows) + if editing { down(4) } else { 0. }))
-            .min_h(px(down(if editing { 11 } else { 1 })))
+            .min_h(px(down(if editing || empty { 11 } else { 1 })))
             .when(editing, |d| {
                 d.on_drag_move(cx.listener(|view, event: &DragMoveEvent<What>, _, cx| {
                     view.held_over(event, cx);
@@ -122,7 +122,7 @@ impl Dashboards {
                         .absolute()
                         .inset_0()
                         .pr(px(GAP))
-                        .child(self.empty_board(palette, cx)),
+                        .child(self.empty_board(open, palette, cx)),
                 )
             });
         let page = div()

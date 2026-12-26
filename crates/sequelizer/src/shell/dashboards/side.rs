@@ -56,6 +56,10 @@ pub(super) struct FilterForm {
 }
 
 impl Side {
+    pub(super) const fn is_open(&self) -> bool {
+        !matches!(self, Self::None)
+    }
+
     /// The tile it is about.
     pub(super) const fn tile(&self) -> Option<u32> {
         match self {
@@ -268,8 +272,13 @@ impl Dashboards {
         palette: &Palette,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        let side = match &open.edit.as_ref()?.side {
-            Side::None => return None,
+        let edit = open.edit.as_ref();
+        let side = match edit.map_or(&Side::None, |edit| &edit.side) {
+            Side::None if self.is_full() => return None,
+            Side::None => {
+                let list = self.adding_side(open.adding.as_ref()?, palette, cx);
+                return Some(list.w(px(SIDE)).flex_none().into_any_element());
+            }
             Side::Tile(form) => self.tile_side(open, form, window, palette, cx)?,
             Side::Swap { tile, find, .. } => self.swap_side(open, *tile, find, palette, cx),
             Side::Filters(form) => self.filter_side(open, form, window, palette, cx),

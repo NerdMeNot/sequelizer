@@ -14,7 +14,7 @@ use sequelizer_engine::question::{Accepts, Blank};
 
 use super::hears::{Could, could_be_on, filter_on, heard, read_by, time_of};
 use super::side::Side;
-use super::{Dashboards, Open, Picking, Pop, TILES};
+use super::{Dashboards, DashboardsEvent, Open, Picking, Pop, TILES};
 use crate::field::{FieldEvent, TextField};
 use crate::shell::assistant::about::Onto;
 use crate::shell::questions::sheet::Value;
@@ -114,10 +114,6 @@ impl Dashboards {
             open.edit = Some(Box::new(Edit::of(open.board.clone()))); // what Discard goes back to
         }
         open.pop = None;
-        self.search.update(cx, |field, cx| {
-            field.set_text("", cx);
-            field.set_placeholder("Search questions");
-        });
         self.focus.focus(window, cx);
         cx.notify();
     }
@@ -160,6 +156,7 @@ impl Dashboards {
         // One never kept has nothing to come back to.
         self.seen.extend(left.filter(|left| left.id.is_some()));
         self.edit(window, cx);
+        self.open_adding(window, cx);
         if let Some(question) = question {
             self.add(What::Question(question), window, cx);
         }
@@ -231,10 +228,13 @@ impl Dashboards {
                         // The page's own copy outlives this borrow.
                         let board = open.board.clone();
                         open.pop = None;
+                        open.adding = None;
                         open.trouble = None;
+                        if id.is_none() {
+                            cx.emit(DashboardsEvent::NewOneIs(Some(kept)));
+                        }
                         view.forget_made(made, &board, cx);
                     }
-                    view.back_to_list(cx);
                     // One deleted meanwhile is gone, not brought back.
                     let list = std::mem::take(&mut view.list);
                     view.listed(list);
@@ -248,7 +248,6 @@ impl Dashboards {
 
     /// Discard: it is as it was kept; a new one is left.
     pub(super) fn discard(&mut self, cx: &mut Context<Self>) {
-        self.back_to_list(cx);
         let Some(open) = &mut self.open else {
             return;
         };
@@ -256,9 +255,11 @@ impl Dashboards {
             return;
         };
         open.pop = None;
+        open.adding = None;
         open.trouble = None;
         if open.id.is_none() {
             self.open = None;
+            cx.emit(DashboardsEvent::NewOneIs(None));
             self.forget_made(edit.made, &Board::default(), cx);
         } else {
             open.board = edit.was;
@@ -266,13 +267,6 @@ impl Dashboards {
             self.read(cx);
         }
         cx.notify();
-    }
-
-    fn back_to_list(&self, cx: &mut Context<Self>) {
-        self.search.update(cx, |field, cx| {
-            field.set_text("", cx);
-            field.set_placeholder("Search dashboards");
-        });
     }
 
     /// Esc: the innermost thing open, a tile held first.
@@ -285,18 +279,20 @@ impl Dashboards {
             return;
         }
         let Some(edit) = &mut open.edit else {
-            self.leave_full(window);
+            if !self.close_adding(window, cx) {
+                self.leave_full(window);
+            }
             return;
         };
         if edit.held.take().is_some() {
             cx.stop_active_drag(window);
         } else if edit.naming.take().is_some() {
             self.focus.focus(window, cx);
-        } else if matches!(edit.side, Side::None) {
-            edit.picked = None;
-        } else {
+        } else if edit.side.is_open() {
             edit.side = Side::None;
             self.focus.focus(window, cx);
+        } else if edit.picked.take().is_none() {
+            self.close_adding(window, cx);
         }
     }
 
@@ -335,6 +331,10 @@ impl Dashboards {
     }
 
     pub(super) fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.editing() {
+            self.unput(cx);
+            return;
+        }
         let Some(open) = &mut self.open else {
             return;
         };
@@ -396,13 +396,12 @@ impl Dashboards {
         let Some(open) = &self.open else {
             return;
         };
-        if let What::Question(id) = what {
-            let mut tiles = open.board.tiles.iter();
-            let there = tiles.find(|tile| tile.shown().is_some_and(|s| s.question == id));
-            if let Some(tile) = there.map(|tile| tile.id) {
-                self.pick(Some(tile), cx);
-                return;
-            }
+        if let What::Question(id) = what
+            && let Some(tile) = open.board.tile_of(id)
+        {
+            self.pick(Some(tile), cx);
+            self.show_landed(tile, cx);
+            return;
         }
         // The one before stays for Undo.
         let next = self.with_new(open.board.clone(), open.tab(), what, cx);
@@ -415,6 +414,9 @@ impl Dashboards {
         let new = next.tiles.iter().map(|tile| tile.id).max();
         self.change(|_| next, None, cx);
         self.pick(new, cx);
+        if let Some(new) = new {
+            self.show_landed(new, cx);
+        }
         match what {
             What::Question(_) => {
                 // What it asks is read with the dashboards'.
@@ -460,22 +462,11 @@ impl Dashboards {
             self.pick(None, cx);
             return;
         }
-        let Some(open) = &mut self.open else {
+        let Some(open) = &self.open else {
             return;
         };
-        let Some(dashboard) = open.id else {
-            return;
-        };
-        let board = open.board.clone().without(id); // the store's own copy
-        self.keep(
-            move |store, _| store.save_dashboard(dashboard, &board),
-            |view, done, _| {
-                if let Err(reason) = done {
-                    view.trouble(reason);
-                }
-            },
-            cx,
-        );
+        let without = open.board.clone().without(id); // the page's next one
+        self.save_shown(without, false, cx);
     }
 
     /// The least tile `id` takes, by what it shows.
@@ -581,8 +572,12 @@ impl Dashboards {
                 };
                 (id, spot, open.board.clone())
             }),
-            // Not over the board yet: it isn't on it.
-            What::Question(_) | What::Heading | What::Text if over.x < px(0.) => None,
+            // Not over the board yet, which its list is beside.
+            What::Question(_) | What::Heading | What::Text
+                if over.x < px(0.) || over.x > event.bounds.size.width =>
+            {
+                None
+            }
             What::Question(_) | What::Heading | What::Text => {
                 let id = open.board.next_id();
                 let board = self.with_new(open.board.clone(), tab, what, cx);

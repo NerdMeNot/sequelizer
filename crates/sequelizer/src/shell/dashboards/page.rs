@@ -20,7 +20,7 @@ use crate::shell::flat::nothing;
 use crate::shell::questions::closer::offers_panel;
 use crate::shell::questions::sheet::source_of;
 use crate::theme::Palette;
-use crate::theme::size::{CONTROL, ICON_SMALL, PAGE, RADIUS, S1, S2, S3, S4, S6, TIGHT};
+use crate::theme::size::{CONTROL, HAIR, ICON_SMALL, PAGE, RADIUS, S1, S2, S3, S4, S6, TIGHT};
 use crate::theme::ty::{LH_HEADING, Type as _};
 use crate::ui::{Button, Kind, icon, icon_button, menu_panel, menu_row, menu_rule, tip};
 use crate::units;
@@ -37,29 +37,46 @@ impl Dashboards {
             Some(edit) => Self::edit_head(open, edit, palette, cx),
             None => self.head(open, window, palette, cx),
         };
+        // The head keeps its whole width: a panel beside the board never
+        // squeezes the filters.
         div()
             .size_full()
             .flex()
+            .flex_col()
+            .child(head)
+            .children(self.pop(|pop| matches!(pop, Pop::Offers(..)), window, palette, cx))
+            .children(open.trouble.as_ref().map(|why| {
+                div()
+                    .flex_none()
+                    .px(px(PAGE))
+                    .pb(px(S2))
+                    .text_color(rgb(palette.danger))
+                    .child(why.clone()) // a cheap shared string
+            }))
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
-                    .h_full()
+                    .min_h_0()
                     .flex()
-                    .flex_col()
-                    .child(head)
-                    .children(self.pop(|pop| matches!(pop, Pop::Offers(..)), window, palette, cx))
-                    .children(open.trouble.as_ref().map(|why| {
+                    .child(
                         div()
-                            .px(px(PAGE))
-                            .pb(px(S2))
-                            .text_color(rgb(palette.danger))
-                            .child(why.clone()) // a cheap shared string
-                    }))
-                    .children(self.tab_strip(open, window, palette, cx))
-                    .child(self.board(open, window, palette, cx)),
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .children(self.tab_strip(open, window, palette, cx))
+                            .child(self.board(open, window, palette, cx)),
+                    )
+                    .children(self.side(open, window, palette, cx).map(|side| {
+                        div()
+                            .flex_none()
+                            .h_full()
+                            .border_t_1()
+                            .border_color(rgb(palette.border))
+                            .child(side)
+                    })),
             )
-            .children(self.side(open, window, palette, cx))
             .into_any_element()
     }
 
@@ -173,24 +190,45 @@ impl Dashboards {
                 )
             })
             .when(!full, |d| {
-                d.child(
-                    Button::new("dashboard-edit", "Edit")
-                        .icon(Icon::Edit)
-                        .render(palette)
-                        .debug_selector(|| "dashboard-edit".to_owned())
-                        .on_click(cx.listener(|view, _, window, cx| view.edit(window, cx))),
-                )
-                .child(self.more_button(window, palette, cx))
+                d.child(Self::add_button(palette, cx))
+                    .child(
+                        Button::new("dashboard-edit", "Edit")
+                            .icon(Icon::Edit)
+                            .render(palette)
+                            .debug_selector(|| "dashboard-edit".to_owned())
+                            .on_click(cx.listener(|view, _, window, cx| view.edit(window, cx))),
+                    )
+                    .child(self.more_button(window, palette, cx))
             })
+    }
+
+    /// Opens the questions beside the board, to be put on it.
+    fn add_button(palette: &Palette, cx: &Context<Self>) -> Stateful<Div> {
+        Button::new("dashboard-add", "Add")
+            .icon(Icon::Plus)
+            .render(palette)
+            .debug_selector(|| "dashboard-add".to_owned())
+            .tooltip(tip("Put a question on this dashboard", None))
+            .on_click(cx.listener(|view, _, window, cx| view.toggle_adding(window, cx)))
     }
 
     fn edit_head(open: &Open, edit: &Edit, palette: &Palette, cx: &Context<Self>) -> Div {
         let name = match &edit.naming {
             // An entity handle is a cheap reference.
             Some((Named::Board, field, _)) => div()
+                .relative()
                 .w(px(280.))
                 .h(px(LH_HEADING))
-                .child(div().mt(px(-4.)).child(field.clone()))
+                // Taller than the name: laid over it, up to the words under
+                // it, which stay where they are.
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(LH_HEADING - CONTROL - HAIR))
+                        .left_0()
+                        .right_0()
+                        .child(field.clone()),
+                )
                 .into_any_element(),
             _ => div()
                 .id("dashboard-name")
@@ -227,6 +265,7 @@ impl Dashboards {
                         })),
                 )
             })
+            .child(Self::add_button(palette, cx))
             .child(
                 Button::new("dashboard-filters", "Filters")
                     .icon(Icon::Funnel)
@@ -320,8 +359,20 @@ impl Dashboards {
         .into_any_element()
     }
 
-    /// What stands on a new one: how to begin.
-    pub(super) fn empty_board(&self, palette: &Palette, cx: &Context<Self>) -> Div {
+    /// What stands on one with nothing on it: how to begin.
+    pub(super) fn empty_board(&self, open: &Open, palette: &Palette, cx: &Context<Self>) -> Div {
+        let listed = open.adding.is_some();
+        let (title, said) = match (listed, open.edit.is_some()) {
+            (true, true) => (
+                "Drag a question here",
+                "Or press one in the list. It finds its own place, and you can move it after.",
+            ),
+            (true, false) => ("Press a question in the list", "It finds its own place."),
+            (false, _) => (
+                "Nothing here yet",
+                "Put on a question you have, or make a new one.",
+            ),
+        };
         div()
             .size_full()
             .min_h(px(420.))
@@ -334,28 +385,35 @@ impl Dashboards {
             .border_1()
             .border_dashed()
             .border_color(rgb(palette.strong))
-            .child(div().title().child("Drag a question here"))
-            .child(div().text_color(rgb(palette.muted)).child(
-                "Or press one on the left. It finds its own place, and you can move it after.",
-            ))
+            .child(div().title().child(title))
+            .child(div().text_color(rgb(palette.muted)).child(said))
             .child(
                 div()
                     .flex()
                     .gap(px(S2))
+                    .when(!listed, |d| {
+                        d.child(
+                            Button::new("empty-add", "Add a question")
+                                .kind(Kind::Primary)
+                                .icon(Icon::Plus)
+                                .render(palette)
+                                .on_click(cx.listener(|view, _, window, cx| {
+                                    view.open_adding(window, cx);
+                                })),
+                        )
+                    })
                     .child(
                         Button::new("empty-query", "Write a query")
                             .icon(Icon::Code)
                             .render(palette)
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(DashboardsEvent::Write))),
+                            .on_click(cx.listener(|view, _, _, cx| view.make_one(false, cx))),
                     )
                     .when(self.ai_on(cx), |d| {
                         d.child(
-                            Button::new("empty-ask", "Ask for a first version")
+                            Button::new("empty-ask", "Ask for it")
                                 .icon(Icon::Chat)
                                 .render(palette)
-                                .on_click(
-                                    cx.listener(|_, _, _, cx| cx.emit(DashboardsEvent::Ask(None))),
-                                ),
+                                .on_click(cx.listener(|view, _, _, cx| view.make_one(true, cx))),
                         )
                     }),
             )

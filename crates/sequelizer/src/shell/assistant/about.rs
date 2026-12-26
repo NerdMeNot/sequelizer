@@ -12,6 +12,7 @@ use sequelizer_store::{AboutFrom, ThreadAbout};
 
 use super::{Assistant, AssistantEvent, Turn};
 use crate::assets::Icon;
+use crate::shell::dashboards::errand::MadeFor;
 use crate::theme::Palette;
 use crate::theme::size::{ICON, RADIUS_LARGE, S2, S3};
 use crate::theme::ty::Type as _;
@@ -158,6 +159,21 @@ impl Assistant {
     /// What the next question is about, while it is being written.
     pub const fn about_next(&self) -> Option<&Rc<About>> {
         self.about.as_ref()
+    }
+
+    /// The dashboard the conversation is for: its answers go there in one
+    /// press.
+    pub(in crate::shell) const fn made_for(&self) -> Option<&(MadeFor, SharedString)> {
+        self.made_for.as_ref()
+    }
+
+    pub(in crate::shell) fn set_made_for(
+        &mut self,
+        made_for: Option<(MadeFor, SharedString)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.made_for = made_for;
+        cx.notify();
     }
 
     pub fn set_about(&mut self, about: Option<About>, cx: &mut Context<Self>) {

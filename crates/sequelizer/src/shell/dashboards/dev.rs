@@ -1,7 +1,8 @@
 //! `SEQUELIZER_DEV_DASHBOARD=<step>;<step>…` walks Dashboards for
 //! screenshots, a step each time nothing is being read. For development,
 //! never in normal use. The steps: `open:<name>`, `new`, `make:<table>` (one made from it),
-//! `name:<name>`,
+//! `start` (what a new one starts from), `name:<name>`, `adding` (the questions beside it),
+//! `write` and `ask` (one that isn't there yet),
 //! `put:<question>`, `heading`, `text`, `edit`, `pick:<tile>`,
 //! `move:<tile>=<x>,<y>,<w>,<h>`, `gear:<tile>`, `swap:<tile>`, `filters`, `filter:<name>`, `add`,
 //! `on:<schema.table.column>` (a new filter on it), `date`,
@@ -42,7 +43,7 @@ impl Dashboards {
             .open
             .as_ref()
             .is_some_and(|open| open.reading.is_some())
-            || self.making.is_some();
+            || self.making.is_reading();
         let ready = self.loaded && !reading && !self.source.catalog.tables().is_empty();
         if self.dev.is_empty() || !ready {
             return;
@@ -84,10 +85,14 @@ impl Dashboards {
                     edit.naming = None;
                 }
             }
+            "adding" => self.toggle_adding(window, cx),
+            "write" => self.make_one(false, cx),
+            "ask" => self.make_one(true, cx),
+            "start" => self.making = super::Making::Picking,
             "put" => {
                 let mut all = self.questions.read(cx).all().iter();
                 if let Some(id) = all.find(|q| *q.name == *of).map(|q| q.id) {
-                    self.add(What::Question(id), window, cx);
+                    self.put_question(id, window, cx);
                 }
             }
             "heading" => self.add(What::Heading, window, cx),

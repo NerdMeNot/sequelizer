@@ -6,9 +6,11 @@
 //! opens a dashboard or refreshes it, and then only the tiles whose SQL
 //! isn't answered yet, through the session Questions reads with.
 
+mod adding;
 mod dev;
 mod drill;
 mod edit;
+pub(super) mod errand;
 mod grid;
 pub(super) mod hears;
 mod list;
@@ -36,7 +38,9 @@ use sequelizer_engine::dashboard::{Board, Shown, Tile};
 use sequelizer_engine::question::{Accepts, Asks, Step};
 use sequelizer_store::{Dashboard, KeptAs, Question, Scope};
 
+use self::adding::Adding;
 use self::edit::Edit;
+use self::errand::MadeFor;
 use self::hears::{Heard, heard};
 use self::present::Full;
 use super::assistant::about::{About, OnBoard, Onto, Origin};
@@ -100,12 +104,16 @@ pub(super) enum DashboardsEvent {
         /// How long its answer took, where the tile shows one.
         took: Option<Duration>,
     },
-    /// A new conversation, about this tile where there is one.
+    /// A new conversation about this tile.
     Ask(Option<Box<About>>),
     /// A question's own page; `true` to change it there.
     Question(i64, bool),
-    /// An empty query tab, to write one in.
-    Write,
+    /// An empty query tab, to write one in for this dashboard.
+    Write(MadeFor),
+    /// A new conversation, to ask for one for this dashboard.
+    AskFor(MadeFor),
+    /// The one being made was kept as this one, or left.
+    NewOneIs(Option<i64>),
     /// A tile's answer looked into, in Questions, with the way back here.
     Look(Box<LookedInto>),
 }
@@ -199,6 +207,23 @@ struct Picking {
     _events: Subscription,
 }
 
+/// A new dashboard, before there is one.
+enum Making {
+    No,
+    /// "New dashboard" is pressed: what to start from is being picked.
+    Picking,
+    /// Its table is being looked at.
+    Reading {
+        _task: Task<()>,
+    },
+}
+
+impl Making {
+    const fn is_reading(&self) -> bool {
+        matches!(self, Self::Reading { .. })
+    }
+}
+
 /// The dashboard on its page.
 struct Open {
     /// None for one not kept yet.
@@ -213,6 +238,12 @@ struct Open {
     /// Read again every so many minutes, while it is looked at.
     every: Option<(u32, Task<()>)>,
     edit: Option<Box<Edit>>,
+    /// The questions to put on it, listed beside it.
+    adding: Option<Adding>,
+    /// The tile put on or looked for just now, ringed for a moment.
+    landed: Option<(u32, Task<()>)>,
+    /// How many times it is being kept: meanwhile the store's own is older.
+    saving: usize,
     answers: Vec<TileAnswer>,
     /// Being read now; what was shown stays until it comes.
     reading: Option<Task<()>>,
@@ -250,7 +281,7 @@ pub(super) struct Dashboards {
     /// be looking.
     drawn: Option<Instant>,
     /// One being made from a table.
-    making: Option<Task<()>>,
+    making: Making,
     full: Full,
     /// `SEQUELIZER_DEV_DASHBOARD`'s steps still to take, the next last.
     dev: Vec<String>,
@@ -284,7 +315,6 @@ impl Dashboards {
         });
         let events = cx.subscribe(&search, |view, _, event: &FieldEvent, cx| {
             if let FieldEvent::Submit = event
-                && !view.editing()
                 && let Some(id) = view.found(cx).first().map(|d| d.id)
             {
                 view.show(id, cx);
@@ -309,7 +339,7 @@ impl Dashboards {
             source: Source::default(),
             scroll: ScrollHandle::new(),
             drawn: None,
-            making: None,
+            making: Making::No,
             full: Full::No,
             dev: dev::steps(),
             _search_events: events,
@@ -486,7 +516,7 @@ impl Dashboards {
     fn listed(&mut self, list: Vec<Dashboard>) {
         self.list = list;
         let current = |open: &mut Open| {
-            if open.edit.is_some() {
+            if open.edit.is_some() || open.saving > 0 {
                 return true;
             }
             let kept = self.list.iter().find(|d| Some(d.id) == open.id);
@@ -560,12 +590,21 @@ impl Dashboards {
             self.questions_listed(cx);
             return;
         }
+        if let Some(open) = self.open.as_ref().filter(|open| open.id == Some(id)) {
+            // The page's own, which may be newer than the list's.
+            let next = self.with_by(open.board.clone(), open.tab(), question, by, cx);
+            self.save_shown(next, false, cx);
+            return;
+        }
         let Some(kept) = self.list.iter().find(|d| d.id == id) else {
             return;
         };
         // On the page a person sees next, where it was opened here.
-        let mut opened = self.open.iter().chain(&self.seen);
-        let tab = opened.find(|o| o.id == Some(id)).map_or(0, |o| o.page);
+        let tab = self
+            .seen
+            .iter()
+            .find(|o| o.id == Some(id))
+            .map_or(0, |o| o.page);
         // The store's own copy.
         let board = self.with_by(kept.board.clone(), tab, question, by, cx);
         self.keep(
@@ -1044,6 +1083,9 @@ impl Open {
             by: None,
             every: None,
             edit: None,
+            adding: None,
+            landed: None,
+            saving: 0,
             answers: Vec::new(),
             reading: None,
             awaited: Vec::new(),
@@ -1106,7 +1148,7 @@ impl Render for Dashboards {
             None => self.no_page(palette, cx),
         };
         let beside = (self.list_open && !self.is_full())
-            .then(|| self.beside(palette, cx))
+            .then(|| self.beside(window, palette, cx))
             .flatten();
         div()
             .key_context(CONTEXT)

@@ -14,11 +14,11 @@ use super::{Choosing, Questions, QuestionsEvent, Shelf};
 use crate::assets::Icon;
 use crate::field::{FieldEvent, TextField};
 use crate::shell::filters::holds;
-use crate::shell::flat::{list_heading, list_row, nothing};
+use crate::shell::flat::{begin_row, list_heading, list_row, nothing};
 use crate::theme::Palette;
 use crate::theme::size::{ICON, PAGE, RADIUS_LARGE, S1, S2, S3, S4};
 use crate::theme::ty::Type as _;
-use crate::ui::{Button, Kind, icon, icon_button, popover_shadow, tip};
+use crate::ui::{Button, Kind, icon, icon_button, popover_shadow};
 use crate::units;
 
 /// The most tables listed to start from: more are found by typing.
@@ -149,16 +149,14 @@ impl Questions {
                     .px(px(S2))
                     .pt(px(S3))
                     .pb(px(S1))
-                    .flex()
-                    .items_center()
-                    .gap(px(S1))
                     // An entity handle is a cheap reference.
-                    .child(div().flex_1().min_w_0().child(self.search.clone()))
-                    .child(
-                        icon_button("question-new", Icon::Plus, palette.muted, palette)
-                            .tooltip(tip("New question", None))
-                            .on_click(cx.listener(|view, _, _, cx| view.choose_new(cx))),
-                    ),
+                    .child(self.search.clone()),
+            )
+            .child(
+                div().flex_none().px(px(S2)).child(
+                    begin_row("question-new", "New question", palette)
+                        .on_click(cx.listener(|view, _, _, cx| view.choose_new(cx))),
+                ),
             )
             .child(
                 div()

@@ -294,7 +294,7 @@ impl Dashboards {
     }
 
     /// Another like it, shown; the questions on both are the same ones.
-    fn duplicate(&self, cx: &Context<Self>) {
+    pub(super) fn duplicate(&self, cx: &Context<Self>) {
         let Some(open) = &self.open else {
             return;
         };

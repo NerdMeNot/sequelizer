@@ -191,6 +191,7 @@ impl Shell {
                 self.show_question_sheet(sheet, KeptFrom::Questions, window, cx);
             }
             QuestionsEvent::Put(id, on) => self.put_question(*id, &(*on).into(), window, cx),
+            QuestionsEvent::PutThere(id, on) => self.put_there(*id, *on, window, cx),
             QuestionsEvent::Elsewhere(id, saved) => {
                 // Opened once this is drawn.
                 let (saved, then) = (saved.id, Then::See(Pending::Question(*id)));
@@ -201,7 +202,7 @@ impl Shell {
             QuestionsEvent::Kept(id, folder, from) => {
                 self.question_kept(*id, folder, from, cx);
                 self.read_uses(cx);
-                if let KeptFrom::Put { on, .. } = from {
+                if let KeptFrom::Put { on, .. } | KeptFrom::PutQuery { on, .. } = from {
                     self.put_question(*id, on, window, cx);
                 }
             }
@@ -217,6 +218,7 @@ impl Shell {
                     tab.is_question(id, Rc::clone(places), cx);
                 }
             }
+            KeptFrom::PutQuery { number, .. } => self.tab_is_question(*number, id, cx),
             KeptFrom::Table(view) => {
                 view.update(cx, |view, cx| view.set_question(Some(id), cx))
                     // Its tab closed meanwhile.

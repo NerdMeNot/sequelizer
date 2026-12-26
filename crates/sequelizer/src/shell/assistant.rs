@@ -72,6 +72,7 @@ use crate::windows;
 use unset::Unset;
 
 use self::about::{About, Onto};
+use super::dashboards::errand::MadeFor;
 use super::meaning::fit::{self, Fitted, Unasked, fitted};
 use super::questions::reader::Reader;
 
@@ -570,6 +571,8 @@ pub struct Assistant {
     queued: Option<Queued>,
     /// What the next question is about.
     about: Option<Rc<About>>,
+    /// The dashboard the conversation was started for, and its name.
+    made_for: Option<(MadeFor, SharedString)>,
     /// It is asked on the side.
     aside: bool,
     /// The menu open over an answer that was pressed.
@@ -686,6 +689,7 @@ impl Assistant {
             whole: Arc::default(),
             tables: Tables::Reading,
             queued: None,
+            made_for: None,
             about: None,
             aside: false,
             listed_newest: None,
@@ -1085,6 +1089,7 @@ impl Assistant {
     /// still waiting goes back to the question box.
     fn leave(&mut self, cx: &mut Context<Self>) {
         self.about = None;
+        self.made_for = None;
         if let Some(waiting) = self.queued.take() {
             // Of a changed query, its SQL: that is what they wrote.
             let words = waiting

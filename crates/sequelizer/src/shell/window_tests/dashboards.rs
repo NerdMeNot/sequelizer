@@ -84,6 +84,12 @@ fn drag(selector: &'static str, by: (f32, f32), cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
+/// "New dashboard", from nothing.
+fn new_blank(cx: &mut VisualTestContext) {
+    click("dashboard-new", cx);
+    click("new-blank", cx);
+}
+
 const BIG: &str = "SELECT status, count(*) FROM sales.refunds \
                    WHERE amount >= :at_least GROUP BY 1 ORDER BY 1";
 const ALL: &str = "SELECT id, amount FROM sales.refunds ORDER BY id";
@@ -104,7 +110,7 @@ fn a_dashboard_is_made_arranged_and_filtered(cx: &mut TestAppContext) {
     assert_eq!(ids, (1, 2), "the rows pressed below");
 
     click("rail-dashboards", cx);
-    click("dashboard-new", cx);
+    new_blank(cx);
     cx.simulate_input("Returns");
     click("put-1", cx);
     click("put-2", cx);
@@ -162,6 +168,193 @@ fn a_dashboard_is_made_arranged_and_filtered(cx: &mut TestAppContext) {
         view.read_with(cx, |view, _| view.all()[0].board.tiles.len() == 1)
     });
     assert_eq!(questions.read_with(cx, |view, _| view.all().len()), 2);
+}
+
+/// A question goes on the dashboard being looked at from the panel beside
+/// it: at once, one after another, with no editing, and is taken back where
+/// it was pressed. The list at the left goes on showing the dashboards.
+#[gpui::test]
+fn questions_are_put_on_without_editing(cx: &mut TestAppContext) {
+    let (shell, _sent, cx) = shop_converse("sqz_window_dash_add", cx);
+    let (questions, view) = views(&shell, cx);
+    click("rail-questions", cx);
+    for (sql, name) in [(ALL, "One"), (BIG, "Two"), ("SELECT 3 AS three", "Three")] {
+        keep(&questions, sql, name, cx);
+    }
+    click("rail-dashboards", cx);
+    new_blank(cx);
+    cx.simulate_input("Returns");
+    click("put-1", cx);
+    click("dashboard-done", cx);
+    until(cx, "it to be kept", |cx| {
+        view.read_with(cx, |view, _| view.all().len() == 1 && !view.editing())
+    });
+    read(&view, 1, cx);
+    assert!(cx.debug_bounds("adding").is_none(), "Done closes the panel");
+
+    click("dashboard-add", cx);
+    assert!(cx.debug_bounds("dashboard-1").is_some());
+    assert!(cx.debug_bounds("tile-1").is_some(), "it stays in view");
+    // Pressed before the first is kept: neither is lost.
+    view.update_in(cx, |view, window, cx| {
+        view.dev_take("put", "Two", window, cx);
+        view.dev_take("put", "Three", window, cx);
+        assert!(!view.editing());
+    });
+    let kept = |cx: &mut VisualTestContext, tiles| {
+        until(cx, "it to be kept", |cx| {
+            view.read_with(cx, |view, _| view.all()[0].board.tiles.len() == tiles)
+        });
+    };
+    kept(cx, 3);
+    assert_eq!(read(&view, 3, cx).len(), 3, "each new one is read");
+    // One on it already is shown, never put on twice.
+    click("put-1", cx);
+    assert!(cx.debug_bounds("unput-1").is_none(), "not put on here");
+    click("unput-3", cx);
+    kept(cx, 2);
+    assert!(cx.debug_bounds("tile-3").is_none());
+    assert!(cx.debug_bounds("unput-3").is_none());
+
+    // Typed, the first found that isn't on it goes on; esc closes.
+    cx.simulate_input("three");
+    cx.simulate_keystrokes("enter");
+    kept(cx, 3);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("adding").is_none());
+
+    // Another like it, from the list.
+    click("dashboard-new", cx);
+    click("new-copy", cx);
+    until(cx, "the copy", |cx| {
+        view.read_with(cx, |view, _| view.shown() == Some(2))
+    });
+}
+
+/// Puts a query in the tab in front and runs it.
+fn run_query(shell: &Entity<Shell>, sql: &str, cx: &mut VisualTestContext) {
+    shell.update(cx, |s, cx| {
+        let editor = Entity::clone(&s.active_tab().unwrap().editor);
+        editor.update(cx, |editor, cx| editor.replace_all(sql, cx));
+    });
+    cx.run_until_parked();
+    click("run", cx);
+    until(cx, "its rows", |cx| {
+        shell.read_with(cx, |s, cx| {
+            let tab = s.active_tab().unwrap();
+            tab.running.is_none() && tab.shown().read(cx).columns().is_some()
+        })
+    });
+    cx.run_until_parked();
+}
+
+/// A query written for a dashboard goes on it in one press, which leads
+/// back there: for one kept, and for one still being made.
+#[gpui::test]
+fn a_query_written_for_a_dashboard_goes_back_on_it(cx: &mut TestAppContext) {
+    let (shell, _sent, cx) = shop_converse("sqz_window_dash_write", cx);
+    let (questions, view) = views(&shell, cx);
+    let shows = |cx: &mut VisualTestContext| shell.read_with(cx, |s, _| s.dashboards_shown());
+    click("rail-dashboards", cx);
+    new_blank(cx);
+    cx.simulate_input("Returns");
+    click("put-query", cx);
+    assert!(!shows(cx));
+    // Nothing to put on it yet.
+    click("made-for-put", cx);
+    assert!(!shows(cx));
+    run_query(&shell, "SELECT status FROM sales.refunds", cx);
+    click("made-for-put", cx);
+    until(cx, "the way back", |cx| shows(cx));
+    assert_eq!(read(&view, 1, cx).len(), 1);
+    assert!(view.read_with(cx, |view, _| view.editing()));
+
+    // Started before Done, it goes on the one that was kept.
+    click("put-query", cx);
+    click("rail-dashboards", cx);
+    click("dashboard-done", cx);
+    until(cx, "it to be kept", |cx| {
+        view.read_with(cx, |view, _| view.all().len() == 1 && !view.editing())
+    });
+    click("rail-query", cx);
+    run_query(&shell, "SELECT amount FROM sales.refunds", cx);
+    click("made-for-put", cx);
+    until(cx, "it on the kept one", |cx| {
+        view.read_with(cx, |view, _| view.all()[0].board.tiles.len() == 2)
+    });
+    assert!(shows(cx));
+    assert!(!view.read_with(cx, |view, _| view.editing()));
+    read(&view, 2, cx);
+    assert_eq!(questions.read_with(cx, |view, _| view.all().len()), 2);
+    click("rail-query", cx);
+    assert!(cx.debug_bounds("made-for-put").is_none(), "done with");
+
+    // One left behind takes what was started for it along.
+    click("rail-dashboards", cx);
+    new_blank(cx);
+    click("put-query", cx);
+    assert!(cx.debug_bounds("made-for-put").is_some());
+    click("rail-dashboards", cx);
+    click("dashboard-discard", cx);
+    click("rail-query", cx);
+    assert!(cx.debug_bounds("made-for-put").is_none());
+}
+
+/// Asked for from a dashboard, an answer goes on that one in one press; so
+/// does a question gone to from there.
+#[gpui::test]
+fn what_is_asked_for_a_dashboard_goes_back_on_it(cx: &mut TestAppContext) {
+    let (shell, _sent, cx) = shop_converse("sqz_window_dash_askfor", cx);
+    let (questions, view) = views(&shell, cx);
+    let shows = |cx: &mut VisualTestContext| shell.read_with(cx, |s, _| s.dashboards_shown());
+    click("rail-questions", cx);
+    keep(&questions, ALL, "First", cx);
+    keep(&questions, BIG, "Second", cx);
+    assert!(cx.debug_bounds("question-there").is_none(), "from nowhere");
+    click("rail-dashboards", cx);
+    new_blank(cx);
+    cx.simulate_input("Returns");
+    click("put-1", cx);
+    click("dashboard-done", cx);
+    until(cx, "it to be kept", |cx| {
+        view.read_with(cx, |view, _| view.all().len() == 1 && !view.editing())
+    });
+
+    // The second is the question left open.
+    click("rail-questions", cx);
+    click("question-there", cx);
+    assert!(shows(cx));
+    read(&view, 2, cx);
+    click("rail-questions", cx);
+    assert!(cx.debug_bounds("question-there").is_none(), "on it already");
+
+    click("rail-dashboards", cx);
+    click("dashboard-add", cx);
+    click("put-ask", cx);
+    assert!(cx.debug_bounds("detach-For Returns").is_some());
+    asks(&shell, "How much sales?", cx);
+    let assistant = shell.read_with(cx, |s, _| Entity::clone(&s.assistant));
+    until(cx, "the query", |cx| {
+        assistant.read_with(cx, |a, _| !a.busy())
+    });
+    assistant.update(cx, crate::shell::assistant::Assistant::run_asked);
+    until(cx, "its card", |cx| cx.debug_bounds("ask-put-0").is_some());
+    until(cx, "the end", |cx| {
+        assistant.read_with(cx, |a, _| !a.busy())
+    });
+    click("ask-put-0", cx);
+    until(cx, "the way back", |cx| shows(cx));
+    until(cx, "it on the dashboard", |cx| {
+        view.read_with(cx, |view, _| view.all()[0].board.tiles.len() == 3)
+    });
+    read(&view, 3, cx);
+
+    // Another conversation isn't for it.
+    click("rail-converse", cx);
+    assistant.update(cx, crate::shell::assistant::Assistant::forget);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("detach-For Returns").is_none());
 }
 
 /// Discard leaves a dashboard as it was, and another one waits for the
@@ -349,7 +542,7 @@ fn a_tile_filters_the_others_and_is_looked_into(cx: &mut TestAppContext) {
     keep_drawn(&questions, EACH, "By status", cx);
     keep(&questions, ONE, "One status", cx);
     click("rail-dashboards", cx);
-    click("dashboard-new", cx);
+    new_blank(cx);
     cx.simulate_input("Returns");
     click("put-1", cx);
     click("put-2", cx);
@@ -413,7 +606,7 @@ fn a_filter_on_a_column_reaches_every_tile_that_has_it(cx: &mut TestAppContext) 
         keep(&questions, sql, name, cx);
     }
     click("rail-dashboards", cx);
-    click("dashboard-new", cx);
+    new_blank(cx);
     cx.simulate_input("Returns");
     for put in ["put-1", "put-2", "put-3"] {
         click(put, cx);
@@ -499,7 +692,7 @@ fn a_filter_takes_part_of_a_text(cx: &mut TestAppContext) {
     click("rail-questions", cx);
     keep(&questions, NOTES, "Notes", cx);
     click("rail-dashboards", cx);
-    click("dashboard-new", cx);
+    new_blank(cx);
     cx.simulate_input("Orders");
     click("put-1", cx);
     let all = read(&view, 1, cx);
@@ -539,7 +732,7 @@ fn a_dashboard_is_gathered_shown_whole_and_duplicated(cx: &mut TestAppContext) {
     keep(&questions, DAILY, "Daily", cx);
     keep(&questions, ALL, "All of them", cx);
     click("rail-dashboards", cx);
-    click("dashboard-new", cx);
+    new_blank(cx);
     cx.simulate_input("Returns");
     click("put-1", cx);
     click("put-2", cx);
@@ -585,7 +778,7 @@ fn a_dashboard_has_pages_and_reads_only_the_one_shown(cx: &mut TestAppContext) {
     keep(&questions, "SELECT 1 AS one", "One", cx);
     keep(&questions, ALL, "All of them", cx);
     click("rail-dashboards", cx);
-    click("dashboard-new", cx);
+    new_blank(cx);
     cx.simulate_input("Returns");
     click("put-1", cx);
     click("put-2", cx);
@@ -744,7 +937,7 @@ fn a_month_pointed_at_is_lit_on_every_tile(cx: &mut TestAppContext) {
     keep_drawn(&questions, COUNTED, "By month", cx);
     keep_drawn(&questions, LARGEST, "Largest", cx);
     click("rail-dashboards", cx);
-    click("dashboard-new", cx);
+    new_blank(cx);
     click("put-1", cx);
     click("put-2", cx);
     read(&view, 2, cx);

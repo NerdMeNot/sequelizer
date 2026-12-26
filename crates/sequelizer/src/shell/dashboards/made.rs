@@ -11,7 +11,7 @@ use sequelizer_engine::question::{Accepts, Blank, CameFrom, Step, called};
 use sequelizer_sql::begin::{Begin, Starts};
 use sequelizer_store::NewQuestion;
 
-use super::{Dashboards, Open};
+use super::{Dashboards, Making, Open};
 use crate::assets::Icon;
 use crate::shell::questions::{answer_of, today};
 use crate::theme::Palette;
@@ -20,7 +20,7 @@ use crate::theme::ty::Type as _;
 use crate::ui::icon;
 
 /// The most tables offered to start from.
-const OFFERED: usize = 4;
+pub(super) const OFFERED: usize = 4;
 /// Above this many rows a table isn't looked at first: that reads it whole.
 const LOOKED: u64 = 5_000_000;
 /// How many of its answers an offer names.
@@ -86,7 +86,7 @@ impl Dashboards {
         if begins.is_empty() {
             return None;
         }
-        let making = self.making.is_some();
+        let making = self.making.is_reading();
         let cards = begins.into_iter().enumerate().map(|(at, begin)| {
             let asked = begin.dashboard(self.source.dialect, Step::Month);
             let mut names = asked.iter().map(|starts| &*starts.name).skip(1);
@@ -133,7 +133,7 @@ impl Dashboards {
     /// Makes one from a table, its time gathered so its shape shows, and
     /// opens it to be changed.
     pub(super) fn make(&mut self, begin: &Begin, window: &Window, cx: &mut Context<Self>) {
-        if self.making.is_some() || self.must_finish(cx) {
+        if self.making.is_reading() || self.must_finish(cx) {
             return;
         }
         let dialect = self.source.dialect;
@@ -148,7 +148,7 @@ impl Dashboards {
         let reader = self.reader.downgrade();
         let begin = begin.clone(); // the reading outlives the press
         let name = called(&table.table);
-        self.making = Some(cx.spawn_in(window, async move |view, cx| {
+        let task = cx.spawn_in(window, async move |view, cx| {
             let read = match look {
                 Some(sql) => answer_of(&reader, &sql, None, 1, cx).await.ok(),
                 None => None,
@@ -159,7 +159,8 @@ impl Dashboards {
             view.update_in(cx, |view, _, cx| view.keep_made(name, made, cx))
                 // The window closed meanwhile.
                 .ok();
-        }));
+        });
+        self.making = Making::Reading { _task: task };
         cx.notify();
     }
 
@@ -190,7 +191,7 @@ impl Dashboards {
                     .collect::<sequelizer_store::Result<Vec<i64>>>()
             },
             move |view, done, cx| {
-                view.making = None;
+                view.making = Making::No;
                 let made = match done {
                     Ok(made) => made,
                     Err(reason) => {

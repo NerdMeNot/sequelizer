@@ -453,11 +453,22 @@ impl ConverseView {
                 },
             ))
         });
-        let chips = (!self.attached.is_empty() || about.is_some()).then(|| {
+        let made_for = assistant.made_for().map(|(_, name)| {
+            let said = format!("For {name}");
+            attached(Icon::Overview, palette.muted, said, palette).on_click(cx.listener(
+                |view, _, _, cx| {
+                    view.assistant
+                        .update(cx, |assistant, cx| assistant.set_made_for(None, cx));
+                },
+            ))
+        });
+        let any = !self.attached.is_empty() || about.is_some() || made_for.is_some();
+        let chips = any.then(|| {
             div()
                 .flex()
                 .flex_wrap()
                 .gap(px(S1))
+                .children(made_for)
                 .children(about)
                 .children(tables)
         });

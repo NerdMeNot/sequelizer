@@ -1,22 +1,25 @@
-//! Beside the rail: the dashboards, or while one is being changed the
-//! questions that can be put on it.
+//! Beside the rail: the dashboards, always, and a new one.
 
 use gpui::{
-    AnyElement, App, Context, IntoElement, ParentElement, Render, Styled, Window, div, prelude::*,
-    px, rgb,
+    AnyElement, App, Context, IntoElement, ParentElement, Render, Styled, Window, anchored,
+    deferred, div, prelude::*, px, rgb,
 };
 use sequelizer_store::Dashboard;
 
 use super::edit::What;
-use super::side::question_row;
-use super::{Dashboards, DashboardsEvent};
+use super::made::OFFERED;
+use super::side::SIDE;
+use super::{Dashboards, Making};
 use crate::assets::Icon;
 use crate::shell::filters::holds;
-use crate::shell::flat::{list_empty, list_heading, list_row};
+use crate::shell::flat::{begin_row, list_empty, list_heading, list_row};
 use crate::theme::Palette;
-use crate::theme::size::{ICON, S1, S2, S3};
+use crate::theme::size::{ICON, LIST, RAIL, S1, S2, S3};
 use crate::theme::ty::Type as _;
-use crate::ui::{icon, icon_button, tip};
+use crate::ui::{backdrop, icon, menu_panel, menu_row, menu_rule};
+
+/// The least width left for the tiles between the list and a panel.
+const ROOM: f32 = 560.;
 
 /// Nothing is drawn at the pointer: the tile itself is, on the board.
 pub(super) struct Unseen;
@@ -37,20 +40,23 @@ impl Dashboards {
             .collect()
     }
 
-    /// The list beside the page; while a side panel is open over a
-    /// dashboard being changed, it gives the tiles its room.
-    pub(super) fn beside(&self, palette: &Palette, cx: &Context<Self>) -> Option<AnyElement> {
-        let edit = self.open.as_ref().and_then(|open| open.edit.as_ref());
-        match edit {
-            None => Some(self.dashboards(palette, cx)),
-            Some(edit) if matches!(edit.side, super::side::Side::None) => {
-                Some(self.to_put_on(palette, cx))
-            }
-            Some(_) => None,
-        }
+    /// The list beside the page; in a narrow window it gives the tiles its
+    /// room while a panel is open at their other side.
+    pub(super) fn beside(
+        &self,
+        window: &Window,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let sided = self.open.as_ref().is_some_and(|open| {
+            let edit = open.edit.as_ref();
+            open.adding.is_some() || edit.is_some_and(|edit| edit.side.is_open())
+        });
+        let left = f32::from(window.viewport_size().width) - RAIL - LIST - SIDE;
+        (!sided || left >= ROOM).then(|| self.dashboards(window, palette, cx))
     }
 
-    fn dashboards(&self, palette: &Palette, cx: &Context<Self>) -> AnyElement {
+    fn dashboards(&self, window: &Window, palette: &Palette, cx: &Context<Self>) -> AnyElement {
         let shown = self.shown();
         let rows = self.found(cx).into_iter().map(|dashboard| {
             let id = dashboard.id;
@@ -91,18 +97,21 @@ impl Dashboards {
                     .px(px(S2))
                     .pt(px(S3))
                     .pb(px(S1))
-                    .flex()
-                    .items_center()
-                    .gap(px(S1))
                     // An entity handle is a cheap reference.
-                    .child(div().flex_1().min_w_0().child(self.search.clone()))
+                    .child(self.search.clone()),
+            )
+            .child(
+                div()
+                    .relative()
+                    .flex_none()
+                    .px(px(S2))
                     .child(
-                        icon_button("dashboard-new", Icon::Plus, palette.muted, palette)
-                            .debug_selector(|| "dashboard-new".to_owned())
-                            .tooltip(tip("New dashboard", None))
-                            .on_click(cx.listener(|view, _, window, cx| {
-                                view.start_new(None, window, cx);
-                            })),
+                        begin_row("dashboard-new", "New dashboard", palette)
+                            .on_click(cx.listener(|view, _, _, cx| view.start(cx))),
+                    )
+                    .children(
+                        matches!(self.making, Making::Picking)
+                            .then(|| self.start_menu(window, palette, cx)),
                     ),
             )
             .child(
@@ -125,107 +134,72 @@ impl Dashboards {
             .into_any_element()
     }
 
-    /// Every question, to press or drag onto the dashboard being changed.
-    fn to_put_on(&self, palette: &Palette, cx: &Context<Self>) -> AnyElement {
-        let typed = self.search.read(cx).text().trim();
-        let there = self
-            .open
-            .as_ref()
-            .map_or_default(|open| open.board.questions());
-        let questions = self
-            .questions
-            .read(cx)
-            .all()
-            .iter()
-            .filter(|q| holds(&q.name, typed))
-            .map(|question| {
-                let on_it = there.contains(&question.id);
-                let what = What::Question(question.id);
-                let id = question.id.unsigned_abs();
-                let row = question_row(("put", id), &question.name, question.look.chart, palette)
-                    .debug_selector(move || format!("put-{id}"))
-                    .when(on_it, |d| {
-                        d.text_color(rgb(palette.muted)).child(
-                            div()
-                                .flex_none()
-                                .small()
-                                .text_color(rgb(palette.muted))
-                                .child("On it"),
-                        )
-                    })
-                    .on_click(cx.listener(move |view, _, window, cx| view.add(what, window, cx)));
-                // One already on it is only shown.
-                if on_it {
-                    row
-                } else {
-                    Self::held_by(row, what, cx)
-                }
-            });
-        let word = |id: &'static str, which: Icon, label: &'static str, what: What| {
-            let row = Self::put_row(id, which, label, palette)
-                .on_click(cx.listener(move |view, _, window, cx| view.add(what, window, cx)));
-            Self::held_by(row, what, cx)
-        };
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .text_color(rgb(palette.tree_text))
-            .child(
-                div()
-                    .flex_none()
-                    .px(px(S2))
-                    .pt(px(S2))
-                    .pb(px(S1))
-                    // An entity handle is a cheap reference.
-                    .child(self.search.clone()),
-            )
-            .child(
-                div()
-                    .id("to-put-on")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .px(px(S2))
-                    .child(list_heading("Drag one in, or press it", palette))
-                    .children(questions)
-                    .child(list_heading("Words", palette))
-                    .child(word("put-heading", Icon::Heading, "Heading", What::Heading))
-                    .child(word("put-text", Icon::Text, "Text", What::Text))
-                    .child(list_heading("Pages", palette))
-                    .child(
-                        Self::put_row("put-tab", Icon::Plus, "Tab", palette)
-                            .on_click(cx.listener(|view, _, window, cx| view.add_tab(window, cx))),
-                    )
-                    .child(list_heading("Or make one", palette))
-                    .child(
-                        Self::put_row("put-query", Icon::Code, "Write a query", palette)
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(DashboardsEvent::Write))),
-                    )
-                    .when(self.ai_on(cx), |d| {
-                        d.child(
-                            Self::put_row("put-ask", Icon::Chat, "Ask for it", palette).on_click(
-                                cx.listener(|_, _, _, cx| cx.emit(DashboardsEvent::Ask(None))),
-                            ),
-                        )
-                    }),
-            )
-            .into_any_element()
+    /// "New dashboard": what it starts from is picked first.
+    fn start(&mut self, cx: &mut Context<Self>) {
+        if !self.making.is_reading() && !self.must_finish(cx) {
+            self.making = Making::Picking;
+        }
+        cx.notify();
     }
 
-    fn put_row(
-        id: &'static str,
-        which: Icon,
-        label: &'static str,
-        palette: &Palette,
-    ) -> gpui::Stateful<gpui::Div> {
-        list_row(palette)
-            .id(id)
-            .debug_selector(move || id.to_owned())
-            .cursor_pointer()
-            .hover(|s| s.bg(rgb(palette.hover_side)))
-            .child(icon(which, ICON, palette.rail_ink))
-            .child(label)
+    /// A blank one, another like the one shown, or one made from a table.
+    fn start_menu(&self, window: &Window, palette: &Palette, cx: &Context<Self>) -> AnyElement {
+        let close = |view: &mut Self, cx: &mut Context<Self>| {
+            view.making = Making::No;
+            cx.notify();
+        };
+        let shown = self.open.as_ref().filter(|open| open.id.is_some());
+        let copy = shown.map(|open| {
+            let words = format!("A copy of {}", open.board.name);
+            menu_row("new-copy", words, None, true, palette)
+                .debug_selector(|| "new-copy".to_owned())
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    close(view, cx);
+                    view.duplicate(cx);
+                }))
+        });
+        let begins = self.questions.read(cx).begins(OFFERED, cx);
+        let any = !begins.is_empty();
+        let tables = begins.into_iter().enumerate().map(|(at, begin)| {
+            let name = begin.table().table.to_string();
+            menu_row(("new-from", at), name, None, true, palette)
+                .debug_selector(move || format!("new-from-{at}"))
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    close(view, cx);
+                    view.make(&begin, window, cx);
+                }))
+        });
+        let panel = menu_panel(palette)
+            .occlude()
+            .mt(px(S1))
+            .child(
+                menu_row("new-blank", "A blank one", None, true, palette)
+                    .debug_selector(|| "new-blank".to_owned())
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        close(view, cx);
+                        view.start_new(None, window, cx);
+                    })),
+            )
+            .children(copy)
+            .when(any, |d| {
+                d.child(menu_rule(palette))
+                    .child(
+                        div()
+                            .px(px(S2))
+                            .py(px(S1))
+                            .small()
+                            .text_color(rgb(palette.muted))
+                            .child("Made from a table"),
+                    )
+                    .children(tables)
+            });
+        div()
+            .absolute()
+            .top_full()
+            .left(px(S2))
+            .child(backdrop(window, cx, close))
+            .child(deferred(anchored().snap_to_window().child(panel)).with_priority(1))
+            .into_any_element()
     }
 
     /// `element`, taken hold of as `what` once it is dragged.

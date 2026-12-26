@@ -155,6 +155,7 @@ pub(in crate::shell::assistant) fn asking_view(
                     assistant.dialect(),
                     assistant.about_at(index).map(|about| &about.from),
                     assistant.can().is_none_or(|can| can.statement_stats),
+                    assistant.made_for().map(|(_, name)| name),
                 ),
                 palette,
             )

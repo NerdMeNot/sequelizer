@@ -400,6 +400,8 @@ pub(super) struct QueryTab {
     arrived: Option<carried::Arrived>,
     /// The conversation it was opened from.
     came: Option<came::CameFrom>,
+    /// The dashboard it was started for.
+    made_for: Option<dashboards::errand::MadeFor>,
     /// The finding in Optimise it was opened from.
     from: Option<Box<optimise::window::FromOptimise>>,
     /// The session on the server its SQL ends, opened from Monitor.
@@ -1123,6 +1125,7 @@ impl Shell {
             question: None,
             arrived: None,
             came: None,
+            made_for: None,
             from: None,
             ends: None,
             comments: None,

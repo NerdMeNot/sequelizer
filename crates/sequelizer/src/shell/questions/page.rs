@@ -203,40 +203,50 @@ impl Questions {
             )
         })
         .when(!looks && kept, |d| {
-            d.child(
-                div()
-                    .relative()
-                    .child(
-                        button("question-put", "Add to dashboard", Icon::Overview, palette)
-                            .debug_selector(|| "question-put".to_owned())
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                if let Some(open) = &mut view.open {
-                                    open.pop = Some(Pop::Boards);
-                                }
-                                cx.notify();
-                            })),
-                    )
-                    .children(self.pop(|pop| matches!(pop, Pop::Boards), window, palette, cx)),
-            )
-            .child(
-                button("question-edit", "Edit", Icon::Edit, palette)
-                    .on_click(cx.listener(|view, _, window, cx| view.edit(window, cx))),
-            )
-            .child(
-                div()
-                    .relative()
-                    .child(
-                        icon_button("question-more", Icon::More, palette.muted, palette)
-                            .tooltip(tip("More", None))
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                if let Some(open) = &mut view.open {
-                                    open.pop = Some(Pop::More);
-                                }
-                                cx.notify();
-                            })),
-                    )
-                    .children(self.pop(|pop| matches!(pop, Pop::More), window, palette, cx)),
-            )
+            let there = self.put_there_button(palette, cx);
+            // The one come from is a press away; the others behind a mark.
+            let others = there.as_ref().map_or_else(
+                || button("question-put", "Add to dashboard", Icon::Overview, palette),
+                |_| {
+                    icon_button("question-put", Icon::Overview, palette.muted, palette)
+                        .tooltip(tip("Add to another dashboard", None))
+                },
+            );
+            d.children(there)
+                .child(
+                    div()
+                        .relative()
+                        .child(
+                            others
+                                .debug_selector(|| "question-put".to_owned())
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    if let Some(open) = &mut view.open {
+                                        open.pop = Some(Pop::Boards);
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                        .children(self.pop(|pop| matches!(pop, Pop::Boards), window, palette, cx)),
+                )
+                .child(
+                    button("question-edit", "Edit", Icon::Edit, palette)
+                        .on_click(cx.listener(|view, _, window, cx| view.edit(window, cx))),
+                )
+                .child(
+                    div()
+                        .relative()
+                        .child(
+                            icon_button("question-more", Icon::More, palette.muted, palette)
+                                .tooltip(tip("More", None))
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    if let Some(open) = &mut view.open {
+                                        open.pop = Some(Pop::More);
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                        .children(self.pop(|pop| matches!(pop, Pop::More), window, palette, cx)),
+                )
         })
         .when(looks, |d| {
             d.child(
@@ -246,6 +256,26 @@ impl Questions {
                     .on_click(cx.listener(|view, _, _, cx| view.facts(cx))),
             )
         })
+    }
+
+    /// "Put on Flights", for a question reached from there that isn't on it.
+    fn put_there_button(&self, palette: &Palette, cx: &Context<Self>) -> Option<Stateful<Div>> {
+        let (question, made_for) = (self.shown()?, self.from?);
+        let dashboards = self.dashboards.as_ref()?.upgrade()?;
+        let dashboards = dashboards.read(cx);
+        let name = dashboards
+            .name_for(made_for)
+            .filter(|_| !dashboards.is_on(question, made_for))?;
+        Some(
+            Button::new("question-there", format!("Put on {name}"))
+                .kind(Kind::Primary)
+                .icon(Icon::Plus)
+                .render(palette)
+                .debug_selector(|| "question-there".to_owned())
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(QuestionsEvent::PutThere(question, made_for));
+                })),
+        )
     }
 
     /// "Add to dashboard": those there are, and one of its own.

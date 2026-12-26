@@ -5,6 +5,7 @@
 use gpui::{AnyElement, App, Context, IntoElement as _, SharedString, Window, prelude::*};
 use sequelizer_engine::Surface;
 
+use super::dashboards::errand::MadeFor;
 use super::{GoBack, GoForward, Shell};
 use crate::assets::Icon;
 use crate::theme::Palette;
@@ -75,6 +76,15 @@ impl Trail {
         self.back.drain(..over);
     }
 
+    /// The dashboard left for the questions looked at since.
+    fn dashboard_before(&self) -> Option<MadeFor> {
+        let mut back = self.back.iter().rev();
+        match back.find(|place| !matches!(place, Place::Question(_)))? {
+            Place::Dashboard(id) => Some(MadeFor(*id)),
+            _ => None,
+        }
+    }
+
     /// The nearest place `way` that is still there.
     fn next(&self, way: Way, is_there: impl Fn(Place) -> bool) -> Option<Place> {
         let places = match way {
@@ -126,6 +136,11 @@ impl Shell {
     /// only then, not whenever it is seen again.
     pub(super) fn conversation_led_here(&self) -> bool {
         matches!(self.trail.back.last(), Some(Place::Converse(_)))
+    }
+
+    /// The dashboard gone from to where the person is among the questions.
+    pub(super) fn dashboard_before(&self) -> Option<MadeFor> {
+        self.trail.dashboard_before()
     }
 
     /// The same, for Optimise.
@@ -318,6 +333,16 @@ mod tests {
         trail.note(TALK);
         assert_eq!(trail.next(Way::Back, |_| true), None);
         assert_eq!(trail.next(Way::Ahead, |_| true), Some(ASKED));
+    }
+
+    #[test]
+    fn questions_know_the_dashboard_they_were_come_to_from() {
+        const BOARD: Place = Place::Dashboard(Some(4));
+        let shelf = Place::Question(None);
+        let from = |places: &[Place]| walked(places).dashboard_before();
+        assert_eq!(from(&[TAB, BOARD, shelf, ASKED]), Some(MadeFor(Some(4))));
+        assert_eq!(from(&[BOARD, TAB, ASKED]), None);
+        assert_eq!(from(&[ASKED]), None);
     }
 
     #[test]

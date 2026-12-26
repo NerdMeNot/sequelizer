@@ -6,6 +6,7 @@ use sequelizer_engine::chart::Look;
 use sequelizer_engine::question::{Asks, CameFrom};
 use sequelizer_store::NewQuestion;
 
+use super::errand::MadeFor;
 use super::put::{PutEvent, PutSheet};
 use super::{Dashboards, DashboardsEvent};
 use crate::shell::assistant::about::{OnBoard, Onto};
@@ -23,6 +24,8 @@ pub(in crate::shell) enum Place {
         board: i64,
         by: Option<(u32, Onto)>,
     },
+    /// On the one it was made for, which is then shown.
+    Back(MadeFor),
 }
 
 impl From<Option<i64>> for Place {
@@ -144,11 +147,17 @@ impl Shell {
             DashboardsEvent::Listed => {
                 self.questions.view.update(cx, |_, cx| cx.notify());
                 self.answers_on_dashboards(cx);
+                let asked = self.assistant.read(cx).made_for().map(|(it, _)| *it);
+                if let Some(made_for) = asked {
+                    self.name_made_for(Some(made_for), cx);
+                }
                 if self.finding {
                     self.finder.update(cx, Finder::refresh);
                 }
             }
-            DashboardsEvent::Write => self.new_tab("", window, cx),
+            DashboardsEvent::Write(made_for) => self.write_for(*made_for, window, cx),
+            DashboardsEvent::AskFor(made_for) => self.ask_for(*made_for, window, cx),
+            DashboardsEvent::NewOneIs(kept) => self.new_one_is(*kept, cx),
             DashboardsEvent::Ask(about) => {
                 // The conversation's own: the menu may be pressed again.
                 self.ask_about_this(about.as_deref().cloned(), window, cx);
@@ -187,6 +196,14 @@ impl Shell {
         let Some((_, name, _)) = assistant.to_keep(turn) else {
             return;
         };
+        if let Some((made_for, _)) = assistant.made_for() {
+            let on = Place::Back(*made_for);
+            match kept {
+                Some(id) => self.put_question(id, &on, window, cx),
+                None => self.keep_and_put(turn, &name, on, cx),
+            }
+            return;
+        }
         let view = self.dashboards.view.read(cx);
         let on: Vec<i64> = kept.map_or_default(|id| view.with_question(id).map(|d| d.id).collect());
         // The sheet's own copy, while the list may be read again.
@@ -318,6 +335,7 @@ impl Shell {
                 .view
                 .update(cx, |view, cx| view.put_on(board, id, by, cx)),
             Place::New => self.new_dashboard(Some(id), window, cx),
+            Place::Back(made_for) => self.put_there(id, made_for, window, cx),
         }
     }
 

@@ -155,6 +155,9 @@ impl Shell {
     /// The bar over a tab opened from a conversation.
     pub(super) fn came_bar(&self, palette: &Palette, cx: &Context<Self>) -> Option<Div> {
         let tab = self.active_tab()?;
+        if let Some(bar) = self.made_for_bar(tab, palette, cx) {
+            return Some(bar);
+        }
         let came = tab.came.as_ref()?;
         let changed = changed_said(tab.editor.read(cx).changed_lines());
         let Some(changed) = changed.filter(|_| self.ai_on(cx)) else {
@@ -181,9 +184,11 @@ impl Shell {
         let question = self.question_came_bar(palette, cx).is_some();
         let dashboard = self.dashboard_came_bar(palette, cx).is_some();
         let slow = self.slow_bar(palette, cx).is_some();
-        self.questions
-            .view
-            .update(cx, |view, _| view.leave_room(question));
+        let from = self.questions_come_from();
+        self.questions.view.update(cx, |view, _| {
+            view.leave_room(question);
+            view.comes_from(from);
+        });
         self.dashboards
             .view
             .update(cx, |view, _| view.leave_room(dashboard));

@@ -304,6 +304,13 @@ impl Board {
         ids
     }
 
+    /// The first tile that shows question `id`.
+    #[must_use]
+    pub fn tile_of(&self, id: i64) -> Option<u32> {
+        let shows = |tile: &&Tile| tile.shown().is_some_and(|shown| shown.question == id);
+        self.tiles.iter().find(shows).map(|tile| tile.id)
+    }
+
     /// The id the next tile gets.
     #[must_use]
     pub fn next_id(&self) -> u32 {

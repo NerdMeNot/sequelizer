@@ -220,6 +220,14 @@ fn page_sql(
     ))
 }
 
+/// A column a query shows, as SQL: one of the table's, or a member of one.
+fn shown_as(query: &TableQuery<'_>, column: &str) -> String {
+    query.member(column).map_or_else(
+        || name(column),
+        |member| json_at(&name(&member.column), &member.path),
+    )
+}
+
 impl<S: Source> Database<S> {
     /// The columns a query shows: those asked for, or all.
     fn shown(&self, query: &TableQuery<'_>) -> Result<Vec<ResultColumn>> {
@@ -237,13 +245,24 @@ impl<S: Source> Database<S> {
                 type_name: column.type_name,
                 from: None,
             })
+            .chain(query.members.iter().map(|member| ResultColumn {
+                // The grid's own copy.
+                name: member.name.clone(),
+                type_name: "TEXT".into(),
+                numeric: false,
+                from: None,
+            }))
             .collect())
     }
 
     /// The same as a page reads them.
-    fn written<'n>(&self, columns: impl Iterator<Item = &'n str>) -> Vec<String> {
+    fn written<'n>(
+        &self,
+        query: &TableQuery<'_>,
+        columns: impl Iterator<Item = &'n str>,
+    ) -> Vec<String> {
         columns
-            .map(name)
+            .map(|column| shown_as(query, column))
             .map(|column| self.source.cut(&column).unwrap_or(column))
             .collect()
     }
@@ -264,7 +283,7 @@ impl<S: Source> Database<S> {
             count,
             newest,
         };
-        let shown = self.written(columns.iter().map(|column| &*column.name));
+        let shown = self.written(query, columns.iter().map(|column| &*column.name));
         let first = self
             .source
             .page(&page_sql(query, Some(shown), stretch)?, 0)?;
@@ -290,14 +309,19 @@ impl<S: Source> Database<S> {
             count,
             newest: false,
         };
+        let members = query.members.iter().map(|member| &*member.name);
         let shown = match query.columns {
-            Some(columns) => Some(self.written(columns.iter().map(|column| &**column))),
+            Some(columns) => {
+                let own = columns.iter().map(|column| &**column);
+                Some(self.written(query, own.chain(members)))
+            }
             // All of them are what `*` is: nothing to look up for each
-            // page, unless each is cut.
-            None if self.source.cut("").is_none() => None,
+            // page, unless each is cut or there are others.
+            None if self.source.cut("").is_none() && query.members.is_empty() => None,
             None => {
                 let all = self.columns(query.schema, query.table)?;
-                Some(self.written(all.iter().map(|column| &*column.name)))
+                let own = all.iter().map(|column| &*column.name);
+                Some(self.written(query, own.chain(members)))
             }
         };
         self.source.page(&page_sql(query, shown, stretch)?, start)
@@ -345,7 +369,7 @@ impl<S: Source> Database<S> {
     ) -> Result<RowValue> {
         let sql = format!(
             "SELECT {} FROM {} WHERE {} LIMIT 1",
-            name(column),
+            shown_as(query, column),
             name(query.table),
             at(query.key, key)?
         );
@@ -413,7 +437,8 @@ impl<S: Source> Database<S> {
     ) -> Result<Part> {
         // Both the statement and the rows' own INSERTs say them.
         let names: Vec<Box<str>> = columns.iter().map(|(name, _)| name.clone()).collect();
-        let written = names.iter().map(|column| name(column)).collect();
+        let written = names.iter().map(|column| shown_as(query, column));
+        let written = written.collect();
         let stretch = Stretch {
             after,
             skip: 0,
@@ -650,6 +675,18 @@ pub fn columns_sql(schema: &str, name: &str, columns: &[&str]) -> String {
 /// `meta ->> '$."device"."os"'`.
 #[must_use]
 pub fn json_path(column: &str, path: &[sequelizer_engine::json::Step]) -> String {
+    format!("{} ->> {}", plain_name(column), json_place(path))
+}
+
+/// The same in any `value`, as SQL: null where that isn't JSON, which
+/// `SQLite` would refuse the whole statement for.
+#[must_use]
+pub fn json_at(value: &str, path: &[sequelizer_engine::json::Step]) -> String {
+    let place = json_place(path);
+    format!("CASE WHEN json_valid({value}) THEN {value} ->> {place} END")
+}
+
+fn json_place(path: &[sequelizer_engine::json::Step]) -> String {
     use sequelizer_engine::json::Step;
     let path: String = path
         .iter()
@@ -658,11 +695,7 @@ pub fn json_path(column: &str, path: &[sequelizer_engine::json::Step]) -> String
             Step::Index(at) => format!("[{at}]"),
         })
         .collect();
-    format!(
-        "{} ->> {}",
-        plain_name(column),
-        literal(&format!("${path}"))
-    )
+    literal(&format!("${path}"))
 }
 
 /// The statement that takes an index away.

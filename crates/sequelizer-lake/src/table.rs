@@ -219,6 +219,25 @@ struct Stretch<'a> {
     newest: bool,
 }
 
+/// A column a query shows, as SQL: one of the table's, or a member of one.
+fn shown_as(query: &TableQuery<'_>, column: &str) -> String {
+    query.member(column).map_or_else(
+        || name(column),
+        |member| format!("({})", json_at(&name(&member.column), &member.path)),
+    )
+}
+
+/// The members a query reads, as the columns they are shown as.
+fn members(query: &TableQuery<'_>) -> impl Iterator<Item = ResultColumn> {
+    query.members.iter().map(|member| ResultColumn {
+        // The grid's own copy.
+        name: member.name.clone(),
+        type_name: "VARCHAR".into(),
+        numeric: false,
+        from: None,
+    })
+}
+
 fn relation(query: &TableQuery<'_>) -> String {
     By::of(query.key).table(format!("{}.{}", name(query.schema), name(query.table)))
 }
@@ -234,7 +253,7 @@ fn page_sql(
     let mut shown: Vec<String> = columns
         .iter()
         .map(|column| {
-            let text = format!("CAST({} AS VARCHAR)", name(column));
+            let text = format!("CAST({} AS VARCHAR)", shown_as(query, column));
             if whole {
                 text
             } else {
@@ -288,6 +307,7 @@ impl Lake {
                 type_name: column.type_name,
                 from: None,
             })
+            .chain(members(query))
             .collect())
     }
 
@@ -394,7 +414,7 @@ impl Lake {
     ) -> Result<RowValue> {
         let sql = format!(
             "SELECT {} FROM {} WHERE {}",
-            name(column),
+            shown_as(query, column),
             relation(query),
             By::of(query.key).at(key)?
         );
@@ -617,6 +637,12 @@ pub fn columns_sql(schema: &str, name: &str, columns: &[&str]) -> String {
 /// `meta->>'$."device"."os"'`.
 #[must_use]
 pub fn json_path(column: &str, path: &[sequelizer_engine::json::Step]) -> String {
+    json_at(&plain_name(column), path)
+}
+
+/// The same in any JSON `value`, as SQL.
+#[must_use]
+pub fn json_at(value: &str, path: &[sequelizer_engine::json::Step]) -> String {
     use sequelizer_engine::json::Step;
     let path: String = path
         .iter()
@@ -625,7 +651,7 @@ pub fn json_path(column: &str, path: &[sequelizer_engine::json::Step]) -> String
             Step::Index(at) => format!("[{at}]"),
         })
         .collect();
-    format!("{}->>{}", plain_name(column), literal(&format!("${path}")))
+    format!("{value}->>{}", literal(&format!("${path}")))
 }
 
 fn first(rows: &[Row]) -> Option<&Row> {

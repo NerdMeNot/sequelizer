@@ -530,6 +530,7 @@ fn editing_with<'a>(
         key,
         filters: Box::new([]),
         columns: None,
+        members: Box::default(),
     };
     view.update_in(cx, |view, window, cx| {
         let editable = super::review::editable(view.table().unwrap().details());
@@ -846,7 +847,7 @@ fn an_export_writes_every_row_whole_to_the_file(cx: &mut TestAppContext) {
             .update(cx, |grid, cx| grid.browse(&connection, source, 4_500, cx));
     });
     let started = std::time::Instant::now();
-    while view.read_with(cx, |v, cx| v.grid.read(cx).export_source().is_none()) {
+    while view.read_with(cx, |v, cx| !v.grid.read(cx).is_table()) {
         assert!(started.elapsed().as_secs() < 10, "rows never came");
         cx.run_until_parked();
         std::thread::sleep(std::time::Duration::from_millis(5));
@@ -984,7 +985,7 @@ fn an_import_checks_then_adds_the_good_rows(cx: &mut TestAppContext) {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
     };
-    until(cx, &|v, cx| v.grid.read(cx).export_source().is_some());
+    until(cx, &|v, cx| v.grid.read(cx).is_table());
 
     let path = std::env::temp_dir().join(format!("sqz-app-import-{}.csv", std::process::id()));
     std::fs::write(&path, "code,n\nA,5\nB,2\nC,-1\n").unwrap();
@@ -1187,9 +1188,7 @@ fn a_table_reads_no_rows_until_data_is_shown(cx: &mut TestAppContext) {
         .unwrap()
         .unwrap();
     let (view, _, cx) = bench_with(cx, read, None);
-    let rows = |cx: &mut VisualTestContext| {
-        view.read_with(cx, |v, cx| v.grid.read(cx).export_source().is_some())
-    };
+    let rows = |cx: &mut VisualTestContext| view.read_with(cx, |v, cx| v.grid.read(cx).is_table());
     view.update(cx, |view, cx| {
         view.shown = Sub::Structure;
         view.schema = "public".into();

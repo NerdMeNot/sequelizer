@@ -84,7 +84,13 @@ pub fn condition(filter: &Filter) -> String {
 /// statement: `meta->'device'->>'os'`, the last step as text.
 #[must_use]
 pub fn json_path(column: &str, path: &[Step]) -> String {
-    let mut text = name(column);
+    json_at(&name(column), path)
+}
+
+/// The same in any JSON `value`, as SQL.
+#[must_use]
+pub fn json_at(value: &str, path: &[Step]) -> String {
+    let mut text = value.to_owned();
     let last = path.len().saturating_sub(1);
     for (i, step) in path.iter().enumerate() {
         text.push_str(if i == last { "->>" } else { "->" });
@@ -142,7 +148,7 @@ enum Cells {
 
 fn select_from_as(query: &TableQuery<'_>, cells: Cells) -> String {
     let limit = crate::results::CELL_LIMIT + 1;
-    let columns = query.columns.map_or_else(
+    let mut columns = query.columns.map_or_else(
         || "*".to_owned(),
         |columns| {
             columns
@@ -163,6 +169,17 @@ fn select_from_as(query: &TableQuery<'_>, cells: Cells) -> String {
                 .join(", ")
         },
     );
+    for member in query.members {
+        let value = json_path(&member.column, &member.path);
+        let value = match cells {
+            Cells::Cut => format!("left({value}, {limit})"),
+            Cells::Whole => value,
+        };
+        columns.push_str(", ");
+        columns.push_str(&value);
+        columns.push_str(" AS ");
+        columns.push_str(&name(&member.name));
+    }
     let mut sql = format!(
         "SELECT {columns} FROM {}.{}",
         name(query.schema),
@@ -470,9 +487,12 @@ impl Server {
         key: &[Box<str>],
         column: &str,
     ) -> Result<RowValue> {
+        let value = query.member(column).map_or_else(
+            || name(column),
+            |member| format!("({})", json_path(&member.column, &member.path)),
+        );
         let sql = format!(
-            "SELECT {}::text FROM {}.{}{}",
-            name(column),
+            "SELECT {value}::text FROM {}.{}{}",
             name(query.schema),
             name(query.table),
             by_key(query.key, key)?
@@ -714,6 +734,7 @@ mod tests {
             key,
             filters,
             columns: None,
+            members: &[],
         }
     }
 

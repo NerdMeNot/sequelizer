@@ -322,9 +322,17 @@ pub struct Frame {
     /// Row numbers down the left, when the rows are numbered.
     numbers: Vec<(Point<Pixels>, ShapedLine)>,
     gutter_strip: Bounds<Pixels>,
+    /// The ring around the cell picked, drawn within the body.
+    picked_ring: Option<PaintQuad>,
     row_height: Pixels,
     /// The scroll bars' thumbs, drawn over everything.
     thumbs: Vec<PaintQuad>,
+}
+
+/// The part of a cell its tint covers: never the row numbers or the header
+/// it is scrolled under.
+fn in_view(cell: Bounds<Pixels>, body: Bounds<Pixels>) -> Bounds<Pixels> {
+    cell.intersect(&body)
 }
 
 /// Digits the gutter is sized for: the largest row number it may show,
@@ -576,6 +584,7 @@ impl Element for GridElement {
         )];
         let mut header = Vec::with_capacity(columns.len());
         let mut cells = Vec::with_capacity(columns.len() * usize::try_from(on_screen).unwrap_or(0));
+        let mut picked_ring = None;
         let mut numbers = Vec::new();
 
         for &(index, left, width) in &columns {
@@ -663,13 +672,11 @@ impl Element for GridElement {
                         .get(index)
                         .is_some_and(|c| grid.edits.value(key, &c.name).is_some());
                     if edited {
-                        quads.push(fill(
-                            Bounds::new(
-                                point(body.origin.x + left - scroll.x, top),
-                                size(width, row_height),
-                            ),
-                            pending,
-                        ));
+                        let cell = Bounds::new(
+                            point(body.origin.x + left - scroll.x, top),
+                            size(width, row_height),
+                        );
+                        quads.push(fill(in_view(cell, body), pending));
                     }
                 }
             }
@@ -688,9 +695,10 @@ impl Element for GridElement {
                         point(body.origin.x + left - scroll.x, top),
                         size(width, row_height),
                     );
-                    quads.push(fill(cell_bounds, chosen));
+                    // Never over the row numbers, scrolled under them.
+                    quads.push(fill(in_view(cell_bounds, body), chosen));
                     if focused && selection.head() == cell {
-                        quads.push(quad(
+                        picked_ring = Some(quad(
                             cell_bounds,
                             px(2.),
                             gpui::transparent_black(),
@@ -860,6 +868,7 @@ impl Element for GridElement {
                 size(body.size.width, header_height),
             ),
             numbers,
+            picked_ring,
             gutter_strip: Bounds::new(
                 point(bounds.origin.x, body.origin.y),
                 size(gutter, body.size.height),
@@ -889,6 +898,9 @@ impl Element for GridElement {
             }
             // A glyph that fails to rasterise leaves one cell blank; the rest draws.
             window.with_content_mask(Some(ContentMask { bounds: frame.body }), |window| {
+                if let Some(ring) = frame.picked_ring {
+                    window.paint_quad(ring);
+                }
                 for (origin, line) in &frame.cells {
                     line.paint(*origin, row_height, gpui::TextAlign::Left, None, window, cx)
                         .ok();
@@ -1047,9 +1059,26 @@ impl ResultGrid {
 
 #[cfg(test)]
 mod tests {
+    use gpui::{Bounds, point, px, size};
     use sequelizer_engine::result::ResultColumn;
 
-    use super::{figure, fit};
+    use super::{figure, fit, in_view};
+
+    #[test]
+    fn a_tint_stays_off_the_row_numbers() {
+        let at =
+            |x: f32, y: f32, w: f32, h: f32| Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
+        let body = at(40., 30., 200., 100.);
+        // Scrolled halfway under the numbers, and under the header.
+        assert_eq!(
+            in_view(at(-60., 50., 150., 22.), body),
+            at(40., 50., 50., 22.)
+        );
+        assert_eq!(
+            in_view(at(60., 20., 50., 22.), body),
+            at(60., 30., 50., 12.)
+        );
+    }
 
     #[test]
     fn the_gutter_is_sized_for_the_largest_row_number() {

@@ -234,7 +234,9 @@ fn read_as(table: &Arc<TableSource>, columns: &[ResultColumn]) -> Arc<TableSourc
         return Arc::clone(table);
     }
     // The grid's own columns go on to be drawn.
-    let columns = columns.iter().map(|column| column.name.clone()).collect();
+    let own = columns.len().saturating_sub(table.members.len());
+    let own = columns.iter().take(own);
+    let columns = own.map(|column| column.name.clone()).collect();
     Arc::new(TableSource {
         columns: Some(columns),
         ..TableSource::clone(table)
@@ -269,6 +271,17 @@ impl Keyset {
             self.ends.insert(index, key);
         }
     }
+}
+
+/// Where the person was in rows about to be read again with a column more,
+/// or one less.
+pub struct Place {
+    head: Option<At>,
+    scroll: Point<Pixels>,
+    /// The new column, brought into view.
+    column: Option<Box<str>>,
+    /// Scrolled to; the row is picked once it is held.
+    there: bool,
 }
 
 /// An open result being browsed.
@@ -516,6 +529,8 @@ pub struct ResultGrid {
     /// Whether a failed statement can be fixed where it was written: a
     /// query tab's, not a table's own reads.
     fixable: bool,
+    /// Where the person was, for the same rows read another way.
+    place: Option<Place>,
     /// `SEQUELIZER_DEV_CELL`'s cell, peeked at once it is drawn.
     dev_peek: Option<(u64, Box<str>)>,
     /// Changes to the table's rows, waiting to be committed.
@@ -569,6 +584,7 @@ impl ResultGrid {
                 let (row, column) = v.split_once(':')?;
                 Some((row.parse::<u64>().ok()?.checked_sub(1)?, column.into()))
             }),
+            place: None,
             edits: Edits::default(),
             editable: Editable::default(),
             editing: None,
@@ -583,8 +599,82 @@ impl ResultGrid {
         }
     }
 
+    /// Where the person is, to go back to once the same rows are read with
+    /// `column` too.
+    pub fn place(&self, column: Option<Box<str>>) -> Option<Place> {
+        let State::Rows(rows) = &self.state else {
+            return None;
+        };
+        Some(Place {
+            head: rows.selection.map(|s| s.head()),
+            scroll: rows.scroll,
+            column,
+            there: false,
+        })
+    }
+
+    /// Goes back to `place` once the rows being read are drawn.
+    pub fn go_back_to(&mut self, place: Option<Place>) {
+        self.place = place.filter(|_| self.is_running());
+    }
+
+    /// Whether it is on its way back to where the person was.
+    pub const fn is_going_back(&self) -> bool {
+        self.place.is_some()
+    }
+
+    fn go_back(&mut self, cx: &mut Context<Self>) {
+        let State::Rows(rows) = &mut self.state else {
+            if !self.is_running() {
+                self.place = None;
+            }
+            return;
+        };
+        let (Some(place), Some(layout), Some(metrics)) =
+            (&mut self.place, &rows.layout, rows.metrics)
+        else {
+            return;
+        };
+        if rows.reloading.is_some() {
+            return;
+        }
+        if !place.there {
+            place.there = true;
+            let named = place.column.as_deref();
+            let column = rows.columns.iter().rposition(|c| Some(&*c.name) == named);
+            // As far down as before, and across to the new column.
+            let row = place.head.map_or(0, |head| head.row);
+            let across = column.map_or(place.scroll, |column| {
+                layout.reveal(At { row, column }, place.scroll, metrics.row_height)
+            });
+            let scroll = point(across.x, place.scroll.y);
+            rows.scroll = metrics.clamp(scroll, rows.span());
+            cx.notify();
+        }
+        let head = place.head;
+        let is_here = head.is_none_or(|head| rows.pages.row(head.row).is_some());
+        // Somewhere else is picked meanwhile, or there is no such row now.
+        let is_over = rows.selection.is_some()
+            || head
+                .zip(rows.pages.len())
+                .is_some_and(|(head, len)| head.row >= len);
+        if is_here || is_over {
+            // Picking a cell scrolls to it: the new column stays in view.
+            let scroll = rows.scroll;
+            self.place = None;
+            if let Some(head) = head.filter(|_| !is_over) {
+                self.select(cx, |_, _| Some(Selection::at(head)));
+            }
+            if let State::Rows(rows) = &mut self.state {
+                rows.scroll = scroll;
+            }
+            cx.emit(ResultEvent::Changed);
+        }
+    }
+
     /// Peeks at `SEQUELIZER_DEV_CELL`'s cell once its row is held and drawn.
     fn dev_peek(&mut self, cx: &mut Context<Self>) {
+        self.go_back(cx);
         let Some((row, name)) = &self.dev_peek else {
             return;
         };
@@ -2007,6 +2097,7 @@ mod tests {
                 },
                 filters: Box::new([]),
                 columns: None,
+                members: Box::default(),
             }),
             key_at: Box::new([0]),
             estimate: 10_000,

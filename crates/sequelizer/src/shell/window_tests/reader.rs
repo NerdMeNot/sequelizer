@@ -200,3 +200,136 @@ fn the_reader_stands_beside_a_tables_rows(cx: &mut TestAppContext) {
         grid.read_with(cx, |g, _| g.cell(0, 1).is_some() && g.cell(1, 1).is_none())
     });
 }
+
+fn columns(shell: &Entity<Shell>, cx: &VisualTestContext) -> Vec<String> {
+    shell.read_with(cx, |s, cx| {
+        let grid = s.active_tab().unwrap().shown().read(cx);
+        let columns = grid.columns().unwrap_or_default().iter();
+        columns.map(|column| column.name.to_string()).collect()
+    })
+}
+
+fn held(shell: &Entity<Shell>, row: u64, column: usize, cx: &VisualTestContext) -> String {
+    shell.read_with(cx, |s, cx| {
+        let grid = s.active_tab().unwrap().shown().read(cx);
+        let (value, _) = grid.cell(row, column).unwrap();
+        value.unwrap_or("NULL").to_owned()
+    })
+}
+
+/// A member of a query's JSON column joins its SQL, one edit ⌘Z undoes,
+/// and the cell being read stays the one being read.
+#[gpui::test]
+fn a_member_joins_a_querys_columns(cx: &mut TestAppContext) {
+    cx.update(crate::shell::bind_reader_keys);
+    cx.update(crate::grid::bind_keys);
+    let (shell, _sent, cx) = shop_converse("sqz_window_reader_member", cx);
+    cx.update(|window, cx| shell.update(cx, |s, cx| s.new_tab("", window, cx)));
+    run_query(&shell, VALUES, cx);
+    pick(&shell, 3, 1, cx);
+    cx.simulate_keystrokes("alt-space");
+    click("reader-line-3", cx);
+    click("reader-column", cx);
+    until(cx, "the column", |cx| {
+        columns(&shell, cx) == ["id", "doc", "doc.device.os"]
+    });
+    assert_eq!(held(&shell, 0, 2, cx), "iOS");
+    until(cx, "the cell read before", |cx| {
+        let grid = shell.read_with(cx, |s, _| s.active_tab().unwrap().shown().clone());
+        grid.read_with(cx, |g, _| g.picked()) == Some((3, 1))
+    });
+    assert!(still_chosen(cx), "the reader is still on it");
+    // It is there: nothing to add twice, nor to take off a query.
+    assert!(!drawn("reader-column", cx));
+    let editor = shell.read_with(cx, |s, _| s.active_tab().unwrap().editor.clone());
+    let sql = editor.read_with(cx, |e, _| e.text().to_owned());
+    assert!(
+        sql.contains("->'device'->>'os' AS \"doc.device.os\""),
+        "{sql}"
+    );
+
+    // Changed since, the query isn't written over.
+    editor.update(cx, |e, cx| e.replace_all("SELECT 1", cx));
+    click("reader-line-1", cx);
+    click("reader-column", cx);
+    assert_eq!(editor.read_with(cx, |e, _| e.text().to_owned()), "SELECT 1");
+    assert!(drawn("reader-column", cx));
+}
+
+/// Whether a member is still chosen in the reader.
+fn still_chosen(cx: &mut VisualTestContext) -> bool {
+    drawn("reader-copy-path", cx)
+}
+
+/// A table's rows are read with the member too, and without it once it is
+/// taken off; it narrows them as its column does, and is no column of a
+/// row copied as an INSERT.
+#[gpui::test]
+fn a_member_is_a_column_of_a_tables_rows(cx: &mut TestAppContext) {
+    let name = "sqz_window_reader_member_table";
+    cx.update(crate::shell::bind_peek_keys);
+    cx.update(crate::shell::bind_reader_keys);
+    cx.update(crate::grid::bind_keys);
+    let (shell, _sent, cx) = shop_converse(name, cx);
+    let io = Io::start().unwrap();
+    let setup = open(&io, name);
+    let run = |sql: &str| wait(setup.run(sql, 1)).unwrap();
+    run("CREATE TABLE sales.events (id int PRIMARY KEY, doc jsonb)");
+    run(r"INSERT INTO sales.events
+        SELECT n, jsonb_build_object('at', jsonb_build_object('city', 'c' || n % 3))
+        FROM generate_series(1, 9) n");
+    cx.update(|window, cx| {
+        shell.update(cx, |s, cx| {
+            s.open_object(
+                "sales",
+                "events",
+                ObjectKind::Table,
+                true,
+                false,
+                window,
+                cx,
+            );
+        });
+    });
+    until(cx, "Data", |cx| cx.debug_bounds("sub-Data").is_some());
+    click("sub-Data", cx);
+    until(cx, "the rows", |cx| columns(&shell, cx).len() == 2);
+    pick(&shell, 4, 1, cx);
+    cx.simulate_keystrokes("alt-space");
+    // { "at": { "city": "c2" } }
+    click("reader-line-2", cx);
+    click("reader-column", cx);
+    until(cx, "the column", |cx| {
+        columns(&shell, cx) == ["id", "doc", "doc.at.city"]
+    });
+    assert_eq!(held(&shell, 4, 2, cx), "c2");
+    let grid = shell.read_with(cx, |s, _| s.active_tab().unwrap().shown().clone());
+    until(cx, "the cell read before", |cx| {
+        grid.read_with(cx, |g, _| g.picked()) == Some((4, 1))
+    });
+
+    // Its rows as INSERTs are the table's own columns.
+    grid.update(cx, |g, cx| {
+        g.pick(4, 2, cx);
+        g.copy_as(crate::grid::CopyAs::Insert, cx);
+    });
+    let one = cx.read_from_clipboard().unwrap().text().unwrap();
+    assert!(!one.contains("city"), "{one}");
+
+    // Narrowed by it, from the cell itself.
+    pick(&shell, 4, 2, cx);
+    cx.simulate_keystrokes("space");
+    click("peek-filter", cx);
+    until(cx, "the rows it narrows to", |cx| {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(300));
+        grid.read_with(cx, |g, _| g.cell(2, 2).is_some() && g.cell(3, 2).is_none())
+    });
+    assert_eq!(held(&shell, 0, 2, cx), "c2");
+
+    // Taken off again.
+    pick(&shell, 0, 1, cx);
+    click("reader-line-2", cx);
+    click("reader-column", cx);
+    until(cx, "it gone", |cx| columns(&shell, cx) == ["id", "doc"]);
+}

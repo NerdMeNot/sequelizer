@@ -17,6 +17,7 @@ mod lay_out;
 mod learn;
 mod lex;
 pub mod listed;
+mod member;
 mod put_back;
 mod repeats;
 mod scope;
@@ -34,6 +35,7 @@ pub use lex::{
     Highlight, LineState, StringKind, Token, TokenKind, Tokens, highlights, highlights_in,
     lex_line, line_tokens, tokens, tokens_from,
 };
+pub use member::with_member;
 pub use put_back::put_back;
 pub use repeats::{Repeat, repeats};
 pub use split::{changes_rows, changes_structure, statement_at, statements, unterminated};

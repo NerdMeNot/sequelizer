@@ -2,6 +2,7 @@
 //! what is asked for, and what comes back. A driver writes the SQL.
 
 use crate::filter::Filter;
+use crate::json::Step;
 use crate::result::{Cell, Page, ResultColumn};
 
 /// A key that orders a table's rows and tells each apart.
@@ -38,6 +39,53 @@ pub struct TableQuery<'a> {
     /// The columns to read, by name; every column (`*`) when `None`. A
     /// login that may read only some columns reads those.
     pub columns: Option<&'a [Box<str>]>,
+    /// Values inside its JSON columns, read as columns after its own.
+    pub members: &'a [Member],
+}
+
+impl<'a> TableQuery<'a> {
+    /// The member read as a column called `name`.
+    #[must_use]
+    pub fn member(&self, name: &str) -> Option<&'a Member> {
+        self.members.iter().find(|member| *member.name == *name)
+    }
+}
+
+/// A value inside a JSON column, read as a column of its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Member {
+    /// What the column is called: `doc.customer.city`.
+    pub name: Box<str>,
+    /// The JSON column it is in.
+    pub column: Box<str>,
+    pub path: Box<[Step]>,
+}
+
+impl Member {
+    /// The longest name `PostgreSQL` keeps, in bytes.
+    const NAME_MOST: usize = 63;
+
+    #[must_use]
+    pub fn of(column: &str, path: &[Step]) -> Self {
+        let mut name = path.iter().fold(column.to_owned(), |mut name, step| {
+            name.push('.');
+            match step {
+                Step::Key(key) => name.push_str(key),
+                Step::Index(at) => name.push_str(&at.to_string()),
+            }
+            name
+        });
+        let end = (0..=Self::NAME_MOST)
+            .rev()
+            .find(|at| name.is_char_boundary(*at));
+        name.truncate(end.unwrap_or(0));
+        Self {
+            name: name.into(),
+            column: column.into(),
+            // Its own copy: it stays with the table shown.
+            path: path.into(),
+        }
+    }
 }
 
 /// What the server expects a filtered read of a table to cost.

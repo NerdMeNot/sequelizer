@@ -191,7 +191,7 @@ impl Shell {
 
     /// The app changed the SQL of the tab at `index`: what an edit by hand
     /// would have told.
-    fn tab_edited(&mut self, index: usize, cx: &Context<Self>) {
+    pub(super) fn tab_edited(&mut self, index: usize, cx: &Context<Self>) {
         if let Some(tab) = self.tabs.get_mut(index) {
             // An entity handle is a cheap reference.
             let editor = tab.editor.clone();

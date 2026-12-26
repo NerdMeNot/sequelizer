@@ -91,7 +91,21 @@ fn written(rows: &Rows, selection: Selection, how: CopyAs) -> Result<(String, u6
             let Source::Keyset(keyset) = &rows.source else {
                 return Ok((String::new(), 0));
             };
-            let names: Vec<_> = columns.iter().map(|c| (&*c.name, c.numeric)).collect();
+            // A member of a JSON column is no column to put a value in.
+            let is_own = |c: &&sequelizer_engine::result::ResultColumn| {
+                let members = &keyset.table.members;
+                !members.iter().any(|member| member.name == c.name)
+            };
+            let kept: Vec<bool> = columns.iter().map(is_own).collect();
+            let own = columns.iter().filter(|c| is_own(c));
+            let names: Vec<_> = own.map(|c| (&*c.name, c.numeric)).collect();
+            let values: Vec<Vec<_>> = values
+                .iter()
+                .map(|row| {
+                    let kept = row.iter().zip(&kept).filter(|(_, own)| **own);
+                    kept.map(|(value, _)| *value).collect()
+                })
+                .collect();
             sequelizer_pg::edit::insert_rows(
                 &keyset.table.schema,
                 &keyset.table.name,
@@ -151,7 +165,7 @@ impl ResultGrid {
 
     /// The table the rows are read from, and each column's name and kind:
     /// what an export reads.
-    pub fn export_source(&self) -> Option<ExportSource> {
+    pub fn export_source(&self, how: sequelizer_engine::rows::Export) -> Option<ExportSource> {
         let State::Rows(rows) = &self.state else {
             return None;
         };
@@ -164,7 +178,23 @@ impl ResultGrid {
             // The export's own names: it outlives this read of the rows.
             .map(|c| (c.name.clone(), sequelizer_engine::result::kind(c)))
             .collect();
-        Some((std::sync::Arc::clone(&keyset.table), columns))
+        let table = &keyset.table;
+        if how != sequelizer_engine::rows::Export::Insert || table.members.is_empty() {
+            return Some((std::sync::Arc::clone(table), columns));
+        }
+        // A member of a JSON column is no column to put a value in.
+        let members = &table.members;
+        let columns = columns
+            .iter()
+            .filter(|(name, _)| !members.iter().any(|member| member.name == *name))
+            .cloned()
+            .collect();
+        let table = crate::db::TableSource {
+            members: Box::default(),
+            // The export's own: the grid goes on with the other.
+            ..crate::db::TableSource::clone(table)
+        };
+        Some((std::sync::Arc::new(table), columns))
     }
 
     /// The rows are a table's, so they can be copied as an INSERT into it.

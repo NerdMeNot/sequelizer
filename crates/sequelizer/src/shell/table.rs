@@ -34,6 +34,7 @@ use super::lake::{Changes, LakeEvent, TableFiles};
 use super::meaning::Meaning;
 use super::meaning::table::{TableMeaning, TableMeaningEvent};
 use super::object::object_head;
+use super::peek::holds_at;
 use super::profile::{self, Profiled};
 use super::uses::{Sort, Uses};
 use crate::assets::Icon;
@@ -51,7 +52,9 @@ use crate::theme::{self, Palette};
 use crate::ui::{Button, Kind, backdrop, icon, icon_button, menu_panel, menu_row, menu_rule, tip};
 use crate::units;
 use sequelizer_engine::filter::{Filter, Test};
+use sequelizer_engine::json::Step;
 use sequelizer_engine::question::{Built, Col, Holds, Only};
+use sequelizer_engine::rows::Member;
 use sequelizer_store::KeptAs;
 
 /// The table tab's sub-tabs, in the order they show; the last four are
@@ -218,6 +221,8 @@ pub(super) struct TableView {
     name: SharedString,
     read: Read,
     shown: Sub,
+    /// Values inside its JSON columns that Data shows as columns too.
+    members: Vec<Member>,
     /// Meaning: what is known about the table, once the window has it.
     meaning: Option<(Entity<TableMeaning>, Subscription)>,
     profile: Profiled,
@@ -493,26 +498,14 @@ impl TableView {
                 _ => {}
             },
         );
-        // A table opens on its columns and what each means; its rows are
-        // read only once Data is shown. SEQUELIZER_DEV_SUBTAB picks another, and Data's own
-        // switches open on Data, for screenshots.
-        let shown = std::env::var("SEQUELIZER_DEV_SUBTAB")
-            .ok()
-            .and_then(|word| Sub::named(&word))
-            .unwrap_or_else(|| {
-                if dev_wants_data() {
-                    Sub::Data
-                } else {
-                    Sub::Structure
-                }
-            });
         Self {
             focus: cx.focus_handle(),
             // The view's own copies, for its header and its reads.
             schema: SharedString::from(schema.to_owned()),
             name: SharedString::from(name.to_owned()),
             read: Read::Missing,
-            shown,
+            shown: opens_on(),
+            members: Vec::new(),
             meaning: None,
             profile: Profiled::NotRead,
             can,
@@ -715,6 +708,9 @@ impl TableView {
         let Some(source) = table.source() else {
             return;
         };
+        // One whose column is gone since is left out.
+        let columns = &table.details().columns;
+        let is_here = |member: &Member| columns.iter().any(|c| *c.name == *member.column);
         let bar = self.filters.read(cx);
         let estimate = bar
             .estimate()
@@ -722,6 +718,12 @@ impl TableView {
         let source = crate::db::TableSource {
             // The read's own copy of the filters: the bar keeps its own.
             filters: bar.filters().into(),
+            members: self
+                .members
+                .iter()
+                .filter(|m| is_here(m))
+                .cloned()
+                .collect(),
             ..source
         };
         self.read_at = jiff::Zoned::now()
@@ -766,8 +768,59 @@ impl TableView {
         self.table().map(|t| t.details().points_to.as_slice())
     }
 
+    /// The member its column called `name` is, with the type of the column
+    /// it is in.
+    pub(super) fn member(&self, name: &str) -> Option<(&Member, &str)> {
+        let member = self.members.iter().find(|member| *member.name == *name)?;
+        let columns = &self.table()?.details().columns;
+        let within = columns.iter().find(|c| *c.name == *member.column)?;
+        Some((member, &within.type_name))
+    }
+
+    /// Shows the value at `path` in a JSON column as a column of its own,
+    /// or takes it off again. The rows are read again, and stay where they
+    /// are.
+    pub(super) fn turn_member(
+        &mut self,
+        column: &str,
+        path: &[Step],
+        connection: &Connection,
+        cx: &mut Context<Self>,
+    ) {
+        let member = Member::of(column, path);
+        let before = self.members.len();
+        self.members.retain(|one| *one != member);
+        let added = (self.members.len() == before).then(|| member.name.clone());
+        if added.is_some() {
+            self.members.push(member);
+        }
+        let place = self.grid.read(cx).place(added);
+        self.read_data(connection, cx);
+        self.grid.update(cx, |grid, _| grid.go_back_to(place));
+    }
+
+    /// A filter on a member's column, as one on the column it is in;
+    /// `None` where that can't say it.
+    fn on_its_own(&self, filter: Filter) -> Option<Filter> {
+        let Some((member, type_name)) = self.member(&filter.column) else {
+            return Some(filter);
+        };
+        let Test::Equals(value) = filter.test else {
+            return None;
+        };
+        let test = holds_at(&member.path, value);
+        Some(Filter {
+            // The filter's own copies.
+            column: member.column.clone(),
+            type_name: type_name.into(),
+            test,
+        })
+    }
+
     /// Narrows Data by `filters` too; the rows are read again.
     pub(super) fn add_filters(&mut self, filters: Vec<Filter>, cx: &mut Context<Self>) {
+        let filters = filters.into_iter().filter_map(|f| self.on_its_own(f));
+        let filters: Vec<Filter> = filters.collect();
         self.show_data(cx);
         self.filters.update(cx, |bar, cx| bar.add(filters, cx));
         cx.notify();
@@ -1840,7 +1893,7 @@ impl TableView {
 
 impl Render for TableView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.dev_open.is_some() && self.grid.read(cx).export_source().is_some() {
+        if self.dev_open.is_some() && self.grid.read(cx).is_table() {
             let asked = self.dev_open.take();
             cx.defer_in(window, move |view, window, cx| match asked.as_deref() {
                 Some("export") => view.open_export(window, cx),
@@ -2052,6 +2105,20 @@ fn keyless_note(palette: &Palette) -> impl IntoElement {
              apart to page by: read through a cursor, in the order the server returns them, \
              and released after a minute idle.",
     )
+}
+
+/// A table opens on its columns and what each means; its rows are read only
+/// once Data is shown. `SEQUELIZER_DEV_SUBTAB` picks another, and Data's own
+/// switches open on Data, for screenshots.
+fn opens_on() -> Sub {
+    let asked = std::env::var("SEQUELIZER_DEV_SUBTAB").ok();
+    asked.and_then(|word| Sub::named(&word)).unwrap_or_else(|| {
+        if dev_wants_data() {
+            Sub::Data
+        } else {
+            Sub::Structure
+        }
+    })
 }
 
 /// Whether a development switch for Data is set: the table then opens on

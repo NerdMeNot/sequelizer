@@ -663,7 +663,7 @@ pub fn sorted(dialect: Dialect, sql: &str, at: usize, down: bool) -> String {
 }
 
 /// The tokens of `range` between its own commas.
-fn parted(sigs: &[Sig<'_>], range: Range<usize>) -> Vec<Range<usize>> {
+pub(crate) fn parted(sigs: &[Sig<'_>], range: Range<usize>) -> Vec<Range<usize>> {
     let mut depth = 0_usize;
     let mut parts = Vec::new();
     let mut start = range.start;
@@ -683,7 +683,7 @@ fn parted(sigs: &[Sig<'_>], range: Range<usize>) -> Vec<Range<usize>> {
 }
 
 /// A shown column's tokens without its name, and the name.
-fn named(sigs: &[Sig<'_>], range: Range<usize>) -> (Range<usize>, Option<Box<str>>) {
+pub(crate) fn named(sigs: &[Sig<'_>], range: Range<usize>) -> (Range<usize>, Option<Box<str>>) {
     let sig = |back: usize| {
         let at = range
             .end

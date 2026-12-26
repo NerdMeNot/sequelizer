@@ -47,6 +47,8 @@ pub enum PeekEvent {
     Closed,
     /// Run the query again for the rest of the value.
     ReadOn,
+    /// Show the member at this path as a column of its own.
+    Column(Box<[Step]>),
     /// Show the value beside the rows, where there is room to read it.
     Beside,
     /// Narrow the table's rows by these.
@@ -92,7 +94,12 @@ fn opened_filters(pointed: &Pointed) -> Vec<Filter> {
 pub(super) fn holds_there(document: &Document, line: u32) -> Option<Test> {
     let path = document.path(line)?;
     let scalar = document.scalar(line)?;
-    Some(Test::PathEquals {
+    Some(holds_at(&path, Scalar::text(&scalar)?.into()))
+}
+
+/// The test that a JSON column holds `value` at `path`.
+pub(super) fn holds_at(path: &[Step], value: Box<str>) -> Test {
+    Test::PathEquals {
         path: path
             .iter()
             .map(|step| match step {
@@ -100,8 +107,8 @@ pub(super) fn holds_there(document: &Document, line: u32) -> Option<Test> {
                 Step::Index(i) => i.to_string().into(),
             })
             .collect(),
-        value: Scalar::text(&scalar)?.into(),
-    })
+        value,
+    }
 }
 
 /// How to show a cell.
@@ -224,6 +231,8 @@ pub(super) struct PeekView {
     type_name: Box<str>,
     /// Filters can be made from it: it is a table's cell.
     filterable: bool,
+    /// A member of it can be a column of its own.
+    addable: bool,
     body: Body,
     /// Set while `body` is only the value's start.
     cut: Option<Cut>,
@@ -251,6 +260,8 @@ pub(super) struct Cell<'a> {
     pub row: u64,
     pub anchor: Point<Pixels>,
     pub filterable: bool,
+    /// A member of it can be a column of its own.
+    pub addable: bool,
 }
 
 impl PeekView {
@@ -265,6 +276,7 @@ impl PeekView {
             column: Box::from(""),
             type_name: Box::from(""),
             filterable: false,
+            addable: false,
             body: Body::Reading,
             cut: None,
             chosen: None,
@@ -291,6 +303,7 @@ impl PeekView {
         self.column = cell.column.into();
         self.type_name = cell.type_name.into();
         self.filterable = cell.filterable;
+        self.addable = cell.addable;
         self.chosen = None;
         self.copied = None;
         self.reading = reading;
@@ -668,6 +681,20 @@ impl PeekView {
                             .on_click(cx.listener(|peek, _, _, cx| peek.filter_by_value(cx))),
                     )
                 })
+                .children(
+                    path.filter(|path| self.addable && !path.is_empty())
+                        .map(|path| {
+                            Button::new("peek-column", "Add as column")
+                                .small()
+                                .render(palette)
+                                .debug_selector(|| "peek-column".to_owned())
+                                .on_click(cx.listener(move |peek, _, _, cx| {
+                                    // The event's own copy.
+                                    cx.emit(PeekEvent::Column(path.clone()));
+                                    peek.close(cx);
+                                }))
+                        }),
+                )
                 .children(
                     self.copied
                         .clone()

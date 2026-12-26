@@ -2764,6 +2764,7 @@ async fn the_newest_rows_come_newest_first() {
         key: &key,
         filters: &[],
         columns: None,
+        members: &[],
     };
     let newest = server.newest_table_rows(&query, 3).await;
     db.batch_execute("DROP SCHEMA sqz_newest CASCADE;")
@@ -2808,6 +2809,7 @@ async fn a_text_keys_newest_rows_come_in_byte_order() {
         key: &key,
         filters: &[],
         columns: None,
+        members: &[],
     };
     let newest = server.newest_table_rows(&query, 4).await;
     db.batch_execute("DROP SCHEMA sqz_bytes CASCADE;")
@@ -2855,6 +2857,7 @@ async fn a_table_is_paged_by_its_key_with_far_jumps_and_odd_values() {
         key: &key,
         filters: &[],
         columns: None,
+        members: &[],
     };
     let open = server.open_table_rows(&k, 100).await.unwrap();
     assert_eq!(&*open.key_at, [0, 1]);
@@ -2968,6 +2971,7 @@ async fn a_failed_page_inside_the_persons_transaction_leaves_it_usable() {
         key: &key,
         filters: &[],
         columns: None,
+        members: &[],
     };
     assert!(!server.inside_transaction().await.unwrap());
     server.run("BEGIN", 10).await.unwrap();
@@ -3608,6 +3612,7 @@ async fn a_table_is_read_through_its_filters() {
         key: &key,
         filters: &both,
         columns: None,
+        members: &[],
     };
     let open = server.open_table_rows(&query, 100).await.unwrap();
     assert_eq!(open.first.rows(), 100);
@@ -3744,6 +3749,7 @@ async fn counted(
         key,
         filters,
         columns: None,
+        members: &[],
     };
     server.count_table(&query).await
 }
@@ -3780,6 +3786,7 @@ async fn a_cell_is_read_whole_and_a_key_followed() {
         key: &key,
         filters: &[],
         columns: None,
+        members: &[],
     };
     // Whole, not cut; NULL as NULL; a row that's gone as gone.
     let value = |key: &'static str| {
@@ -3906,6 +3913,7 @@ async fn a_login_reads_only_the_columns_it_may() {
         key: &key,
         filters: &[],
         columns: Some(&columns),
+        members: &[],
     };
     let open = server.open_table_rows(&query, 10).await.unwrap();
     assert_eq!(open.columns.len(), 3);
@@ -4197,6 +4205,7 @@ async fn exports_read_parts_by_key_and_keep_long_values_whole() {
         key: &key,
         filters: &filters,
         columns: None,
+        members: &[],
     };
     let columns: Vec<(Box<str>, Kind)> = vec![
         ("id".into(), Kind::Number),
@@ -4789,6 +4798,7 @@ async fn grid_pages_cut_large_values_on_the_server_and_keep_the_rest() {
         key: &key,
         filters: &[],
         columns: Some(&names),
+        members: &[],
     };
     let open = server.open_table_rows(&query, 10).await.unwrap();
     // The columns keep their own types.
@@ -6572,4 +6582,83 @@ mod monitor {
             .await
             .unwrap();
     }
+}
+
+/// A value inside a JSON column is read as a column of its own: after the
+/// table's, cut and read whole as they are, and written to a file.
+#[tokio::test]
+async fn a_json_member_is_read_as_a_column() {
+    use sequelizer_engine::export::{Format, Kind};
+    use sequelizer_engine::json::Step;
+    use sequelizer_engine::rows::{Export, Member, RowValue};
+    use sequelizer_pg::keyset::TableQuery;
+
+    let db = admin().await;
+    db.batch_execute(
+        r#"DROP SCHEMA IF EXISTS sqz_member CASCADE; CREATE SCHEMA sqz_member;
+        CREATE TABLE sqz_member.events (id int PRIMARY KEY, "Doc" jsonb);
+        INSERT INTO sqz_member.events VALUES
+          (1, '{"it''s": {"city": "Lisbon"}, "tags": ["a", "b"]}'),
+          (2, jsonb_build_object('it''s', jsonb_build_object('city', repeat('x', 9000)))),
+          (3, '[1]'), (4, NULL)"#,
+    )
+    .await
+    .unwrap();
+    let mut server = server().await;
+    let table = server.table("sqz_member", "events").await.unwrap().unwrap();
+    let key = table.key.unwrap();
+    let members = [
+        Member::of("Doc", &[Step::Key("it's".into()), Step::Key("city".into())]),
+        Member::of("Doc", &[Step::Key("tags".into()), Step::Index(1)]),
+    ];
+    let own = [Box::from("id"), Box::from("Doc")];
+    let query = TableQuery {
+        schema: "sqz_member",
+        table: "events",
+        key: &key,
+        filters: &[],
+        columns: Some(&own),
+        members: &members,
+    };
+    let open = server.open_table_rows(&query, 2).await.unwrap();
+    let names: Vec<&str> = open.columns.iter().map(|c| &*c.name).collect();
+    assert_eq!(names, ["id", "Doc", "Doc.it's.city", "Doc.tags.1"]);
+    let said = |at| match open.first.cell(0, at) {
+        Some(Cell::Text { text, .. }) => text,
+        _ => panic!("a text"),
+    };
+    assert_eq!((said(2), said(3)), ("Lisbon", "b"));
+    let Some(Cell::Text { text: start, cut }) = open.first.cell(1, 2) else {
+        panic!("a text");
+    };
+    assert!(cut && start.len() < 9000);
+    let whole = server
+        .row_value(&query, &["2".into()], "Doc.it's.city")
+        .await
+        .unwrap();
+    assert_eq!(whole, RowValue::Text("x".repeat(9000)));
+    let rest = server
+        .table_page(&query, Some(&["2".into()]), 0, 2, 2, 4)
+        .await
+        .unwrap();
+    assert_eq!(
+        rest.cell(0, 2),
+        Some(Cell::Null),
+        "a list has no such member"
+    );
+    assert_eq!(rest.cell(1, 2), Some(Cell::Null));
+    assert_eq!(server.count_table(&query).await.unwrap(), 4);
+    let columns: Vec<(Box<str>, Kind)> = names
+        .iter()
+        .map(|name| (Box::from(*name), Kind::Text))
+        .collect();
+    let part = server
+        .export_part(&query, None, 1, &columns, Export::Text(Format::Csv))
+        .await
+        .unwrap();
+    assert!(part.text.starts_with("id,Doc,Doc.it's.city,Doc.tags.1\n"));
+    assert!(part.text.ends_with(",Lisbon,b\n"), "{}", part.text);
+    db.batch_execute("DROP SCHEMA sqz_member CASCADE")
+        .await
+        .unwrap();
 }

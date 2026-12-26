@@ -353,6 +353,7 @@ fn query<'a>(table: &'a str, key: &'a RowKey, filters: &'a [Filter]) -> TableQue
         key,
         filters,
         columns: None,
+        members: &[],
     }
 }
 
@@ -740,4 +741,65 @@ fn a_long_value_is_found_by_its_start() {
         let whole = if at == 1 { 5_001 } else { 5_001 * 2 + 3 };
         assert_eq!(found, [whole; 3]);
     }
+}
+
+/// A value inside a JSON column is read as a column of its own, after the
+/// table's; a row that holds no JSON has none, and stops nothing.
+#[test]
+fn a_json_member_is_read_as_a_column() {
+    use sequelizer_engine::json::Step;
+    use sequelizer_engine::rows::Member;
+
+    let made = shop("members");
+    let file = &made.file;
+    file.run("CREATE TABLE events (id INTEGER PRIMARY KEY, doc TEXT)")
+        .unwrap();
+    file.run(
+        r#"INSERT INTO events VALUES (1, '{"it''s": {"city": "Lisbon"}, "tags": ["a", "b"]}'),
+        (2, json_object('it''s', json_object('city', hex(zeroblob(4500))))),
+        (3, 'not {json'), (4, NULL)"#,
+    )
+    .unwrap();
+    let key = key_of(file, "events");
+    let members = [
+        Member::of("doc", &[Step::Key("it's".into()), Step::Key("city".into())]),
+        Member::of("doc", &[Step::Key("tags".into()), Step::Index(1)]),
+    ];
+    let all = TableQuery {
+        members: &members,
+        ..query("events", &key, &[])
+    };
+    let first = file.table_rows(&all, 2, false).unwrap();
+    let names: Vec<&str> = first.columns.iter().map(|c| &*c.name).collect();
+    assert_eq!(names, ["id", "doc", "doc.it's.city", "doc.tags.1"]);
+    let rows = cells(&first.first, 4);
+    assert_eq!(rows[0][2..], [Some("Lisbon".into()), Some("b".into())]);
+    assert!(matches!(
+        first.first.cell(1, 2),
+        Some(Cell::Text { cut: true, .. })
+    ));
+    assert_eq!(
+        file.row_value(&all, &["2".into()], "doc.it's.city")
+            .unwrap(),
+        RowValue::Text("0".repeat(9000))
+    );
+    // The pages after, whether its own columns are named or not.
+    let own = [Box::from("id"), Box::from("doc")];
+    for columns in [None, Some(&own[..])] {
+        let next = TableQuery { columns, ..all };
+        let page = file
+            .table_page(&next, Some(&["2".into()]), 0, 2, 5)
+            .unwrap();
+        let rows = cells(&page, 4);
+        assert_eq!(rows.len(), 2);
+        assert_eq!((&rows[0][2], &rows[1][2]), (&None, &None));
+    }
+    let columns = [
+        ("id".into(), Kind::Number),
+        ("doc.tags.1".into(), Kind::Text),
+    ];
+    let part = file
+        .export_part(&all, None, 1, &columns, Export::Text(Format::Csv))
+        .unwrap();
+    assert_eq!(part.text.replace('\r', ""), "id,doc.tags.1\n1,b\n");
 }

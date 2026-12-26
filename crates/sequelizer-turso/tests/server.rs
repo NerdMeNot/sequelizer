@@ -432,6 +432,7 @@ fn a_tables_rows_are_paged_and_counted() {
         columns: None,
         filters: &[],
         key: &key,
+        members: &[],
     };
     let rows = turso.tables().table_rows(&query, 100, false).unwrap();
     assert_eq!(rows.first.rows(), 100);
@@ -762,4 +763,45 @@ fn a_drafted_write_changes_what_its_trial_did() {
     turso.run("BEGIN").unwrap();
     assert!(write(sql, drafts, Finish::PlanOnly).is_err());
     turso.run("ROLLBACK").unwrap();
+}
+
+/// A value inside a JSON column is a column of its own there too, cut
+/// where it is kept.
+#[test]
+fn a_json_member_is_read_as_a_column() {
+    use sequelizer_engine::json::Step;
+    use sequelizer_engine::rows::Member;
+
+    let shop = shop();
+    let turso = &shop.turso;
+    done(
+        turso,
+        "CREATE TABLE events (id INTEGER PRIMARY KEY, doc TEXT)",
+    );
+    done(
+        turso,
+        r#"INSERT INTO events VALUES (1, '{"city": "Lisbon"}'),
+        (2, json_object('city', hex(zeroblob(4500)))), (3, 'not {json')"#,
+    );
+    let key = turso.tables().whole_table("main", "events").unwrap();
+    let key = key.unwrap().key.unwrap();
+    let query = TableQuery {
+        schema: "main",
+        table: "events",
+        columns: None,
+        filters: &[],
+        key: &key,
+        members: &[Member::of("doc", &[Step::Key("city".into())])],
+    };
+    let first = turso.tables().table_rows(&query, 1, false).unwrap();
+    assert_eq!(&*first.columns[2].name, "doc.city");
+    assert_eq!(cells(&first.first, 3)[0][2].as_deref(), Some("Lisbon"));
+    let page = turso.tables().table_page(&query, None, 1, 1, 5).unwrap();
+    // The server is the app's own tests' too.
+    done(turso, "DROP TABLE events");
+    assert!(matches!(
+        page.cell(0, 2),
+        Some(Cell::Text { cut: true, .. })
+    ));
+    assert_eq!(page.cell(1, 2), Some(Cell::Null));
 }

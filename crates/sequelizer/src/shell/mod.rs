@@ -74,7 +74,7 @@ use crate::ai_switch;
 use crate::assets::Icon;
 use crate::charts::events::MarkEvent;
 use crate::connect::{Ask, plainly};
-use crate::db::{Connection, Credentials, Password, Target};
+use crate::db::{Connection, Credentials, Password, Target, reads_into};
 use crate::editor::{EditorEvent, Source, SqlEditor};
 use crate::frame::{Closing, PageEvent};
 use crate::grid::{ResultEvent, ResultGrid};
@@ -520,6 +520,7 @@ fn watch_grid(
                 };
                 shell.finished(number, index, last, error.as_ref(), window, cx);
                 shell.tell_columns(number, index, cx);
+                shell.reader_follows(cx);
                 shell.dev_second_tab(number, window, cx);
                 // `SEQUELIZER_DEV_FIX=1` presses "Fix it" on a failure.
                 if let Some((message, _)) = error.as_ref().filter(|_| {
@@ -3204,13 +3205,15 @@ impl Shell {
         // Copies of the column's name and type: the grid is let go of
         // before the peek is updated, and the peek keeps them anyway.
         let (name, type_name) = (this.name.clone(), this.type_name.clone());
+        let is_member = view.is_some_and(|view| view.read(cx).member(&name).is_some());
         let cell = peek::Cell {
             dialect: self.source.dialect,
             column: &name,
             type_name: &type_name,
             row: row + 1,
             anchor,
-            filterable: view.is_some(),
+            filterable: view.is_some() && !(is_member && matches!(plan, Plan::Show(Body::Null))),
+            addable: tab.takes_members() && reads_into(self.source.dialect, &type_name),
         };
         let at = CellAt {
             number,
@@ -3265,6 +3268,12 @@ impl Shell {
             PeekEvent::ReadOn => {
                 if let Some(whole) = from.and_then(|at| self.whole_cell(at, How::Again, cx)) {
                     self.peek.update(cx, |peek, cx| peek.read_on(whole, cx));
+                }
+            }
+            PeekEvent::Column(path) => {
+                if let Some(at) = from {
+                    // What it can't do, the reader says; here it is rare.
+                    self.turn_column(at, path, window, cx).ok();
                 }
             }
             PeekEvent::Beside => {

@@ -22,12 +22,14 @@ use sequelizer_engine::Dialect;
 use sequelizer_engine::document::{Document, Hit, INDENT, Row};
 use sequelizer_engine::filter::{Family, Filter, Test};
 use sequelizer_engine::json::Step;
+use sequelizer_engine::rows::Member;
 
-use super::peek::{Cut, holds_there};
+use super::peek::{Cut, holds_at, holds_there};
 use super::whole::{CellAt, Whole};
 use crate::assets::Icon;
 use crate::db::json_path;
 use crate::field::{FieldEvent, TextField};
+use crate::grid::ResultGrid;
 use crate::local::Local;
 use crate::theme::size::{HAIR, ICON_SMALL, RADIUS_SMALL, S1, S2, S4};
 use crate::theme::ty::{DATA, LH_CODE, Type as _};
@@ -73,6 +75,9 @@ pub enum ReaderEvent {
     Row(i64),
     /// Narrow the table's rows by this.
     Filter(Box<Filter>),
+    /// Show the member at this path as a column of its own, or take that
+    /// off.
+    Column(Box<[Step]>),
 }
 
 /// The value's cell, as its grid has it.
@@ -80,12 +85,37 @@ pub(super) struct Cell {
     pub at: CellAt,
     /// Whose words a path into it is said in.
     pub dialect: Dialect,
+    /// The rows it is among, which say what is a column already.
+    pub grid: Entity<ResultGrid>,
+    /// What its column is called there.
+    pub title: Box<str>,
+    /// The column it is in, and where: a member shown as a column of its
+    /// own is within one of the table's.
     pub column: Box<str>,
+    pub within: Box<[Step]>,
     pub type_name: Box<str>,
+    /// What is in it can be reached by its path.
+    pub reachable: bool,
+    /// A member of it can be a column of its own.
+    pub addable: bool,
     /// Filters can be made from it: it is a table's cell.
     pub filterable: bool,
     /// What the grid holds of it: all of it, or its start.
     pub held: Option<Box<str>>,
+}
+
+impl Cell {
+    /// The path of the member on `line`, from the column it is in, and the
+    /// filter that holds the rows to its value.
+    fn member(&self, document: &Document, line: u32) -> Option<(Box<[Step]>, Option<Test>)> {
+        let path = document.path(line).filter(|path| !path.is_empty())?;
+        let whole: Box<[Step]> = self.within.iter().chain(&path).cloned().collect();
+        let test = holds_there(document, line).map(|test| match test {
+            Test::PathEquals { value, .. } => holds_at(&whole, value),
+            test => test,
+        });
+        Some((whole, test))
+    }
 }
 
 enum Shows {
@@ -431,6 +461,12 @@ impl ReaderView {
         cx.notify();
     }
 
+    /// Says why what was asked can't be done, where it was asked.
+    pub(super) fn say(&mut self, why: &'static str, cx: &mut Context<Self>) {
+        self.copied = Some(why.into());
+        cx.notify();
+    }
+
     fn copy(&mut self, text: String, said: &'static str, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         self.copied = Some(said.into());
@@ -474,7 +510,7 @@ impl ReaderView {
         let (title, note) = self.cell.as_ref().map_or_else(
             || (SharedString::from("Value"), SharedString::default()),
             |cell| {
-                let title = format!("{} · row {}", cell.column, units::grouped(cell.at.row + 1));
+                let title = format!("{} · row {}", cell.title, units::grouped(cell.at.row + 1));
                 let size = units::bytes(u64::try_from(self.size).unwrap_or(u64::MAX));
                 let note = match (&self.shows, &self.cut) {
                     (Shows::Value(_), None) => format!("{} · {size}", cell.type_name),
@@ -749,6 +785,41 @@ impl ReaderView {
             .collect()
     }
 
+    /// Shows the member chosen as a column of its own, or takes that off a
+    /// table; a query's own list says what it shows.
+    fn column_button(
+        cell: &Cell,
+        path: Box<[Step]>,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let grid = cell.grid.read(cx);
+        let name = Member::of(&cell.column, &path).name;
+        let shown = grid
+            .columns()
+            .is_some_and(|columns| columns.iter().any(|column| column.name == name));
+        if !cell.addable || (shown && !grid.is_table()) {
+            return None;
+        }
+        let label = if shown {
+            "Take it off"
+        } else {
+            "Add as column"
+        };
+        Some(
+            Button::new("reader-column", label)
+                .small()
+                .disabled(grid.is_going_back())
+                .render(palette)
+                .debug_selector(|| "reader-column".to_owned())
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.copied = None;
+                    // The event's own copy.
+                    cx.emit(ReaderEvent::Column(path.clone()));
+                })),
+        )
+    }
+
     /// Under the value: that only its start is here, or what can be done
     /// with it, or with the member chosen.
     fn foot(&self, palette: &Palette, cx: &Context<Self>) -> Option<Div> {
@@ -771,10 +842,10 @@ impl ReaderView {
                 .child(words)
         };
         let document = self.document();
-        let chosen = self.chosen.zip(document).and_then(|(line, document)| {
-            let path = document.path(line).filter(|path| !path.is_empty())?;
-            Some((path, holds_there(document, line)))
-        });
+        let chosen = self
+            .chosen
+            .zip(document)
+            .and_then(|(line, document)| cell.member(document, line));
         let copy = |id: &'static str, label: &'static str| {
             Button::new(id, label)
                 .small()
@@ -805,15 +876,18 @@ impl ReaderView {
         let acts = if let Some((path, test)) = chosen {
             let sql = json_path(cell.dialect, &cell.column, &path);
             Some(
-                line.child(quiet(said.unwrap_or_else(|| path_words(&path).into())))
-                    .child(copy("reader-copy-path", "Copy path").on_click(cx.listener(
-                        move |view, _, _, cx| {
-                            // The clipboard's own copy.
-                            view.copy(sql.clone(), "Copied its path, as SQL", cx);
-                        },
-                    )))
+                line.child(quiet(said.unwrap_or_else(|| path_words(&path).into())).truncate())
+                    .when(cell.reachable, |line| {
+                        line.child(copy("reader-copy-path", "Copy path").on_click(cx.listener(
+                            move |view, _, _, cx| {
+                                // The clipboard's own copy.
+                                view.copy(sql.clone(), "Copied its path, as SQL", cx);
+                            },
+                        )))
+                    })
+                    .children(Self::column_button(cell, path, palette, cx))
                     .children(test.filter(|_| cell.filterable).map(|test| {
-                        Button::new("reader-filter", "Filter by this value")
+                        Button::new("reader-filter", "Filter by it")
                             .small()
                             .render(palette)
                             .debug_selector(|| "reader-filter".to_owned())

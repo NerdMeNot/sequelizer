@@ -73,6 +73,7 @@ fn grid(cx: &mut TestAppContext, keyed: bool) -> Entity<ResultGrid> {
             },
             filters: Box::new([]),
             columns: None,
+            members: Box::default(),
         };
         (Arc::new(source), Box::from([0]))
     });
@@ -156,6 +157,7 @@ fn bench<'a>(
                 row: 48_117_703,
                 anchor: point(px(40.), px(80.)),
                 filterable: true,
+                addable: false,
             };
             peek.show(&cell, body, None, window, cx);
         });

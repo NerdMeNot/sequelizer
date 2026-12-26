@@ -213,6 +213,7 @@ fn key_at(file: &Lake, table: &Table, (schema, name): (&str, &str), wanted: &str
         key,
         filters: &[],
         columns: None,
+        members: &[],
     };
     let first = file.table_rows(&query, 256, false).unwrap();
     let skip = wanted.parse().unwrap();
@@ -613,4 +614,54 @@ fn every_way_in_to_every_store_is_one_duckdb_takes() {
                 .unwrap_or_else(|error| panic!("{store:?} {way:?}: {error}"));
         }
     }
+}
+
+/// A value inside a JSON column is read as a column of its own, after the
+/// table's: cut as they are, and read whole by the row's key.
+#[test]
+fn a_json_member_is_read_as_a_column() {
+    use sequelizer_engine::json::Step;
+    use sequelizer_engine::rows::{Member, RowValue};
+
+    let (_folder, file) = made();
+    for sql in [
+        "CREATE TABLE events (id INTEGER PRIMARY KEY, doc JSON)",
+        r#"INSERT INTO events VALUES (1, '{"it''s": {"city": "Lisbon"}, "tags": ["a", "b"]}'),
+           (2, json_object('it''s', json_object('city', repeat('x', 9000)))), (3, NULL)"#,
+    ] {
+        file.run(sql).unwrap();
+    }
+    let table = whole(&file, "main", "events");
+    let members = [
+        Member::of("doc", &[Step::Key("it's".into()), Step::Key("city".into())]),
+        Member::of("doc", &[Step::Key("tags".into()), Step::Index(1)]),
+    ];
+    let own = [Box::from("id"), Box::from("doc")];
+    let query = TableQuery {
+        schema: "main",
+        table: "events",
+        key: table.key.as_ref().unwrap(),
+        filters: &[],
+        columns: Some(&own),
+        members: &members,
+    };
+    let first = file.table_rows(&query, 2, false).unwrap();
+    let names: Vec<&str> = first.columns.iter().map(|c| &*c.name).collect();
+    assert_eq!(names, ["id", "doc", "doc.it's.city", "doc.tags.1"]);
+    let said = |at| match first.first.cell(0, at) {
+        Some(Cell::Text { text, .. }) => text.to_owned(),
+        _ => panic!("a text"),
+    };
+    assert_eq!((said(2), said(3)), ("Lisbon".into(), "b".into()));
+    assert!(matches!(
+        first.first.cell(1, 2),
+        Some(Cell::Text { cut: true, .. })
+    ));
+    let key = key_of(&first.first, 1, &first.key_at).unwrap();
+    assert_eq!(
+        file.row_value(&query, &key, "doc.it's.city").unwrap(),
+        RowValue::Text("x".repeat(9000))
+    );
+    let rest = file.table_page(&query, Some(&key), 0, 2, 2).unwrap();
+    assert_eq!((rest.rows(), rest.cell(0, 2)), (1, Some(Cell::Null)));
 }

@@ -49,6 +49,10 @@ pub(super) fn keep_drawn(
     until(cx, "the question", |cx| {
         view.read_with(cx, |view, _| view.all().len() > had)
     });
+    // Its own page reads it again.
+    until(cx, "its answer, kept", |cx| {
+        view.read_with(cx, |view, _| view.reads().is_some())
+    });
     cx.run_until_parked();
 }
 

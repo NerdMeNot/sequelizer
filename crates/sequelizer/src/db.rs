@@ -119,7 +119,7 @@ pub struct ImportPlan {
 }
 use sequelizer_engine::result::{Origin, Outcome, Page};
 pub use sequelizer_engine::rows::{
-    CommonValues, Export, Fields, Part, RowKey, RowValue, RowsPlan, TableQuery, TableRows,
+    CommonValues, Export, Fields, Member, Part, RowKey, RowValue, RowsPlan, TableQuery, TableRows,
 };
 use sequelizer_engine::storage::StoreKeys;
 use sequelizer_pg::{ConnectOptions, Named, Server, Tls};
@@ -675,6 +675,23 @@ pub fn json_path(dialect: Dialect, column: &str, path: &[sequelizer_engine::json
     }
 }
 
+/// The same in any `value`, as SQL, for a column of its own: null where
+/// there is none.
+pub fn json_at(dialect: Dialect, value: &str, path: &[sequelizer_engine::json::Step]) -> String {
+    match dialect {
+        Dialect::DuckDb => sequelizer_lake::table::json_at(value, path),
+        Dialect::Sqlite => sequelizer_sqlite::table::json_at(value, path),
+        Dialect::Postgres => sequelizer_pg::keyset::json_at(value, path),
+    }
+}
+
+/// Whether the engine reads into a column of `type_name` as JSON. `SQLite`
+/// keeps JSON as text, and reads into any.
+pub fn reads_into(dialect: Dialect, type_name: &str) -> bool {
+    use sequelizer_engine::filter::Family;
+    dialect == Dialect::Sqlite || Family::of(type_name) == Family::Json
+}
+
 /// The type a new table's column is made with, for what a file's values
 /// look like.
 pub const fn type_for(dialect: Dialect, kind: import::Kind) -> &'static str {
@@ -704,6 +721,8 @@ pub struct TableSource {
     pub filters: Box<[Filter]>,
     /// Every column when `None`.
     pub columns: Option<Box<[Box<str>]>>,
+    /// Values inside its JSON columns, read as columns after its own.
+    pub members: Box<[Member]>,
 }
 
 impl TableSource {
@@ -715,6 +734,7 @@ impl TableSource {
             key: &self.key,
             filters: &self.filters,
             columns: self.columns.as_deref(),
+            members: &self.members,
         }
     }
 }
@@ -904,6 +924,7 @@ impl TableRead {
             // Named, even when every one may be read: a page is read with
             // each value cut on the server, which needs their names.
             columns: Some(self.readable().map(Box::from).collect()),
+            members: Box::default(),
         })
     }
 

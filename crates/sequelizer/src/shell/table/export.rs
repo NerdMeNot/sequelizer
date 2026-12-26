@@ -321,11 +321,11 @@ impl TableView {
         let Step::Chosen(path) = &dialog.step else {
             return;
         };
-        let Some((table, columns)) = self.grid.read(cx).export_source() else {
+        let how = dialog.how;
+        let Some((table, columns)) = self.grid.read(cx).export_source(how) else {
             self.export_failed("The rows aren't a table's read by key.".into(), cx);
             return;
         };
-        let how = dialog.how;
         // The task's own handle and path: it outlives this call.
         let connection = connection.clone();
         let path = path.clone();

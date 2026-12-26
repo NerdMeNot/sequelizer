@@ -1234,7 +1234,7 @@ impl Import {
                     .child(div().w(px(80.)).child("Line"))
                     .child(div().w(px(120.)).child("Column"))
                     .child(div().w(px(160.)).child("Value"))
-                    .child(div().flex_1().child("The server said")),
+                    .child(div().flex_1().child("Why")),
             )
             .children(rows)
             .children(more)
@@ -1364,7 +1364,7 @@ fn rejected_row(
                 .min_w_0()
                 .caption()
                 .mono()
-                .child(format!("{} ({})", r.message, r.code)),
+                .child(r.message.to_string()),
         )
 }
 

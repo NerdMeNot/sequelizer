@@ -92,7 +92,7 @@ impl Error {
         };
         let said = |words: &[&str]| words.iter().any(|word| failure.message.contains(word));
         if matches!(self, Self::Files(_)) && !said(&["not a valid DuckDB database file"]) {
-            return if said(&["403", "401"]) {
+            return if is_refused(&failure.message) {
                 ConnectProblem::FilesRefused
             } else {
                 ConnectProblem::FilesUnreachable
@@ -233,6 +233,26 @@ fn caret(shown: &str) -> Option<usize> {
     text.char_indices().nth(across).map(|(at, _)| at)
 }
 
+/// Whether a store answered that the way in was refused: 401 or 403 as a
+/// status, never as part of the file's own name, which the message says
+/// too.
+fn is_refused(message: &str) -> bool {
+    ["401", "403"].iter().any(|status| {
+        message.match_indices(status).any(|(at, _)| {
+            let before = message.get(..at).and_then(|text| text.chars().next_back());
+            let mut after = message.get(at + status.len()..).unwrap_or("").chars();
+            let begins = before.is_none_or(|c| c.is_whitespace() || matches!(c, '(' | ':' | '='));
+            let ends = match after.next() {
+                Some('.') => after.next().is_none_or(char::is_whitespace),
+                next => {
+                    next.is_none_or(|c| c.is_whitespace() || matches!(c, ')' | ',' | ':' | ';'))
+                }
+            };
+            begins && ends
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -308,5 +328,23 @@ mod tests {
             problem("FATAL:  database \"x\" does not exist"),
             ConnectProblem::NoSuchDatabase
         );
+    }
+
+    #[test]
+    fn a_number_in_a_files_name_is_no_refusal() {
+        for refused in [
+            "HTTP GET error on 'https://a.b/c.parquet' (HTTP 403)",
+            "HTTP Error: 401 Unauthorized",
+            "status code: 403.",
+        ] {
+            assert!(is_refused(refused), "{refused}");
+        }
+        for missing in [
+            "Cannot open file \"/tmp/sqz-lake-40312-0/files/t.parquet\": No such file",
+            "Cannot open file \"/data/401/ducklake-0193-403.parquet\"",
+            "HTTP GET error on 's3://b/year 403/a.parquet' (HTTP 404)",
+        ] {
+            assert!(!is_refused(missing), "{missing}");
+        }
     }
 }

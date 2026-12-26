@@ -3,6 +3,7 @@
 //! boxes, lines and areas one path each; every mark answers the pointer
 //! with its figures, and nothing moves by itself.
 
+mod echo;
 pub mod events;
 mod marks;
 mod parts;
@@ -78,6 +79,8 @@ pub struct Drawn {
     before: Option<Vec<Option<f64>>>,
     /// The stretches of time its marks are, where they are.
     along: Option<Rc<Stretches>>,
+    /// Each mark's figure over them, where there is one of each.
+    figures: Rc<[SharedString]>,
     /// The last stretch of time isn't over yet.
     so_far: bool,
     /// What a ranking's marks add up to, each a part of it.
@@ -142,7 +145,14 @@ impl Drawn {
             Plot::Pairs { points, .. } => Some(Axis::of(points.iter().map(|(x, ..)| *x))),
             _ => None,
         };
+        let figures = one
+            .iter()
+            .filter(|_| along_time(chart))
+            .flat_map(|one| &one.values)
+            .map(|value| value.map_or_else(SharedString::default, |v| figure(v).into()))
+            .collect();
         Self {
+            figures,
             headline: headline(&plot, chart, measure.as_deref(), &adds)
                 .filter(|_| !listed.cut)
                 .or_else(|| turned.as_ref()?.headline().map(SharedString::from)),

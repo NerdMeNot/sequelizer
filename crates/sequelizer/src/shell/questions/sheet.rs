@@ -34,6 +34,54 @@ pub(in crate::shell) enum Value {
 }
 
 impl Value {
+    /// On one line, as it is kept in a dashboard's view.
+    pub(in crate::shell) fn as_text(&self) -> String {
+        let kept = |text: &str| {
+            let text = text.replace('\\', "\\\\");
+            text.replace('\t', "\\t").replace('\n', "\\n")
+        };
+        let (kind, held) = match self {
+            Self::Any => ("any", Vec::new()),
+            Self::One(one) => ("one", vec![kept(one)]),
+            Self::Many(many) => ("many", many.iter().map(|one| kept(one)).collect()),
+            Self::AllBut(many) => ("but", many.iter().map(|one| kept(one)).collect()),
+            Self::Holds(part) => ("holds", vec![kept(part)]),
+            Self::Range(range) => ("range", vec![kept(range)]),
+        };
+        std::iter::once(kind.to_owned())
+            .chain(held)
+            .collect::<Vec<_>>()
+            .join("\t")
+    }
+
+    /// What [`Self::as_text`] wrote; `None` for a newer build's.
+    pub(in crate::shell) fn of_text(text: &str) -> Option<Self> {
+        let read = |text: &str| -> Box<str> {
+            let mut letters = text.chars();
+            let letters = std::iter::from_fn(|| match letters.next()? {
+                '\\' => match letters.next()? {
+                    't' => Some('\t'),
+                    'n' => Some('\n'),
+                    other => Some(other),
+                },
+                letter => Some(letter),
+            });
+            letters.collect::<String>().into()
+        };
+        let mut parts = text.split('\t');
+        let kind = parts.next()?;
+        let mut held = parts.map(read);
+        Some(match kind {
+            "any" => Self::Any,
+            "one" => Self::One(held.next()?),
+            "many" => Self::Many(held.collect()),
+            "but" => Self::AllBut(held.collect()),
+            "holds" => Self::Holds(held.next()?),
+            "range" => Self::Range(held.next()?),
+            _ => return None,
+        })
+    }
+
     /// What `blank` starts at.
     fn start(blank: &Blank) -> Self {
         let starts = blank.starts.trim();
@@ -75,6 +123,11 @@ impl Values {
     pub(in crate::shell) fn set(&mut self, name: &str, value: Value) {
         self.restart(name);
         self.0.push((name.into(), value));
+    }
+
+    /// Whether `blank` holds what it starts at.
+    pub(in crate::shell) fn is_at_start(&self, blank: &Blank) -> bool {
+        self.of(blank) == Value::start(blank)
     }
 
     /// Goes back to where it starts.

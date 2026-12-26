@@ -918,6 +918,15 @@ const MIGRATIONS: &[&str] = &[
     );
     CREATE INDEX event_by_place ON event (connection, database, starts);
     ",
+    // What a dashboard's filters hold, kept under a name.
+    "
+    CREATE TABLE dashboard_view (
+        dashboard INTEGER NOT NULL REFERENCES dashboard (id) ON DELETE CASCADE,
+        name      TEXT    NOT NULL,
+        holds     TEXT    NOT NULL,
+        PRIMARY KEY (dashboard, name)
+    );
+    ",
 ];
 
 /// Brings `db` up to the newest schema this build knows. Each step is one

@@ -235,3 +235,22 @@ fn a_time_filter_holds_a_whole_period() {
     assert_eq!(said("2026-10-05"), "5 Oct 2026");
     assert_eq!(said("2025-01-01 to 2025-03-31"), "1 Jan 2025 – 31 Mar 2025");
 }
+
+#[test]
+fn what_a_filter_holds_is_kept_on_one_line() {
+    let odd: Box<str> = "a\tb\\n\nc".into();
+    let held = [
+        Value::Any,
+        Value::One(odd.clone()),
+        Value::Many(vec![odd, "".into(), "UA".into()]),
+        Value::AllBut(vec!["AA".into()]),
+        Value::Holds("N7".into()),
+        Value::Range("over 120".into()),
+    ];
+    for value in held {
+        let text = value.as_text();
+        assert!(!text.contains('\n'), "{text}");
+        assert_eq!(Value::of_text(&text), Some(value));
+    }
+    assert_eq!(Value::of_text("sooner\tx"), None);
+}

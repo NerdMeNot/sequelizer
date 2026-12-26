@@ -216,7 +216,8 @@ fn start(cx: &mut App, launched: std::time::Instant) -> anyhow::Result<()> {
 
 /// `SEQUELIZER_DEV_PRESSES=<x>,<y>;<x>,<y>…` presses the first window at
 /// each place, in points from its top left, one a second from five seconds
-/// after start: a real press goes the way a person's does. For
+/// after start: a real press goes the way a person's does; `~<x>,<y>` only
+/// moves the pointer there. For
 /// development, never in normal use.
 fn dev_presses(cx: &App) {
     use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput, point, px};
@@ -229,6 +230,9 @@ fn dev_presses(cx: &App) {
         cx.background_executor().timer(pause(4)).await;
         for place in places.split(';') {
             cx.background_executor().timer(pause(1)).await;
+            let (place, only) = place
+                .strip_prefix('~')
+                .map_or((place, false), |at| (at, true));
             let Some((x, y)) = place.split_once(',') else {
                 continue;
             };
@@ -240,6 +244,11 @@ fn dev_presses(cx: &App) {
                 let Some(window) = cx.windows().first().copied() else {
                     return;
                 };
+                // The pointer gets there first, as a hand's does.
+                let there = PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                    position,
+                    ..gpui::MouseMoveEvent::default()
+                });
                 let down = PlatformInput::MouseDown(MouseDownEvent {
                     button: MouseButton::Left,
                     position,
@@ -255,8 +264,12 @@ fn dev_presses(cx: &App) {
                 });
                 window
                     .update(cx, |_, window, cx| {
-                        window.dispatch_event(down, cx);
-                        window.dispatch_event(up, cx);
+                        window.dispatch_event(there, cx);
+                        // A place after `~` is only gone to.
+                        if !only {
+                            window.dispatch_event(down, cx);
+                            window.dispatch_event(up, cx);
+                        }
                     })
                     .ok(); // closed since: nothing to press
             });

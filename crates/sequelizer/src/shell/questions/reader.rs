@@ -89,7 +89,9 @@ impl Reader {
         }
     }
 
-    fn name_of(&self, source: &str, value: &str) -> Option<&str> {
+    /// What `value` of the list from `source` is called, where it was
+    /// picked by its name.
+    pub(in crate::shell) fn name_of(&self, source: &str, value: &str) -> Option<&str> {
         let mut names = self.names.iter();
         let found = names.find(|(of, known, _)| **of == *source && **known == *value)?;
         Some(&found.2)

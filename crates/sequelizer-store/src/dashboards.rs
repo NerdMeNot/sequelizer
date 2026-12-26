@@ -16,6 +16,16 @@ use crate::{Error, Result, Scope, Store};
 pub struct Dashboard {
     pub id: i64,
     pub board: Board,
+    /// What its filters may hold, each under a name, by name.
+    pub views: Vec<KeptView>,
+}
+
+/// What a dashboard's filters hold, under a name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeptView {
+    pub name: Box<str>,
+    /// As the app writes it.
+    pub holds: Box<str>,
 }
 
 impl Store {
@@ -45,9 +55,42 @@ impl Store {
                 Ok(Dashboard {
                     id,
                     board: board.mended(),
+                    views: self.views_of(id)?,
                 })
             })
             .collect()
+    }
+
+    fn views_of(&self, id: i64) -> Result<Vec<KeptView>> {
+        let mut views = self.db.prepare(
+            "SELECT name, holds FROM dashboard_view WHERE dashboard = ?1
+             ORDER BY name COLLATE NOCASE",
+        )?;
+        let views = views.query_map([id], |row| {
+            Ok(KeptView {
+                name: row.get(0)?,
+                holds: row.get(1)?,
+            })
+        })?;
+        Ok(views.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Keeps `view` of dashboard `id`, in place of the one of its name.
+    pub fn keep_view(&mut self, id: i64, view: &KeptView) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO dashboard_view (dashboard, name, holds) VALUES (?1, ?2, ?3)
+             ON CONFLICT (dashboard, name) DO UPDATE SET holds = excluded.holds",
+            params![id, view.name, view.holds],
+        )?;
+        Ok(())
+    }
+
+    pub fn forget_view(&mut self, id: i64, name: &str) -> Result<()> {
+        self.db.execute(
+            "DELETE FROM dashboard_view WHERE dashboard = ?1 AND name = ?2",
+            params![id, name],
+        )?;
+        Ok(())
     }
 
     fn tabs_of(&self, id: i64) -> Result<Vec<Tab>> {
@@ -409,6 +452,18 @@ mod tests {
         let fewer = one.board.clone().without(1);
         assert!(store.save_dashboard(id, &fewer).unwrap());
         assert_eq!(store.dashboards(HERE).unwrap()[0].board, fewer);
+
+        let view = |holds: &str| KeptView {
+            name: "West".into(),
+            holds: holds.into(),
+        };
+        store.keep_view(id, &view("a\tone\t1")).unwrap();
+        store.keep_view(id, &view("a\tone\t2")).unwrap();
+        let views = |store: &Store| store.dashboards(HERE).unwrap().remove(0).views;
+        assert_eq!(views(&store), [view("a\tone\t2")]);
+        store.forget_view(id, "West").unwrap();
+        assert_eq!(views(&store), []);
+        store.keep_view(id, &view("")).unwrap();
         assert!(store.forget_dashboard(id).unwrap());
         assert!(!store.save_dashboard(id, &fewer).unwrap());
         assert_eq!(store.questions(HERE).unwrap().len(), 2, "they stay");

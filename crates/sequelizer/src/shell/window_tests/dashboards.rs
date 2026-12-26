@@ -442,6 +442,30 @@ fn a_filter_on_a_column_reaches_every_tile_that_has_it(cx: &mut TestAppContext) 
     // Three refunds, of two statuses.
     assert_eq!([1, 2, 3].map(|id| rows(&ranged, id)), [2, 3, 3]);
 
+    // Kept under a name, it is one press away from how it starts.
+    click("dashboard-views", cx);
+    cx.simulate_input("Three to five");
+    click("view-save", cx);
+    until(cx, "the view to be kept", |cx| {
+        view.read_with(cx, |view, _| view.all()[0].views.len() == 1)
+    });
+    click("dashboard-views", cx);
+    click("view-start", cx);
+    assert_eq!(read(&view, 3, cx), before);
+    click("dashboard-views", cx);
+    assert!(
+        cx.debug_bounds("view-save").is_none(),
+        "there is nothing to save"
+    );
+    click("view-0", cx);
+    assert_eq!(read(&view, 3, cx), ranged);
+    click("dashboard-views", cx);
+    click("view-gone-0", cx);
+    until(cx, "the view to be gone", |cx| {
+        view.read_with(cx, |view, _| view.all()[0].views.is_empty())
+    });
+    cx.simulate_keystrokes("escape");
+
     // Told to leave one alone, it shows everything again.
     click("dashboard-edit", cx);
     click("dashboard-filters", cx);
@@ -695,4 +719,40 @@ fn a_first_dashboard_is_made_from_a_table(cx: &mut TestAppContext) {
     click("filters-reset", cx);
     assert_eq!(read(&view, tiles - 1, cx), before);
     assert!(cx.debug_bounds("filters-reset").is_none());
+}
+
+/// Resting on a month in one tile lights it in the others.
+#[gpui::test]
+fn a_month_pointed_at_is_lit_on_every_tile(cx: &mut TestAppContext) {
+    const COUNTED: &str = "SELECT make_date(2026, 9 + id % 3, 1) AS month, count(*) AS refunds \
+                           FROM sales.refunds GROUP BY 1 ORDER BY 1";
+    const LARGEST: &str = "SELECT make_date(2026, 9 + id % 3, 1) AS month, max(amount) AS largest \
+                           FROM sales.refunds GROUP BY 1 ORDER BY 1";
+    let (shell, _sent, cx) = shop_converse("sqz_window_dash_echo", cx);
+    let (questions, view) = views(&shell, cx);
+    click("rail-questions", cx);
+    keep_drawn(&questions, COUNTED, "By month", cx);
+    keep_drawn(&questions, LARGEST, "Largest", cx);
+    click("rail-dashboards", cx);
+    click("dashboard-new", cx);
+    click("put-1", cx);
+    click("put-2", cx);
+    read(&view, 2, cx);
+    click("dashboard-done", cx);
+    until(cx, "it to be kept", |cx| {
+        view.read_with(cx, |view, _| view.all().len() == 1 && !view.editing())
+    });
+    let lit = |cx: &mut VisualTestContext| {
+        ["same-tile-1", "same-tile-2"].map(|tile| cx.debug_bounds(tile).is_some())
+    };
+    assert_eq!(lit(cx), [false, false]);
+    let mark = cx.debug_bounds("mark-1-0").unwrap();
+    cx.simulate_mouse_move(mark.center(), None, Modifiers::none());
+    cx.run_until_parked();
+    // Never the one the pointer is on.
+    let [first, second] = lit(cx);
+    assert!(first != second, "{first} {second}");
+    cx.simulate_mouse_move(point(px(5.), px(5.)), None, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(lit(cx), [false, false]);
 }

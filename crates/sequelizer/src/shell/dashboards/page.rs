@@ -151,6 +151,7 @@ impl Dashboards {
                     .tooltip(tip("Every filter as the dashboard starts", None))
                     .on_click(cx.listener(|view, _, _, cx| view.reset(cx)))
             }))
+            .children(self.views_pill(open, window, palette, cx))
             .children(self.by_pill(open, window, palette, cx))
             .children(filters)
             // Nothing on it to read: nothing to press.
@@ -386,6 +387,9 @@ impl Dashboards {
             Pop::Add { find, .. } => self.add_menu(open, find, palette, cx),
             Pop::Fills(tile) => self.fills_menu(open, *tile, palette, cx)?,
             Pop::By => Self::by_menu(open, palette, cx),
+            Pop::Views { name } => {
+                self.views_menu(open, name.as_ref().map(|(name, _)| name), palette, cx)
+            }
             Pop::More => Self::more_menu(open, palette, cx),
             Pop::Tab(tab) => Self::tab_menu(open, *tab, palette, cx),
             Pop::Offers(_, _, offers) => offers_panel(offers, palette, cx, Self::take_offer),

@@ -36,7 +36,7 @@ mod verified;
 
 pub use ai::{AiProvider, AiSpend, AiUse, Check, JobSpend, KeyFrom};
 pub use connection_ai::ConnectionAi;
-pub use dashboards::Dashboard;
+pub use dashboards::{Dashboard, KeptView};
 pub use environment::{Environment, EnvironmentProblem};
 pub use events::Event;
 pub use group::{Elsewhere, Group, Joining, Suggestion, database_key};

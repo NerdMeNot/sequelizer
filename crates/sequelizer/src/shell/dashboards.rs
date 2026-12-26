@@ -19,6 +19,7 @@ pub(super) mod put;
 mod side;
 mod tabs;
 pub(super) mod tile;
+mod views;
 pub(super) mod window;
 
 use std::rc::Rc;
@@ -177,6 +178,10 @@ enum Pop {
     Fills(u32),
     /// The stretch of time to gather every answer by.
     By,
+    /// Its saved views, and the name being given to what its filters hold.
+    Views {
+        name: Option<(Entity<TextField>, Subscription)>,
+    },
     /// What can be done with the dashboard.
     More,
     /// What can be done with this page of it.

@@ -10,6 +10,7 @@ use gpui::{
 use sequelizer_engine::chart::axis::{Axis, fitting};
 use sequelizer_engine::chart::{Chart, Series};
 
+use super::echo::{Pointed, SameTime, pointing};
 use super::events::{Marks, Room};
 use super::{Drawn, Press, Pressed, ink, legend, pressable, said, value_at};
 use crate::theme::Palette;
@@ -269,6 +270,8 @@ impl Drawn {
             let part = (series.len() == 1).then_some(0);
             let mark = Pressed::Mark { at, part };
             let slot = pressable(self.slot(id, at, series, palette), mark, press);
+            let days = self.along.as_ref().and_then(|along| along.days(at));
+            let slot = pointing(slot, id, days.map(|(from, last)| Pointed::Time(from, last)));
             match self.chart {
                 Chart::Stacked => slot.children(self.stack(id, at, series, press, palette)),
                 Chart::Line | Chart::Area => slot.children(self.dots(at, series, palette)),
@@ -299,6 +302,11 @@ impl Drawn {
                                     .when(!strokes.is_empty(), |d| d.child(painted(strokes)))
                                     .child(div().relative().size_full().flex().children(slots))
                                     .children(self.set_line(palette))
+                                    .children(self.along.as_ref().map(|along| SameTime {
+                                        chart: SharedString::from(id.to_owned()),
+                                        along: Rc::clone(along),
+                                        said: Rc::clone(&self.figures),
+                                    }))
                                     .children(self.along.as_ref().map(|along| Marks {
                                         id: SharedString::from(id.to_owned()),
                                         along: Rc::clone(along),

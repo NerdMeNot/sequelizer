@@ -88,6 +88,28 @@ impl Stretches {
         self.begin.get(at).copied()
     }
 
+    #[must_use]
+    #[expect(clippy::len_without_is_empty, reason = "there is always one")]
+    pub const fn len(&self) -> usize {
+        self.begin.len()
+    }
+
+    /// The first and last day of the `at`th.
+    #[must_use]
+    pub fn days(&self, at: usize) -> Option<(Day, Day)> {
+        let next = self.begin.get(at + 1).copied().unwrap_or(self.end);
+        Some((self.begins(at)?, next.plus_days(-1)))
+    }
+
+    /// Those that hold any of the days from `from` to `last`.
+    #[must_use]
+    pub fn marks(&self, from: Day, last: Day) -> Option<std::ops::Range<usize>> {
+        let until = self.begin.partition_point(|begin| *begin <= last);
+        let first = self.begin.partition_point(|begin| *begin <= from);
+        let first = first.saturating_sub(1);
+        (first < until && from < self.end).then_some(first..until)
+    }
+
     /// Where `day` is along them, as a share of the whole; `None` off
     /// either end.
     #[must_use]
@@ -712,6 +734,15 @@ mod tests {
         assert_eq!(months.begins(1), Some(day("2026-02-01")));
         assert!(months.place(day("2026-04-30")).is_some());
         assert_eq!(months.place(day("2026-05-01")), None);
+        // A month pointed at is all its days, and a day the month it is in.
+        assert_eq!(
+            months.marks(day("2026-02-03"), day("2026-02-03")),
+            Some(1..2)
+        );
+        assert_eq!(days.marks(day("2026-10-02"), day("2026-10-31")), Some(1..4));
+        assert_eq!(days.marks(day("2026-11-01"), day("2026-11-30")), None);
+        assert_eq!(days.marks(day("2026-09-01"), day("2026-09-30")), None);
+        assert_eq!(months.days(0), Some((day("2026-01-01"), day("2026-01-31"))));
         // One that began before what is shown, and isn't over in it.
         let (from, last) = months.span(day("2025-06-01"), day("2027-01-01")).unwrap();
         assert!(from < 0.02 && last > 0.98, "{from} {last}");

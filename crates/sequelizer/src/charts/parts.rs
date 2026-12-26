@@ -4,9 +4,10 @@
 use gpui::{
     Div, ParentElement, SharedString, Stateful, Styled, div, prelude::*, px, relative, rgb, rgba,
 };
-use sequelizer_engine::chart::Series;
 use sequelizer_engine::chart::axis::{Axis, moments};
+use sequelizer_engine::chart::{OTHER, Series};
 
+use super::echo::{Pointed, SameName, pointing};
 use super::marks::{Stroke, faint, named, painted, share as height_of};
 use super::{Press, Pressed, ink, pressable, said};
 use crate::theme::Palette;
@@ -60,12 +61,28 @@ fn holding<'a>(texts: impl Iterator<Item = &'a str>) -> f32 {
 }
 
 /// A named row that answers a press as its mark, tinted under the pointer.
-fn row(id: &str, at: usize, press: Option<&Press>, palette: &Palette) -> Stateful<Div> {
+/// The same name is lit on the window's other charts.
+fn row(
+    id: &str,
+    (at, name): (usize, &str),
+    press: Option<&Press>,
+    palette: &Palette,
+) -> Stateful<Div> {
     let hover = palette.hover;
     let row = div().id(SharedString::from(format!("{id}-{at}")));
-    pressable(row, Pressed::Mark { at, part: Some(0) }, press).when(press.is_some(), |d| {
-        d.rounded(px(RADIUS_SMALL)).hover(move |s| s.bg(rgb(hover)))
-    })
+    let row = pressable(row, Pressed::Mark { at, part: Some(0) }, press);
+    let name = SharedString::from(name.to_owned());
+    // The rest together are other things on each.
+    let one = *name != *OTHER;
+    pointing(row, id, one.then(|| Pointed::Named(name.clone()))) // a cheap copy
+        .relative()
+        .when(press.is_some(), |d| {
+            d.rounded(px(RADIUS_SMALL)).hover(move |s| s.bg(rgb(hover)))
+        })
+        .children(one.then(|| SameName {
+            chart: SharedString::from(id.to_owned()),
+            name,
+        }))
 }
 
 /// A ranking's first `shown`: each against the largest.
@@ -96,7 +113,7 @@ pub(super) fn bars(
                     } else {
                         palette.bar
                     };
-                    row(id, at, press, palette)
+                    row(id, (at, name), press, palette)
                         .flex()
                         .items_center()
                         .gap(px(S3))
@@ -179,7 +196,7 @@ pub(super) fn share(id: &str, along: Along<'_>, press: Option<&Press>, palette: 
                 .flex_col()
                 .gap(px(S2))
                 .children(values(along).enumerate().map(|(at, (name, value))| {
-                    row(id, at, press, palette)
+                    row(id, (at, name), press, palette)
                         .flex()
                         .items_center()
                         .gap(px(S2))
@@ -216,7 +233,7 @@ pub(super) fn funnel(
         .flex_col()
         .gap(px(S2))
         .children(steps.iter().enumerate().map(|(at, (name, value))| {
-            row(id, at, press, palette)
+            row(id, (at, name), press, palette)
                 .flex()
                 .flex_col()
                 .gap(px(S1))

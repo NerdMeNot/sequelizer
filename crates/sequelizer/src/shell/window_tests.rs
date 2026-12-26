@@ -1507,7 +1507,9 @@ fn a_window_opens_where_it_was_left(cx: &mut TestAppContext) {
         assert!(!s.is_watched(), "turned off stays off");
         assert_eq!((s.tabs.len(), s.active), (3, 0));
         let query = &s.tabs[0];
-        assert_eq!(query.number, 2);
+        // The table and the page took no number from it.
+        assert_eq!(query.name(), "Query 1");
+        assert_eq!(s.tabs[2].name(), "Query 2");
         assert_eq!(query.editor.read(cx).text(), "SELECT 1;\nSELECT 2;");
         assert_eq!(query.editor.read(cx).cursor_offset(), 12);
         assert!(query.last.is_none(), "nothing runs by itself");
@@ -1537,6 +1539,37 @@ fn a_window_opens_where_it_was_left(cx: &mut TestAppContext) {
     assert_eq!(titles(&shell, cx), [(1, Some("Overview".to_owned()))]);
     close(shell, cx);
     wait(admin.run(&format!("DROP DATABASE IF EXISTS {LEFT} WITH (FORCE)"), 1)).unwrap();
+}
+
+/// A query without a name has the lowest number none of the open ones has:
+/// a closed one's is used again, and a table takes none. What finds a tab
+/// is another number, which is never used again.
+#[gpui::test]
+fn query_numbers_are_used_again(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (shell, cx) = work_window(cx, Io::start().unwrap());
+    let names =
+        |s: &Shell| -> Vec<String> { s.tabs.iter().map(|t| t.name().to_string()).collect() };
+    shell.update_in(cx, |s, window, cx| {
+        while s.tabs.len() < 3 {
+            s.new_tab("", window, cx);
+        }
+        for tab in &mut s.tabs {
+            tab.title = None;
+        }
+        for (tab, nth) in s.tabs.iter_mut().zip(1..) {
+            tab.nth = nth;
+        }
+        let closed = s.tabs[1].number;
+        s.close_tab(1, window, cx);
+        s.new_tab("", window, cx);
+        assert_eq!(names(s), ["Query 1", "Query 3", "Query 2"]);
+        assert!(s.tabs.iter().all(|tab| tab.number != closed));
+        // One given a name leaves its number to the next.
+        s.tabs[0].title = Some("orders".into());
+        s.new_tab("", window, cx);
+        assert_eq!(names(s), ["orders", "Query 3", "Query 2", "Query 1"]);
+    });
 }
 
 /// A model on this Mac that answers what `reply` makes of each request's
@@ -4489,8 +4522,8 @@ fn a_querys_rows_are_exported_whole_and_it_can_be_asked_about(cx: &mut TestAppCo
     };
     assert!(about(cx).unwrap().starts_with("SELECT n, repeat"));
     let name = shell.read_with(cx, |s, _| s.active_tab().unwrap().name());
-    assert_eq!(name, "Query 4");
-    click("detach-Query 4", cx);
+    assert_eq!(name, "Query 3");
+    click("detach-Query 3", cx);
     assert_eq!(about(cx), None);
     std::fs::remove_dir_all(&folder).unwrap();
 }

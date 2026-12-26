@@ -367,9 +367,12 @@ pub enum Pending {
 
 /// One query tab: its editor, its results, and its last run.
 pub(super) struct QueryTab {
-    /// Finds the tab from its views' events, and titles it ("Query 2")
-    /// unless it has a title of its own.
+    /// Finds the tab from its views' events and whatever it asked for:
+    /// never another tab's, even once it is closed. Never shown.
     number: u32,
+    /// What it is called without a title of its own, "Query 2": the
+    /// lowest no other open query has, so a closed one's is used again.
+    nth: u32,
     /// An object's name, for a tab opened from the explorer.
     title: Option<SharedString>,
     /// The explorer's preview tab: the next object opened replaces it.
@@ -435,12 +438,12 @@ impl QueryTab {
     }
 
     /// Every result the tab holds.
-    /// What the tab is called: its own name, or its number.
+    /// What the tab is called: its own name, or "Query 2".
     fn name(&self) -> SharedString {
         // A shared string: a cheap reference.
         self.title
             .clone()
-            .unwrap_or_else(|| format!("Query {}", self.number).into())
+            .unwrap_or_else(|| format!("Query {}", self.nth).into())
     }
 
     fn grids(&self) -> impl Iterator<Item = &Entity<ResultGrid>> {
@@ -1072,10 +1075,26 @@ impl Shell {
 
     // ---- Tabs ----
 
+    /// Whether an open query is called "Query `nth`".
+    fn is_nth_taken(&self, nth: u32) -> bool {
+        self.tabs
+            .iter()
+            .any(|tab| tab.title.is_none() && tab.nth == nth)
+    }
+
+    /// The lowest number no open query is called by. Tables and named
+    /// queries take none.
+    fn lowest_free(&self) -> u32 {
+        (1..=u32::MAX)
+            .find(|nth| !self.is_nth_taken(*nth))
+            .unwrap_or(u32::MAX)
+    }
+
     /// Opens a query tab holding `text` after the others, and shows it.
     pub fn new_tab(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let number = self.next_tab;
         self.next_tab += 1;
+        let nth = self.lowest_free();
         // Each editor holds the source; the catalog in it is shared.
         let source = self.source.clone();
         let ai = self.ai_on(cx);
@@ -1131,6 +1150,7 @@ impl Shell {
         let moved = cx.observe(&editor, |_, _, cx| cx.notify());
         self.tabs.push(QueryTab {
             number,
+            nth,
             title: None,
             preview: false,
             editor,
@@ -3078,6 +3098,8 @@ impl Shell {
                         tab.title = Some(name.clone());
                         tab.preview = false;
                     }
+                    // An answer's button says the new name.
+                    shell.refresh_tray(cx);
                     shell.note_tabs(cx);
                     cx.notify();
                 }
@@ -4190,7 +4212,7 @@ impl Shell {
             let target = self
                 .active_tab()
                 .filter(|tab| tab.object.is_none() && !self.off_work())
-                .map(|tab| tab.number);
+                .map(QueryTab::name);
             self.assistant.update(cx, |assistant, cx| {
                 assistant.set_tray(tray, added, cx);
                 assistant.set_target(target, cx);
@@ -4382,7 +4404,7 @@ impl Shell {
         cx.notify();
     }
 
-    /// "Add to Query N": an answer's SQL added below everything in the
+    /// "Add to Query 2": an answer's SQL added below everything in the
     /// query tab in front, as its own statement; nothing there is replaced.
     fn add_answer_sql(&mut self, sql: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.editing.is_some() {

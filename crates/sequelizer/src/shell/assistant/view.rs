@@ -1262,12 +1262,22 @@ fn go_button(
     )
 }
 
+/// "Add to Query 2": the tab by its name, where that is short enough for a
+/// button.
+fn add_to(name: &str) -> String {
+    if name.chars().count() <= 24 {
+        format!("Add to {name}")
+    } else {
+        "Add to the open query".to_owned()
+    }
+}
+
 /// SQL the model wrote for the person: never run by the assistant.
 fn sql_block(
     this: &WeakEntity<Assistant>,
     id: (usize, usize),
     sql: &str,
-    (target, dialect): (Option<u32>, sequelizer_sql::Dialect),
+    (target, dialect): (Option<&SharedString>, sequelizer_sql::Dialect),
     palette: &Palette,
 ) -> Div {
     let (index, part) = id;
@@ -1305,8 +1315,8 @@ fn sql_block(
                         .text_color(rgb(palette.muted))
                         .child("SQL · not run"),
                 )
-                .children(target.map(|number| {
-                    Button::new(("add-sql", ids.0), format!("Add to Query {number}"))
+                .children(target.map(|name| {
+                    Button::new(("add-sql", ids.0), add_to(name))
                         .kind(Kind::Quiet)
                         .small()
                         .render(palette)

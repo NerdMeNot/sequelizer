@@ -133,17 +133,14 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<u32> {
-        // Its old number, "Query 3", unless a tab here has it already.
-        let next = self.next_tab;
-        if query.number > 0 && self.tab_index(query.number).is_none() {
-            self.next_tab = query.number;
-        }
+        // Still "Query 3", unless a tab here is called that already.
+        let nth = Some(query.number).filter(|nth| *nth > 0 && !self.is_nth_taken(*nth));
         match query.carried {
             Some(from) => self.carry_in(&query.sql, from, window, cx),
             None => self.new_tab(&query.sql, window, cx),
         }
-        self.next_tab = self.next_tab.max(next);
         let tab = self.tabs.last_mut()?;
+        tab.nth = nth.unwrap_or(tab.nth);
         tab.title = query
             .title
             .map(|title| SharedString::from(title.to_string()));
@@ -301,7 +298,7 @@ impl QueryTab {
                 Some(KeptTab::Query(KeptQuery {
                     sql: editor.text().into(),
                     cursor: editor.cursor_offset(),
-                    number: self.number,
+                    number: self.nth,
                     title: self.title.as_ref().map(|title| (**title).into()),
                     saved: self.saved,
                     carried: self

@@ -588,8 +588,9 @@ pub struct Assistant {
     /// Converse, not what a screen shows: a question for figures is about
     /// them too.
     added: bool,
-    /// The query tab an answer's SQL is applied to: the one in front.
-    target: Option<u32>,
+    /// What the query tab an answer's SQL is applied to is called: the
+    /// one in front.
+    target: Option<SharedString>,
     /// Labels of tray items the person took out; kept while the tray
     /// shows the same thing.
     removed: Vec<&'static str>,
@@ -1019,15 +1020,15 @@ impl Assistant {
 
     /// What the person is looking at now.
     /// The query tab in front, which an answer's SQL can be applied to.
-    pub fn set_target(&mut self, target: Option<u32>, cx: &mut Context<Self>) {
+    pub fn set_target(&mut self, target: Option<SharedString>, cx: &mut Context<Self>) {
         if target != self.target {
             self.target = target;
             cx.notify();
         }
     }
 
-    pub const fn target(&self) -> Option<u32> {
-        self.target
+    pub const fn target(&self) -> Option<&SharedString> {
+        self.target.as_ref()
     }
 
     /// What goes with a question: what a screen shows, or (`added`) the

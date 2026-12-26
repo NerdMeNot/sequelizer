@@ -377,21 +377,17 @@ impl<'c, S: Source> OpenRows<'c, S> {
             self.take(end, |takes| source.stream(&query, skip, takes))?;
         }
         let cells = (start..end.min(self.taken)).flat_map(|row| self.row(row));
-        Ok(Page::from_cells(start, self.columns.len(), cells)?)
+        Ok(Page::of_held(start, self.columns.len(), cells)?)
     }
 
     /// One row already read.
-    fn row(&self, row: u64) -> impl Iterator<Item = Option<&str>> {
+    fn row(&self, row: u64) -> impl Iterator<Item = Cell<'_>> {
         let at = self
             .kept
             .partition_point(|page| page.start.saturating_add(rows_in(page)) <= row);
         let page = self.kept.get(at);
         let within = page.and_then(|page| usize::try_from(row.checked_sub(page.start)?).ok());
-        (0..self.columns.len()).map(move |column| match page?.cell(within?, column)? {
-            // One character past the limit still says it was cut.
-            Cell::Text { text, .. } => Some(text),
-            Cell::Null => None,
-        })
+        (0..self.columns.len()).map_while(move |column| page?.cell(within?, column))
     }
 
     /// Lets go of what is before `start`, while there is too much.

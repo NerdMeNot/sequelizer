@@ -711,3 +711,33 @@ fn a_statement_is_stopped_from_another_thread() {
     assert!(error.interrupted(), "{error}");
     assert_eq!(one(&made.file, "SELECT 1"), "1");
 }
+
+/// A long value of a query is found again by how it starts, text and bytes
+/// alike.
+#[test]
+fn a_long_value_is_found_by_its_start() {
+    let made = shop("long-value");
+    let sql = "SELECT id, printf('%.*c', 5000, 'x') || id AS said, \
+               CAST(printf('%.*c', 5000, 'y') || id AS BLOB) AS bytes \
+               FROM customers ORDER BY id; ";
+    let page = made.file.read_only_rows(sql, 3).unwrap().1;
+    for at in [1, 2] {
+        let Some(Cell::Text { text, cut: true }) = page.cell(1, at) else {
+            panic!("only its start");
+        };
+        let again =
+            sequelizer_sql::rows_starting(sequelizer_sql::Dialect::Sqlite, sql, 3, at, text);
+        let mut found = Vec::new();
+        made.file
+            .read_whole(&again, &mut |part| {
+                found.extend(part.rows().map(|row| {
+                    assert!(row[at].unwrap().starts_with(text));
+                    row[at].unwrap().len()
+                }));
+                true
+            })
+            .unwrap();
+        let whole = if at == 1 { 5_001 } else { 5_001 * 2 + 3 };
+        assert_eq!(found, [whole; 3]);
+    }
+}

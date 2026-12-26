@@ -222,6 +222,15 @@ pub(super) static RULES: Rules = Rules {
             format!("datetime('now', '-{}')", days.as_deref().unwrap_or(long))
         },
         contains: |column, literal| format!("instr(lower({column}), lower({literal})) > 0"),
+        // Bytes are shown as `x'…'`, two letters a byte.
+        first: |column, count| {
+            let bytes = count.saturating_sub(2) / 2;
+            format!(
+                "CASE typeof({column}) WHEN 'blob' \
+                 THEN 'x''' || lower(hex(substr({column}, 1, {bytes}))) \
+                 ELSE substr({column}, 1, {count}) END"
+            )
+        },
     },
 };
 

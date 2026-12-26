@@ -115,6 +115,7 @@ pub(super) static RULES: Rules = Rules {
         contains: |column, literal| {
             format!("contains(lower(CAST({column} AS VARCHAR)), lower({literal}))")
         },
+        first: |column, count| format!("left(CAST({column} AS VARCHAR), {count})"),
     },
 };
 

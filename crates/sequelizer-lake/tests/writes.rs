@@ -49,7 +49,7 @@ fn import(lake: &Lake, plan: &Plan<'_>, records: Vec<Record>, commit: bool) -> R
         .unwrap();
     match done {
         Imported::Done(report) => report,
-        other => panic!("{other:?}"),
+        other => panic!("{}", format!("{other:?}").split('é').next_back().unwrap()),
     }
 }
 
@@ -255,6 +255,34 @@ fn a_whole_read_cuts_nothing_and_leaves_the_open_rows_be() {
     );
     assert!(open_rows.pause());
     assert_eq!(open_rows.fetch(9_000, 5).unwrap().rows(), 5);
+}
+
+/// A long value of a query is found again by how it starts, whatever the
+/// query ends in and whatever its type.
+#[test]
+fn a_long_value_is_found_by_its_start() {
+    let folder = shop();
+    let lake = open(&folder);
+    let sql = "SELECT id, {'it''s': repeat('é', 3000), 'n': id} AS said \
+               FROM sales.orders WHERE id < 5 -- a few";
+    let first = lake.read_only_rows(sql, 1).unwrap().1;
+    let held = match first.cell(0, 1) {
+        Some(sequelizer_engine::result::Cell::Text { text, cut: true }) => text.to_owned(),
+        other => panic!("{}", format!("{other:?}").split('é').next_back().unwrap()),
+    };
+    assert!(held.len() > 4_000);
+    let again = sequelizer_sql::rows_starting(sequelizer_sql::Dialect::DuckDb, sql, 2, 1, &held);
+    let mut ends = Vec::new();
+    lake.read_whole(&again, &mut |part| {
+        ends.extend(part.rows().map(|row| {
+            let whole = row[1].unwrap();
+            assert!(whole.starts_with(&held));
+            whole.ends_with(&format!("'n': {}}}", row[0].unwrap()))
+        }));
+        true
+    })
+    .unwrap();
+    assert_eq!(ends, [true; 5]);
 }
 
 #[test]

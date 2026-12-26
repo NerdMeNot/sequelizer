@@ -51,6 +51,7 @@ mod txn;
 mod uses;
 mod value;
 mod watch;
+mod whole;
 mod why;
 
 use std::sync::Arc;
@@ -72,7 +73,7 @@ use crate::ai_switch;
 use crate::assets::Icon;
 use crate::charts::events::MarkEvent;
 use crate::connect::{Ask, plainly};
-use crate::db::{Connection, Credentials, Password, RowValue, Target};
+use crate::db::{Connection, Credentials, Password, Target};
 use crate::editor::{EditorEvent, Source, SqlEditor};
 use crate::frame::{Closing, PageEvent};
 use crate::grid::{ResultEvent, ResultGrid};
@@ -105,6 +106,7 @@ use saved::{SaveSheet, SavedEvent, SavedList, SheetEvent};
 use sections::{QueryList, Section};
 use table::{TableEvent, TableView};
 use txn::Txn;
+use whole::{CellAt, How};
 
 pub use explorer::bind_keys as bind_explorer_keys;
 pub use filters::bind_keys as bind_filter_keys;
@@ -328,7 +330,7 @@ pub struct Shell {
     /// A peek at one cell, shared by every tab; `peeking` names the tab
     /// it was opened from.
     peek: Entity<PeekView>,
-    peeking: Option<u32>,
+    peeking: Option<CellAt>,
     _peek_events: Subscription,
     /// The assistant beside the work, while the dock shows it.
     assistant: Entity<Assistant>,
@@ -3190,7 +3192,6 @@ impl Shell {
         // Copies of the column's name and type: the grid is let go of
         // before the peek is updated, and the peek keeps them anyway.
         let (name, type_name) = (this.name.clone(), this.type_name.clone());
-        let table = grid.table().map(Arc::clone);
         let cell = peek::Cell {
             dialect: self.source.dialect,
             column: &name,
@@ -3199,28 +3200,23 @@ impl Shell {
             anchor,
             filterable: view.is_some(),
         };
+        let at = CellAt {
+            number,
+            index,
+            row,
+            column,
+        };
+        let whole = matches!(plan, Plan::Cut(_))
+            .then(|| self.whole_cell(at, How::ByKey, cx))
+            .flatten();
         let connection = self.link.connection();
         self.peek.update(cx, |peek, cx| match (plan, connection) {
             (Plan::Show(body), _) => peek.show(&cell, body, None, window, cx),
-            (Plan::Whole(key), Some(connection)) => {
-                let Some(table) = table else {
-                    return;
-                };
-                let reading = connection.row_value(&table, key, cell.column);
-                // The task's own copy of the type, to lay the value out.
-                let type_name = Box::<str>::from(cell.type_name);
-                let task = cx.spawn(async move |peek, cx| {
-                    let body = match reading.await {
-                        Ok(RowValue::Text(value)) => PeekView::value_body(&type_name, Some(&value)),
-                        Ok(RowValue::Null) => Body::Null,
-                        Ok(RowValue::Gone) => {
-                            Body::Gone("The row is gone: deleted since it was read.".into())
-                        }
-                        Err(error) => Body::Gone(error.to_string().into()),
-                    };
-                    peek.update(cx, |peek, cx| peek.set_body(body, cx)).ok();
-                });
-                peek.show(&cell, Body::Reading, Some(task), window, cx);
+            (Plan::Cut(body), _) => {
+                peek.show(&cell, body, None, window, cx);
+                if let Some(whole) = whole {
+                    peek.read_on(whole, cx);
+                }
             }
             (Plan::Follow(pointed), Some(connection)) => {
                 let reading = connection.referenced_row(
@@ -3238,11 +3234,11 @@ impl Shell {
                 });
                 peek.show(&cell, Body::Reading, Some(task), window, cx);
             }
-            (Plan::Whole(_) | Plan::Follow(_), None) => {
+            (Plan::Follow(_), None) => {
                 peek.show(&cell, Body::Gone("Not connected.".into()), None, window, cx);
             }
         });
-        self.peeking = Some(number);
+        self.peeking = Some(at);
     }
 
     fn peeked(&mut self, event: &PeekEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -3254,11 +3250,16 @@ impl Shell {
                     tab.shown().read(cx).focus_handle(cx).focus(window, cx);
                 }
             }
+            PeekEvent::ReadOn => {
+                if let Some(whole) = from.and_then(|at| self.whole_cell(at, How::Again, cx)) {
+                    self.peek.update(cx, |peek, cx| peek.read_on(whole, cx));
+                }
+            }
             PeekEvent::Filter(filters) => {
                 let view = self
                     .tabs
                     .iter()
-                    .find(|tab| Some(tab.number) == from)
+                    .find(|tab| from.is_some_and(|from| from.number == tab.number))
                     .and_then(|tab| tab.object.as_ref())
                     .and_then(ObjectTab::table);
                 if let Some(view) = view {

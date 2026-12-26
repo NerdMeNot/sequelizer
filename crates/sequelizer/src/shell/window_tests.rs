@@ -11,6 +11,7 @@ mod converse;
 mod dashboards;
 mod file;
 mod lake;
+mod long_values;
 mod monitor;
 mod moving;
 mod offline;

@@ -233,7 +233,7 @@ fn questions_are_put_on_without_editing(cx: &mut TestAppContext) {
 }
 
 /// Puts a query in the tab in front and runs it.
-fn run_query(shell: &Entity<Shell>, sql: &str, cx: &mut VisualTestContext) {
+pub(super) fn run_query(shell: &Entity<Shell>, sql: &str, cx: &mut VisualTestContext) {
     shell.update(cx, |s, cx| {
         let editor = Entity::clone(&s.active_tab().unwrap().editor);
         editor.update(cx, |editor, cx| editor.replace_all(sql, cx));

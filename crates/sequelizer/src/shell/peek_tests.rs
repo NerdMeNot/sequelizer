@@ -109,19 +109,19 @@ fn a_cell_is_shown_for_what_it_is(cx: &mut TestAppContext) {
     assert_eq!(planned(1, 1), Some(Plan::Show(Body::Null)));
     // JSON is laid out; a value the page cut is read again by its key.
     assert!(matches!(planned(0, 2), Some(Plan::Show(Body::Json(_)))));
-    assert_eq!(planned(0, 3), Some(Plan::Whole(Box::new(["1".into()]))));
+    assert!(matches!(planned(0, 3), Some(Plan::Cut(Body::Text(_)))));
     assert_eq!(planned(1, 3), Some(Plan::Show(Body::Text("short".into()))));
     // A row not held, or no such column: nothing.
     assert_eq!(planned(5, 0), None);
     assert_eq!(planned(0, 9), None);
 
-    // A statement's result has no key to read by: the cut value is shown
-    // as held, and nothing is followed.
+    // A statement's too is said to be only the start of it, and nothing
+    // is followed.
     let result = grid(cx, false);
     let held = result.read_with(cx, |g, _| plan(g, &[], 0, 3));
     assert!(
-        matches!(held, Some(Plan::Show(Body::Text(t))) if t.len() < CELL_LIMIT + 10),
-        "shown as held"
+        matches!(held, Some(Plan::Cut(Body::Text(t))) if t.len() < CELL_LIMIT + 10),
+        "its start"
     );
     assert!(matches!(
         result.read_with(cx, |g, _| plan(g, &[], 0, 1)),

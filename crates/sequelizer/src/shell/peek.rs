@@ -4,6 +4,8 @@
 //! table's tab the value is read again by the row's key when the page cut
 //! it; a result's cells are shown as the grid holds them.
 
+use std::future::Future;
+
 use gpui::{
     AnyElement, App, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, IntoElement,
     KeyBinding, ParentElement, Pixels, Point, Render, SharedString, Styled, Task, Window, actions,
@@ -13,6 +15,7 @@ use sequelizer_engine::filter::{Family, Filter, Test};
 use sequelizer_engine::json::{self, Line, Scalar};
 use sequelizer_engine::{Dialect, Reference};
 
+use super::whole::Whole;
 use crate::db::{Fields, json_path};
 use crate::grid::ResultGrid;
 use crate::theme::size::{RADIUS, RADIUS_LARGE, S1, S2, S3, S4};
@@ -38,6 +41,8 @@ const JSON_LINES: usize = 400;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PeekEvent {
     Closed,
+    /// Run the query again for the rest of the value.
+    ReadOn,
     /// Narrow the table's rows by these.
     Filter(Vec<Filter>),
     /// Open a table, narrowed by these.
@@ -81,8 +86,9 @@ fn opened_filters(pointed: &Pointed) -> Vec<Filter> {
 pub(super) enum Plan {
     /// As the grid holds it.
     Show(Body),
-    /// Read it again by the row's key: the page cut it.
-    Whole(Box<[Box<str>]>),
+    /// The start of it, which is all the page holds, while the rest is
+    /// read.
+    Cut(Body),
     /// Read the row a foreign key points to.
     Follow(Box<Pointed>),
 }
@@ -137,10 +143,23 @@ pub(super) fn plan(
             })));
         }
     }
-    if cut && let Some(key) = grid.row_key(row) {
-        return Some(Plan::Whole(key));
-    }
-    Some(Plan::Show(PeekView::value_body(&this.type_name, value)))
+    let body = PeekView::value_body(&this.type_name, value);
+    Some(if cut {
+        Plan::Cut(body)
+    } else {
+        Plan::Show(body)
+    })
+}
+
+/// Why only the start of a value is shown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Cut {
+    /// The rest is being read.
+    Reading,
+    /// The query would have to run again, which the person says.
+    AskAgain,
+    /// The rest can't be had, and why.
+    Gone(SharedString),
 }
 
 /// What the peek shows.
@@ -173,6 +192,8 @@ pub(super) struct PeekView {
     /// Filters can be made from it: it is a table's cell.
     filterable: bool,
     body: Body,
+    /// Set while `body` is only the value's start.
+    cut: Option<Cut>,
     /// The JSON line chosen, for its path.
     chosen: Option<usize>,
     copied: Option<SharedString>,
@@ -212,6 +233,7 @@ impl PeekView {
             type_name: Box::from(""),
             filterable: false,
             body: Body::Reading,
+            cut: None,
             chosen: None,
             copied: None,
             reading: None,
@@ -267,7 +289,37 @@ impl PeekView {
             self.note = format!("{ty} · {}", units::bytes(u64::try_from(size).unwrap_or(0))).into();
         }
         self.body = body;
+        self.cut = None;
         self.dev_press(cx);
+        cx.notify();
+    }
+
+    /// Shows the value whole once `whole` has read it; its start stays
+    /// meanwhile, said to be that.
+    pub(super) fn read_on(
+        &mut self,
+        whole: impl Future<Output = Whole> + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.cut = Some(Cut::Reading);
+        self.reading = Some(cx.spawn(async move |peek, cx| {
+            let whole = whole.await;
+            peek.update(cx, |peek, cx| match whole {
+                Whole::Is(value) => {
+                    let body = Self::value_body(&peek.type_name, value.as_deref());
+                    peek.set_body(body, cx);
+                }
+                Whole::AskAgain => peek.stay_cut(Cut::AskAgain, cx),
+                Whole::Gone(why) => peek.stay_cut(Cut::Gone(why), cx),
+            })
+            // The window closed meanwhile.
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    fn stay_cut(&mut self, why: Cut, cx: &mut Context<Self>) {
+        self.cut = Some(why);
         cx.notify();
     }
 
@@ -507,6 +559,46 @@ impl PeekView {
             .into_any_element()
     }
 
+    /// Said under a value of which only the start is here.
+    fn cut_line(&self, palette: &Palette, cx: &Context<Self>) -> Option<AnyElement> {
+        let cut = self.cut.as_ref()?;
+        let words: SharedString = match cut {
+            Cut::Reading => "Only its start so far. Reading the rest…".into(),
+            Cut::AskAgain => "Only its start is here. The rest needs the query run again.".into(),
+            // A shared string.
+            Cut::Gone(why) => format!("Only its start is here. {why}").into(),
+        };
+        let ink = match cut {
+            Cut::Reading | Cut::AskAgain => palette.muted,
+            Cut::Gone(_) => palette.warning,
+        };
+        Some(
+            div()
+                .debug_selector(|| "peek-cut".to_owned())
+                .flex()
+                .items_center()
+                .gap(px(S2))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .caption()
+                        .text_color(rgb(ink))
+                        .child(words),
+                )
+                .when(*cut == Cut::AskAgain, |d| {
+                    d.child(
+                        Button::new("peek-read-on", "Read it whole")
+                            .small()
+                            .render(palette)
+                            .debug_selector(|| "peek-read-on".to_owned())
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(PeekEvent::ReadOn))),
+                    )
+                })
+                .into_any_element(),
+        )
+    }
+
     fn actions(&self, palette: &Palette, cx: &Context<Self>) -> Option<AnyElement> {
         let path = self.chosen_line().and_then(|line| line.path.as_deref());
         let (copy_label, copy_text): (String, Option<String>) = match (&self.body, path) {
@@ -522,10 +614,18 @@ impl PeekView {
                     .join("\n");
                 ("Copy value".to_owned(), Some(text))
             }
-            (Body::Text(text), _) => ("Copy value".to_owned(), Some(text.to_string())),
+            (Body::Text(text), _) => {
+                let label = if self.cut.is_some() {
+                    "Copy its start"
+                } else {
+                    "Copy value"
+                };
+                (label.to_owned(), Some(text.to_string()))
+            }
             _ => return None,
         };
         let can_filter = self.filterable
+            && self.cut.is_none()
             && match &self.body {
                 Body::Json(_) => self
                     .chosen_line()
@@ -606,6 +706,7 @@ impl Render for PeekView {
                 .into_any_element(),
         };
         let actions = self.actions(palette, cx);
+        let cut = self.cut_line(palette, cx);
         deferred(
             anchored().position(self.anchor).snap_to_window().child(
                 div()
@@ -642,6 +743,7 @@ impl Render for PeekView {
                             ),
                     )
                     .child(body)
+                    .children(cut)
                     .children(actions),
             ),
         )

@@ -83,6 +83,9 @@ pub(super) static RULES: Rules = Rules {
         also_starts: &[],
         ago: |long| format!("now() - interval '{long}'"),
         contains: |column, literal| format!("strpos(lower({column}::text), lower({literal})) > 0"),
+        first: |column, count| {
+            format!("pg_catalog.left(pg_catalog.format('%s', {column}), {count})")
+        },
     },
 };
 

@@ -67,6 +67,8 @@ pub(crate) struct Writes {
     pub ago: fn(&str) -> String,
     /// Whether a column's text holds a quoted literal, ignoring case.
     pub contains: fn(&str, &str) -> String,
+    /// The first so many characters of a column, as the grid shows it.
+    pub first: fn(&str, usize) -> String,
 }
 
 /// Comment forms.

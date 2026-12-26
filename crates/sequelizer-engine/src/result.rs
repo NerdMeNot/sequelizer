@@ -101,6 +101,28 @@ impl Page {
         Ok(page)
     }
 
+    /// A page of cells from others: one cut there is cut here too.
+    pub fn of_held<'a>(
+        start: u64,
+        columns: usize,
+        cells: impl IntoIterator<Item = Cell<'a>>,
+    ) -> Result<Self, PageTooLarge> {
+        let mut page = Self::new(start, columns);
+        for cell in cells {
+            let index = page.ends.len();
+            match cell {
+                Cell::Null => page.push(None)?,
+                Cell::Text { text, cut } => {
+                    page.push(Some(text))?;
+                    if cut {
+                        set(&mut page.cut, index);
+                    }
+                }
+            }
+        }
+        Ok(page)
+    }
+
     #[must_use]
     pub const fn columns(&self) -> usize {
         self.columns
@@ -260,6 +282,11 @@ mod tests {
             panic!("the long value is cut");
         };
         assert!(text.len() <= CELL_LIMIT && text.chars().all(|c| c == 'é'));
+        // Gathered into another page, it is still only the start of one.
+        let cells = (0..2).filter_map(|column| page.cell(1, column));
+        let held = Page::of_held(11, 2, cells).unwrap();
+        assert_eq!(held.cell(0, 0), page.cell(1, 0));
+        assert_eq!(held.cell(0, 1), page.cell(1, 1));
         assert_eq!(page.cell(2, 0), None);
         assert_eq!(page.cell(0, 2), None);
     }

@@ -1,10 +1,11 @@
 //! Totals that count rows more than once: `sum(o.total)` over orders
 //! joined to their lines adds each order's total once a line. Judged from
-//! the foreign keys the catalog declares; a join it can't follow is never
-//! guessed at.
+//! the foreign keys the catalog declares and the joins people keep where it
+//! declares none (a lake has no keys); any other is never guessed at.
 
 use std::ops::Range;
 
+use sequelizer_context::facts::Facts;
 use sequelizer_context::{Catalog, Name, Table};
 
 use crate::Dialect;
@@ -33,12 +34,13 @@ pub struct Repeat {
 type Side<'c> = (&'c Table, Box<str>);
 
 /// The figures of `sql` whose rows a join may count more than once, each
-/// once, in the order written.
+/// once, in the order written. `known` is what is known of the tables.
 #[must_use]
 pub fn repeats(
     dialect: Dialect,
     sql: &str,
     catalog: &Catalog,
+    known: &[(Name, Facts)],
     search_path: &[&str],
 ) -> Vec<Repeat> {
     let sigs = with_blanks(dialect, sql);
@@ -60,7 +62,7 @@ pub fn repeats(
         let owners = owners(&statement, args);
         let repeated: Option<Vec<&Name>> = owners
             .iter()
-            .map(|table| repeated_by(&statement, table, &tables, &equal))
+            .map(|table| repeated_by(&statement, table, &tables, &equal, known))
             .collect();
         // One owner whose rows aren't repeated tells every row apart:
         // quantity (a line's) times price (its product's).
@@ -183,7 +185,17 @@ fn repeated_by<'c>(
     table: &Table,
     tables: &[&'c Table],
     equal: &[(Side<'c>, Side<'c>)],
+    known: &[(Name, Facts)],
 ) -> Option<&'c Name> {
+    let held = |(many, from): (&Table, &str), (one, to): (&Table, &str)| {
+        equal.iter().any(|(left, right)| {
+            let is = |side: &Side<'_>, table: &Table, column: &str| {
+                side.0.name == table.name && statement.rules().same(&side.1, column)
+            };
+            (is(left, many, from) && is(right, one, to))
+                || (is(right, many, from) && is(left, one, to))
+        })
+    };
     let joins = |many: &Table, one: &Table| {
         many.references
             .iter()
@@ -193,16 +205,20 @@ fn repeated_by<'c>(
                     .columns
                     .iter()
                     .zip(&reference.target_columns)
-                    .all(|(from, to)| {
-                        equal.iter().any(|(left, right)| {
-                            let is = |side: &Side<'_>, table: &Table, column: &str| {
-                                side.0.name == table.name && statement.rules().same(&side.1, column)
-                            };
-                            (is(left, many, from) && is(right, one, to))
-                                || (is(right, many, from) && is(left, one, to))
-                        })
-                    })
+                    .all(|(from, to)| held((many, from), (one, to)))
             })
+            || known
+                .iter()
+                .filter(|(name, _)| *name == many.name)
+                .any(|(_, facts)| {
+                    facts.joins.iter().any(|join| {
+                        // A column no two rows share repeats nothing.
+                        let alone = matches!(&*facts.per, [only] if *only == join.column);
+                        join.to == one.name
+                            && !alone
+                            && held((many, &join.column), (one, &join.to_column))
+                    })
+                })
     };
     let mut reached: Vec<&Name> = vec![&table.name];
     let mut next: Vec<&Table> = vec![table];

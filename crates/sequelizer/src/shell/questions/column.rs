@@ -786,7 +786,7 @@ impl Questions {
                 .into_any_element(),
             Role::Each | Role::Broken => {
                 // A date has no hours to gather by.
-                let whole_days = &*choice.type_name == "date";
+                let whole_days = choice.type_name.eq_ignore_ascii_case("date");
                 div()
                     .children(
                         Step::ALL

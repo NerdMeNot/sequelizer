@@ -9,6 +9,7 @@ use sequelizer_context::ask::nothing::{BESIDE, Why, bare, outside};
 use sequelizer_context::ask::shape::Shape;
 use sequelizer_context::ask::{self, Day, Period, Source};
 use sequelizer_context::{Name, Table};
+use sequelizer_engine::filter::Family;
 use sequelizer_pg::values::{held_probe, span_probe, spelled_probe, value_probe};
 
 use super::{read_for, told};
@@ -105,7 +106,7 @@ pub(super) async fn spans(
     let columns: Vec<&str> = table
         .columns
         .iter()
-        .filter(|c| c.type_name.starts_with("timestamp") || &*c.type_name == "date")
+        .filter(|c| Family::of(&c.type_name) == Family::Time)
         .map(|c| &*c.name)
         .filter(|name| !kept_back(name))
         .take(TIMES)
@@ -155,6 +156,26 @@ pub(super) async fn spans(
     Ok((said, format!("{}\n{}", table.name, lines.join("\n"))))
 }
 
+/// Some of what a column holds, most first: none where it is kept back.
+/// One more than is shown, to know whether there are others.
+pub(super) async fn held(
+    this: &WeakEntity<Assistant>,
+    session: &Session,
+    place: (&Name, &str),
+    cx: &mut AsyncApp,
+) -> Vec<Box<str>> {
+    let probe = held_probe(at(place), BESIDE + 1);
+    let most = u32::try_from(BESIDE + 1).unwrap_or(u32::MAX);
+    let read = read_for(this, session, (&probe, most, "to say what is there"), cx).await;
+    read.map_or_else(
+        |_| Vec::new(),
+        |rows| {
+            let cells = rows.rows.into_iter();
+            cells.filter_map(|row| row.into_iter().next()?).collect()
+        },
+    )
+}
+
 /// `Why::NoValue`, with some of what the column does hold.
 async fn with_held(
     this: &WeakEntity<Assistant>,
@@ -163,19 +184,7 @@ async fn with_held(
     (value, words): (&str, &str),
     cx: &mut AsyncApp,
 ) -> Why {
-    // One more than is shown, to know whether there are others.
-    let probe = held_probe(at((table, column)), BESIDE + 1);
-    let read = read_for(this, session, (&probe, 4, "to say what is there"), cx).await;
-    let held: Vec<Box<str>> = read.map_or_else(
-        |_| Vec::new(),
-        |rows| {
-            let mut cells = rows
-                .rows
-                .into_iter()
-                .filter_map(|row| row.into_iter().next()?);
-            cells.by_ref().collect()
-        },
-    );
+    let held = held(this, session, (table, column), cx).await;
     Why::NoValue {
         table: table.clone(),
         column: column.into(),
@@ -305,7 +314,8 @@ async fn span(
     let [first, last, within] = &**rows.rows.first()? else {
         return None;
     };
-    if within.as_deref() == Some("t") {
+    // PostgreSQL's word for true, then a lake's.
+    if matches!(within.as_deref(), Some("t" | "true")) {
         return Some(Span::Within);
     }
     let day = |cell: &Option<Box<str>>| Day::said(cell.as_deref()?, today());

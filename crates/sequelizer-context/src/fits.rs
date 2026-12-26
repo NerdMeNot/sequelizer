@@ -167,23 +167,30 @@ enum Holds {
 }
 
 impl Holds {
+    /// Told by the type's name, as PostgreSQL writes it or as `DuckDB`
+    /// does, in capitals.
     fn of(type_name: &str) -> Self {
         let bare = type_name
             .split(['(', '['])
             .next()
             .unwrap_or_default()
-            .trim();
+            .trim()
+            .to_ascii_lowercase();
         if type_name.ends_with(']') {
             return Self::Other;
         }
-        match bare {
-            "smallint" | "integer" | "bigint" | "numeric" | "real" | "double precision" => {
-                Self::Number
-            }
-            "text" | "character varying" | "character" | "citext" => Self::Text,
-            "date" | "timestamp without time zone" | "timestamp with time zone" | "timestamp" => {
-                Self::Time
-            }
+        match bare.as_str() {
+            "smallint" | "integer" | "bigint" | "numeric" | "real" | "double precision"
+            | "tinyint" | "hugeint" | "utinyint" | "usmallint" | "uinteger" | "ubigint"
+            | "uhugeint" | "decimal" | "float" | "double" => Self::Number,
+            "text" | "character varying" | "character" | "citext" | "varchar" => Self::Text,
+            "date"
+            | "timestamp without time zone"
+            | "timestamp with time zone"
+            | "timestamp"
+            | "timestamp_s"
+            | "timestamp_ms"
+            | "timestamp_ns" => Self::Time,
             _ => Self::Other,
         }
     }

@@ -645,10 +645,11 @@ async fn there(
             nothing::Look::There(_) | nothing::Look::Unread => {}
             nothing::Look::Nowhere => {
                 let known = format!("{table}.{column}={value}");
-                let told = ask::absent_request(table, column, value);
                 let again = absent.iter().any(|a| **a == *known);
                 if !again && sent_now(this, session, cx) > 0 {
                     absent.push(known.into());
+                    let held = nothing::held(this, session, (table, column), cx).await;
+                    let told = ask::absent_request(table, column, value, &held);
                     let said = format!("Nothing in {} has {column} “{value}”", table.table);
                     push(this, Step::refused(said, 0), cx);
                     return There::No(told);
@@ -760,15 +761,21 @@ async fn try_out(
 /// The totals of `sql` a join counts more than once, each said.
 fn repeated(session: &Session, sql: &str) -> Vec<String> {
     let home = [session.dialect.home_schema()];
-    repeats(session.dialect, sql, &session.catalog, &home)
-        .iter()
-        .map(|repeat| {
-            format!(
-                "{} counts a row of {} once for every row of {} joined to it",
-                repeat.figure, repeat.table, repeat.by
-            )
-        })
-        .collect()
+    repeats(
+        session.dialect,
+        sql,
+        &session.catalog,
+        &session.grounds.facts,
+        &home,
+    )
+    .iter()
+    .map(|repeat| {
+        format!(
+            "{} counts a row of {} once for every row of {} joined to it",
+            repeat.figure, repeat.table, repeat.by
+        )
+    })
+    .collect()
 }
 
 /// What a step's calls look at, in a line.

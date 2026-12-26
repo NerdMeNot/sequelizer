@@ -39,7 +39,7 @@ rows	What is the total order value in cents of orders that include product 7?	SE
 rows	How many orders came in by phone in November 2026?	SELECT count(*) FROM public.orders WHERE channel = 'p' AND placed_at >= '2026-11-01' AND placed_at < '2026-12-01'
 rows	What is the average order value in cents for orders with more than one line?	SELECT avg(o.cents) FROM public.orders o WHERE (SELECT count(*) FROM public.order_lines l WHERE l.order_id = o.id) > 1
 top	Which country's customers placed the most orders?	SELECT c.country, count(*) FROM public.orders o JOIN public.customers c ON c.id = o.customer_id GROUP BY 1 ORDER BY 2 DESC LIMIT 1
-top	Which status has the highest total order value?	SELECT status, sum(cents) FROM public.orders GROUP BY 1 ORDER BY 2 DESC LIMIT 1
+top	Which status has the highest total order value in cents?	SELECT status, sum(cents) FROM public.orders GROUP BY 1 ORDER BY 2 DESC LIMIT 1
 overview	Give me an overview of the orders table
 overview	Describe the customers table
 asks	How many VIP customers do we have?

@@ -679,10 +679,18 @@ fn near(session: &Session, sql: &str) -> String {
         .iter()
         .filter_map(|name| session.catalog.get(name))
         .collect();
+    // What a key declares, then what is known where none does.
+    let known = session.grounds.facts.iter();
+    let said = known.filter(|(name, _)| read.iter().any(|table| table.name == *name));
     let beyond = read
         .iter()
         .flat_map(|table| &table.references)
-        .filter_map(|to| session.catalog.get(&to.target));
+        .map(|to| &to.target)
+        .chain(
+            said.flat_map(|(_, facts)| &facts.joins)
+                .map(|join| &join.to),
+        )
+        .filter_map(|to| session.catalog.get(to));
     let mut told: Vec<&sequelizer_context::Table> = Vec::with_capacity(NEAR);
     for table in read.iter().copied().chain(beyond) {
         if told.len() < NEAR && !told.iter().any(|t| t.name == table.name) {

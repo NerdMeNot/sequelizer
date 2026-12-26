@@ -62,6 +62,12 @@ pub fn holds_time(ty: &str) -> bool {
     ["timestamp", "date", "time"].iter().any(|t| ty.contains(t)) && !ty.contains("interval")
 }
 
+/// Whether the engine's spelling of a type is yes or no.
+#[must_use]
+pub fn holds_truth(ty: &str) -> bool {
+    ty.eq_ignore_ascii_case("boolean") || ty.eq_ignore_ascii_case("bool")
+}
+
 /// What is wrong with `facts` as `table` is now, a fact at a time, in the
 /// facts' order.
 #[must_use]
@@ -230,16 +236,20 @@ impl Facts {
     /// personal column. Who the person is, is in the row it points to.
     /// Never used on what a person marked.
     pub fn without_keys_personal(&mut self, table: &Table) {
+        let joins = &self.joins;
         for said in self.columns.iter_mut().filter(|c| c.personal) {
             let Some(column) = table.columns.iter().find(|c| c.name == said.name) else {
                 continue;
             };
-            let kind = &*column.type_name;
-            let plain = matches!(kind, "smallint" | "integer" | "bigint" | "uuid");
+            let plain = ["smallint", "integer", "bigint", "uuid"]
+                .iter()
+                .any(|kind| column.type_name.eq_ignore_ascii_case(kind));
             let refers = table
                 .references
                 .iter()
-                .any(|r| r.columns.contains(&said.name));
+                .any(|r| r.columns.contains(&said.name))
+                // A lake declares no keys: what is known says them.
+                || joins.iter().any(|join| join.column == said.name);
             if plain && (refers || &*said.name == "id") {
                 said.personal = false;
             }
@@ -363,6 +373,34 @@ mod tests {
             }],
             ..Facts::default()
         }
+    }
+
+    #[test]
+    fn a_lakes_plain_key_isnt_personal_either() {
+        use crate::Column;
+
+        // `DuckDB` writes its types in capitals, and a lake has no keys.
+        let table = Table::new(
+            Name::new("main", "orders"),
+            vec![
+                Column::new("id", "BIGINT"),
+                Column::new("customer_id", "INTEGER"),
+                Column::new("tax_id", "BIGINT"),
+            ],
+        );
+        let mut facts = crate::facts::read_table(
+            "joins:\n  - column: customer_id\n    to: main.customers.id\ncolumns:\n  id:\n    personal: yes\n  \
+             customer_id:\n    personal: yes\n  tax_id:\n    personal: yes\n",
+        )
+        .unwrap();
+        facts.without_keys_personal(&table);
+        let marked: Vec<&str> = facts
+            .columns
+            .iter()
+            .filter(|c| c.personal)
+            .map(|c| &*c.name)
+            .collect();
+        assert_eq!(marked, ["tax_id"]);
     }
 
     #[test]

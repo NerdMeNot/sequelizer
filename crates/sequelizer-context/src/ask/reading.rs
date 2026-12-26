@@ -7,7 +7,7 @@ use super::period::{Day, Period, When, when};
 use super::text::{normal, words};
 use super::understand::Known;
 use super::values::{How, Values};
-use crate::facts::{DatabaseFacts, Facts, holds_number};
+use crate::facts::{DatabaseFacts, Facts, holds_number, holds_truth};
 use crate::{Catalog, Name, Table};
 
 /// What a question is read against.
@@ -630,7 +630,7 @@ fn filters(words_said: &str, ground: &Ground<'_>) -> Vec<Meaning> {
         return codes;
     }
     columns_where(ground, |_, column| {
-        column.type_name.starts_with("bool") && names(&said, &column.name)
+        holds_truth(&column.type_name) && names(&said, &column.name)
     })
 }
 

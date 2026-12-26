@@ -9,7 +9,7 @@ use gpui::{
     KeyBinding, ParentElement, Pixels, Point, Render, SharedString, Styled, Task, Window, actions,
     anchored, deferred, div, prelude::*, px, rgb,
 };
-use sequelizer_engine::filter::{Filter, Test};
+use sequelizer_engine::filter::{Family, Filter, Test};
 use sequelizer_engine::json::{self, Line, Scalar};
 use sequelizer_engine::{Dialect, Reference};
 
@@ -248,7 +248,7 @@ impl PeekView {
         let Some(value) = value else {
             return Body::Null;
         };
-        if matches!(type_name, "json" | "jsonb")
+        if Family::of(type_name) == Family::Json
             && let Some(lines) = json::lines(value)
         {
             return Body::Json(lines);

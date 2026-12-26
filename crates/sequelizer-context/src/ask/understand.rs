@@ -14,7 +14,7 @@ use super::reading::{Grain, Ground, Meaning, Outcome, Part, Reading, Role, Sourc
 use super::text::normal;
 use super::values::How;
 use super::write::sql_of;
-use crate::facts::{Touch, holds_number, month_name, render, render_answering};
+use crate::facts::{Touch, holds_number, holds_truth, month_name, render, render_answering};
 use crate::{Budget, Name, select_with};
 
 /// The most tokens of tables and facts sent with a question.
@@ -515,7 +515,7 @@ fn value(words: &str, what: &str, ground: &Ground<'_>, known: &[Known]) -> Optio
         None if right.trim().starts_with(':') => return None,
         None => (plain(right)?, How::Proposed),
     };
-    let texts = !holds_number(&column.type_name) && !column.type_name.starts_with("bool");
+    let texts = !holds_number(&column.type_name) && !holds_truth(&column.type_name);
     texts.then(|| Meaning {
         chip: format!("{} = {value}", column.name).into(),
         tip: format!("“{words}” → {}.{} = {value}", table.name, column.name).into(),
@@ -720,14 +720,31 @@ fn next_is_digit(sql: &str, at: usize) -> bool {
         .is_some_and(|c| c.is_ascii_digit())
 }
 
-/// What the model is sent when a value it wrote is in no row.
+/// What the model is sent when a value it wrote is in no row. `held` is some
+/// of what the column does hold: only that they are short codes is said, as
+/// PostgreSQL's `char(2)` would say and a lake's type doesn't, never one of
+/// them.
 #[must_use]
-pub fn absent_request(table: &Name, column: &str, value: &str) -> String {
+pub fn absent_request(table: &Name, column: &str, value: &str, held: &[Box<str>]) -> String {
+    let codes = code_length(held).map_or_else(String::new, |letters| {
+        let s = if letters == 1 { "" } else { "s" };
+        format!(" It holds codes of {letters} letter{s}.")
+    });
     format!(
-        "No row of {table} has {column} = '{value}', in any case. Look for where it is or how it is \
-         written, in this table or one it joins. If nothing here can be it, answer again as you did. \
-         {AGAIN}"
+        "No row of {table} has {column} = '{value}', in any case.{codes} Look for where it is or how \
+         it is written, in this table or one it joins. If nothing here can be it, answer again as \
+         you did. {AGAIN}"
     )
+}
+
+/// How many letters each of `held` has, where all are codes of one length:
+/// `DE`, `FR`. A word as short in small letters is no code.
+fn code_length(held: &[Box<str>]) -> Option<usize> {
+    let length = held.first()?.len();
+    let code = |value: &str| {
+        value.len() == length && value.bytes().all(|letter| letter.is_ascii_uppercase())
+    };
+    (length <= 3 && held.len() > 1 && held.iter().all(|value| code(value))).then_some(length)
 }
 
 /// How an answer that goes back is to come again.
@@ -740,6 +757,27 @@ mod tests {
     use crate::ask::values::{Indexed, Values};
     use crate::facts::{DatabaseFacts, Facts, Filter, Line, Term};
     use crate::{Catalog, Column, Table};
+
+    #[test]
+    fn a_value_not_found_says_the_column_holds_codes_and_never_which() {
+        let table = Name::new("main", "customers");
+        let told = |held: &[&str]| {
+            let held: Vec<Box<str>> = held.iter().map(|&value| value.into()).collect();
+            absent_request(&table, "country", "French", &held)
+        };
+        let codes = told(&["DE", "FR", "GB"]);
+        assert!(codes.contains("holds codes of 2 letters."), "{codes}");
+        assert!(!codes.contains("DE") && !codes.contains("GB"), "{codes}");
+        for held in [
+            &["Germany", "France"][..],
+            &["paid", "sent"],
+            &["DE", "FRA"],
+            &["DE"],
+            &[],
+        ] {
+            assert!(!told(held).contains("codes"), "{held:?}");
+        }
+    }
 
     fn catalog() -> Catalog {
         Catalog::new(vec![

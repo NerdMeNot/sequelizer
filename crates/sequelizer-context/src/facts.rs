@@ -25,7 +25,7 @@ pub mod yaml;
 
 use std::fmt;
 
-pub use check::{Finding, Problem, check, check_database, holds_number, holds_time};
+pub use check::{Finding, Problem, check, check_database, holds_number, holds_time, holds_truth};
 pub use diff::{Field, FieldChange, apply, changes, fields, undone};
 pub use read::{ReadError, read_database, read_draft, read_schema, read_table};
 pub use render::{

@@ -30,7 +30,7 @@ fn found(sql: &str) -> Vec<String> {
             &[("order_id", "orders"), ("product_id", "products")],
         ),
     ]);
-    repeats(Dialect::Postgres, sql, &catalog, &["public"])
+    repeats(Dialect::Postgres, sql, &catalog, &[], &["public"])
         .iter()
         .map(|r| format!("{}: {} by {}", r.figure, r.table.table, r.by.table))
         .collect()
@@ -62,6 +62,36 @@ fn a_total_over_joined_lines_is_counted_once_a_line() {
              JOIN lines l ON l.order_id = o.id"
         ),
         ["avg(credit): customers by orders"]
+    );
+}
+
+#[test]
+fn a_join_people_keep_counts_where_nothing_is_declared() {
+    let table = |name: &str, columns: &[&str]| {
+        let columns = columns.iter().map(|c| Column::new(c, "BIGINT")).collect();
+        Table::new(Name::new("main", name), columns)
+    };
+    let catalog = Catalog::new(vec![
+        table("orders", &["id", "total"]),
+        table("lines", &["order_id", "quantity"]),
+    ]);
+    let said = |text: &str| {
+        let facts = sequelizer_context::facts::read_table(text).unwrap();
+        let known = [(Name::new("main", "lines"), facts)];
+        let sql = "SELECT sum(o.total) FROM orders o JOIN lines l ON l.order_id = o.id";
+        repeats(Dialect::DuckDb, sql, &catalog, &known, &["main"]).len()
+    };
+    assert_eq!(
+        said("joins:\n  - column: order_id\n    to: main.orders.id\n"),
+        1
+    );
+    // One line an order: nothing is counted twice.
+    let alone = "per: order_id\njoins:\n  - column: order_id\n    to: main.orders.id\n";
+    assert_eq!(said(alone), 0);
+    // Known to join by something else.
+    assert_eq!(
+        said("joins:\n  - column: quantity\n    to: main.orders.id\n"),
+        0
     );
 }
 

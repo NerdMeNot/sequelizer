@@ -315,7 +315,7 @@ impl Looked<'_> {
     fn whole_days(&self, read: &Read<'_>, at: usize) -> bool {
         let name = self.listed.columns.get(at).map_or("", |name| &**name);
         let column = read.behind.column(at, name, &read.reads);
-        column.is_none_or(|(_, column)| &*column.type_name == "date")
+        column.is_none_or(|(_, column)| column.type_name.eq_ignore_ascii_case("date"))
     }
 
     // ---- A cell ----

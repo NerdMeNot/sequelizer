@@ -8,7 +8,7 @@ server is touched.
 
     python3 scripts/eval/ask.py --store <base.db> [--runs 3] [--only 5,7]
         [--model anthropic/claude-sonnet-5-5] [--jobs 2] [--unasked]
-        [--flights <saved connection>] [--log <file>]
+        [--flights <saved connection>] [--lake] [--log <file>]
         [--app <another build, to compare with>]
 
 For each question and run, the app starts in the background on a copy of
@@ -20,6 +20,10 @@ copy of the store: the audit log (what it ran) and the thread (what it
 said). The golden SQL and the app's SQL are both run on the database, and
 their rows compared by code. Each question ends steady (passed every run),
 flaky, or failing.
+
+With --lake the same questions are asked of a DuckLake holding the same rows
+(target/eval/sqz_demo.ducklake, made once by sequelizer-lake's demo_lake
+example): the golden SQL still runs on PostgreSQL, the app's on the lake.
 """
 
 import argparse
@@ -37,6 +41,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 QUESTIONS = Path(__file__).with_name("questions.tsv")
 PSQL = ["docker", "exec", "-i", "sequelizer-pg17", "psql", "-U", "postgres", "-X", "-q", "-AtF", "\t", "-v", "ON_ERROR_STOP=1", "-c"]
+LAKE = ROOT / "target/eval/sqz_demo.ducklake"
+LAKE_TOOL = ROOT / "target/debug/examples/demo_lake"
 DEMO = Path(__file__).with_name("demo.sql")
 DATE = re.compile(r"^(\d{4})-(\d{2})(?:-(\d{2}))?(?:[ T][0-9:.]+(?:[+-]\d{2}(?::?\d{2})?)?)?$")
 
@@ -65,6 +71,45 @@ def ready():
         subprocess.run(server + ["-c", sql], check=True)
     subprocess.run(server + ["-d", "sqz_demo_making"], input=DEMO.read_text(), text=True, check=True)
     subprocess.run(server + ["-c", "ALTER DATABASE sqz_demo_making RENAME TO sqz_demo"], check=True)
+
+
+def ready_lake():
+    """Makes the lake from the demo database, unless it is there."""
+    subprocess.run(["cargo", "build", "-q", "--locked", "-p", "sequelizer-lake", "--example", "demo_lake"],
+                   cwd=ROOT, check=True)
+    if LAKE.exists():
+        return
+    LAKE.parent.mkdir(parents=True, exist_ok=True)
+    shutil.rmtree(f"{LAKE}.files", ignore_errors=True)
+    password = os.environ.get("SQZ_EVAL_PASSWORD", "sqz")
+    made = subprocess.run([LAKE_TOOL, "make", LAKE,
+                           f"host=127.0.0.1 port=5517 user=postgres password={password} dbname=sqz_demo"])
+    if made.returncode != 0:
+        # One cut short is never asked of.
+        LAKE.unlink(missing_ok=True)
+        sys.exit("the lake couldn't be made")
+
+
+def save_lake(db, catalog, unasked):
+    """Saves the lake at `catalog` in a run's own store; its id."""
+    (staging,) = db.execute("SELECT id FROM environment WHERE name = 'staging'").fetchone()
+    group = db.execute("INSERT INTO database_group (name, created_at) VALUES ('sqz_demo lake', 0)").lastrowid
+    lake = db.execute(
+        "INSERT INTO saved_connection (name, engine, host, port, database, login, tls, ai_access, created_at, "
+        "environment_id, group_id) VALUES ('sqz_demo lake', 'ducklake', '', 0, 'sqz_demo', '', 'off', 'read', 0, ?, ?)",
+        (staging, group)).lastrowid
+    db.execute("INSERT INTO lake (connection, catalog, path) VALUES (?, 'duckdb', ?)", (lake, str(catalog)))
+    db.execute("INSERT INTO connection_ai (connection, query_text, sample_rows, personal, unasked) "
+               "VALUES (?, 1, 100, 'sent', ?)", (lake, int(unasked)))
+    return lake
+
+
+def lake_rows_of(sql):
+    """The rows `sql` returns on the lake, or the error."""
+    done = subprocess.run([LAKE_TOOL, "rows", LAKE], input=sql, capture_output=True, text=True, timeout=120)
+    if done.returncode != 0:
+        return None, done.stderr.strip()
+    return [line.split("\t") for line in done.stdout.splitlines()], None
 
 
 def rows_of(sql, database):
@@ -119,7 +164,7 @@ def matches(golden, actual, top):
     return True, ""
 
 
-def ask(q, base, model, timeout, app, unasked, saved):
+def ask(q, base, model, timeout, app, unasked, saved, lake):
     """Asks one question of a fresh app; what it ran and said."""
     scratch = Path(tempfile.mkdtemp(prefix="sqz-eval-"))
     store = scratch / "store.db"
@@ -143,6 +188,12 @@ def ask(q, base, model, timeout, app, unasked, saved):
         # no row of its own is as a personal environment starts.
         db.execute("INSERT INTO connection_ai (connection, query_text, sample_rows, personal, unasked) "
                    "VALUES (?, 1, 100, 'sent', 1) ON CONFLICT (connection) DO UPDATE SET unasked = 1", (saved,))
+    if lake:
+        # A file is one program's at a time: each run has its own copy of
+        # the catalog, over the same files.
+        catalog = scratch / LAKE.name
+        shutil.copyfile(LAKE, catalog)
+        saved = save_lake(db, catalog, unasked)
     db.commit()
     db.close()
     env = dict(os.environ,
@@ -157,6 +208,10 @@ def ask(q, base, model, timeout, app, unasked, saved):
         for name in ("PG", "PASSWORD", "ENV", "AI_ACCESS"):
             env.pop(f"SEQUELIZER_DEV_{name}")
         env["SEQUELIZER_DEV_SAVED"] = str(saved)
+    if lake:
+        # A lake reads days in this computer's time zone, the demo server in
+        # UTC: the golden rows are UTC's.
+        env["TZ"] = "UTC"
     turns = q["question"].split("||")
     if unasked:
         env["SEQUELIZER_DEV_AI_UNASKED"] = "1"
@@ -201,7 +256,7 @@ def ask(q, base, model, timeout, app, unasked, saved):
     return seen, time.time() - started, cost
 
 
-def score(q, seen, database):
+def score(q, seen, database, lake):
     kind, said, ran = q["kind"], seen["said"] or "", seen["ran"]
     if kind == "asks":
         if ran:
@@ -219,7 +274,7 @@ def score(q, seen, database):
     golden, error = rows_of(q["golden"], database)
     if error:
         return False, f"the golden failed: {error}"
-    actual, error = rows_of(ran, database)
+    actual, error = lake_rows_of(ran) if lake else rows_of(ran, database)
     if error:
         return False, f"its query failed here: {error}"
     ok, why = matches(golden, actual, kind == "top")
@@ -239,24 +294,30 @@ def main():
     parser.add_argument("--app", default=str(ROOT / "target/debug/sequelizer"))
     parser.add_argument("--flights", type=int, metavar="ID",
                         help="ask flights.tsv of the store's saved connection ID instead (its database called flights)")
+    parser.add_argument("--lake", action="store_true",
+                        help="ask questions.tsv of a DuckLake holding the demo database's rows")
     parser.add_argument("--log", help="write each question's query and answer to this file")
     args = parser.parse_args()
+    if args.lake and args.flights:
+        parser.error("--lake is asked questions.tsv, not flights.tsv")
     only = {int(n) for n in args.only.split(",") if n.strip()}
     asked = questions(only, Path(__file__).with_name("flights.tsv") if args.flights else QUESTIONS)
     database = "flights" if args.flights else "sqz_demo"
     if not args.flights:
         ready()
+    if args.lake:
+        ready_lake()
     work = [(q, run) for q in asked for run in range(args.runs)]
     results = {q["n"]: [] for q in asked}
     spent, tokens = 0.0, 0
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
         futures = {pool.submit(ask, q, args.store, args.model, args.timeout, args.app, args.unasked,
-                               args.flights): q
+                               args.flights, args.lake): q
                    for q, _ in work}
         for future in concurrent.futures.as_completed(futures):
             q = futures[future]
             seen, took, (cost, used) = future.result()
-            ok, why = score(q, seen, database)
+            ok, why = score(q, seen, database, args.lake)
             if args.log:
                 with open(args.log, "a") as log:
                     log.write(f"## {q['n']} {'pass' if ok else 'FAIL ' + why}\n{q['question']}\n"

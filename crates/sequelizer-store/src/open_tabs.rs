@@ -37,6 +37,8 @@ pub struct KeptQuery {
     /// Its number, "Query 2", for a tab without a title.
     pub number: u32,
     pub title: Option<Box<str>>,
+    /// What it is called by the tables it read last, without a title.
+    pub reads: Option<Box<str>>,
     /// The saved SQL it holds.
     pub saved: Option<i64>,
     /// The environment it was carried from, while its first run on a
@@ -56,8 +58,9 @@ impl Store {
         {
             let mut add = tx.prepare(
                 "INSERT INTO open_tab
-                   (connection, position, active, kind, schema, title, sql, cursor, number, saved, carried)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                   (connection, position, active, kind, schema, title, sql, cursor, number, saved, carried,
+                    reads)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             )?;
             let blank = KeptQuery::default();
             for (position, tab) in left.tabs.iter().enumerate() {
@@ -80,6 +83,7 @@ impl Store {
                     query.number,
                     query.saved,
                     query.carried,
+                    query.reads,
                 ])?;
             }
         }
@@ -91,7 +95,7 @@ impl Store {
     /// window was first left. A kind this version doesn't know is left out.
     pub fn left_off(&self, connection: i64) -> Result<LeftOff> {
         let mut read = self.db.prepare(
-            "SELECT kind, schema, title, sql, cursor, number, saved, carried, active
+            "SELECT kind, schema, title, sql, cursor, number, saved, carried, active, reads
              FROM open_tab WHERE connection = ?1 ORDER BY position",
         )?;
         let mut rows = read.query([connection])?;
@@ -107,6 +111,7 @@ impl Store {
                     cursor: usize::try_from(row.get::<_, i64>(4)?).unwrap_or_default(),
                     number: row.get(5)?,
                     title,
+                    reads: row.get(9)?,
                     saved: row.get(6)?,
                     carried: row.get(7)?,
                 }),

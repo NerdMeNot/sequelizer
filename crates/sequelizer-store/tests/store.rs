@@ -2127,6 +2127,7 @@ fn a_window_opens_where_it_was_left() {
                 cursor: 4,
                 number: 3,
                 title: None,
+                reads: Some("orders, refunds".into()),
                 saved: Some(7),
                 carried: Some("staging".into()),
             }),

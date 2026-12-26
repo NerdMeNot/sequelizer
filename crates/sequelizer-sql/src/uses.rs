@@ -24,6 +24,36 @@ pub fn tables_in(
     tables_read(&Statement::new(rules(dialect), sigs, catalog, search_path))
 }
 
+/// What a query can be called by the tables it reads, in the order it
+/// names them: `flights`, `flights, airlines`, `flights +2`. `None` where it
+/// reads none that is known.
+#[must_use]
+pub fn called_after(
+    dialect: Dialect,
+    sql: &str,
+    catalog: &Catalog,
+    search_path: &[&str],
+) -> Option<String> {
+    let sigs = with_blanks(dialect, sql);
+    // A name with a dot after it is a schema's, or a column's table.
+    let at = |table: &str| {
+        sigs.iter().enumerate().position(|(at, sig)| {
+            *sig.name == *table && sigs.get(at + 1).is_none_or(|next| next.text != ".")
+        })
+    };
+    let mut tables: Vec<(usize, Name)> = tables_in(dialect, sql, catalog, search_path)
+        .into_iter()
+        .map(|name| (at(&name.table).unwrap_or(usize::MAX), name))
+        .collect();
+    tables.sort();
+    match tables.as_slice() {
+        [] => None,
+        [(_, one)] => Some(one.table.to_string()),
+        [(_, one), (_, two)] => Some(format!("{}, {}", one.table, two.table)),
+        [(_, one), rest @ ..] => Some(format!("{} +{}", one.table, rest.len())),
+    }
+}
+
 /// What `sql` reads that is `there` but not `here`: a table, or a column
 /// of one both have.
 #[must_use]

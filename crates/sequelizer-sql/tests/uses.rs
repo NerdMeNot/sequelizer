@@ -1,7 +1,7 @@
 //! Which tables a statement reads.
 
 use sequelizer_context::{Catalog, Column, Name, Table};
-use sequelizer_sql::{Dialect, absent, changed_table, tables_in};
+use sequelizer_sql::{Dialect, absent, called_after, changed_table, tables_in};
 
 fn read(sql: &str) -> Vec<String> {
     let table = |schema, name| {
@@ -20,6 +20,36 @@ fn read(sql: &str) -> Vec<String> {
         .iter()
         .map(|name| format!("{}.{}", name.schema, name.table))
         .collect()
+}
+
+#[test]
+fn a_query_is_called_after_its_tables_in_the_order_it_names_them() {
+    let catalog = Catalog::new(
+        ["airlines", "airports", "flights", "Odd Name"]
+            .map(|name| Table::new(Name::new("public", name), vec![Column::new("id", "int")]))
+            .into(),
+    );
+    let called = |sql| called_after(Dialect::Postgres, sql, &catalog, &["public"]);
+    assert_eq!(called("SELECT 1"), None);
+    assert_eq!(called("SELECT * FROM nowhere"), None);
+    assert_eq!(called("SELECT * FROM FLIGHTS").as_deref(), Some("flights"));
+    assert_eq!(
+        called("SELECT * FROM public.\"Odd Name\"").as_deref(),
+        Some("Odd Name")
+    );
+    assert_eq!(
+        called("SELECT airlines.id FROM public.flights JOIN airlines ON airlines.id = flights.id")
+            .as_deref(),
+        Some("flights, airlines")
+    );
+    assert_eq!(
+        called("SELECT * FROM flights, airports, airlines").as_deref(),
+        Some("flights +2")
+    );
+    assert_eq!(
+        called("UPDATE flights SET id = 1").as_deref(),
+        Some("flights")
+    );
 }
 
 #[test]

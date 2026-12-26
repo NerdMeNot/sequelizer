@@ -375,6 +375,9 @@ pub(super) struct QueryTab {
     nth: u32,
     /// An object's name, for a tab opened from the explorer.
     title: Option<SharedString>,
+    /// What it is called by the tables its last run read, without a title:
+    /// "flights, airlines".
+    reads: Option<SharedString>,
     /// The explorer's preview tab: the next object opened replaces it.
     /// Its title is in italics.
     preview: bool,
@@ -438,11 +441,13 @@ impl QueryTab {
     }
 
     /// Every result the tab holds.
-    /// What the tab is called: its own name, or "Query 2".
+    /// What the tab is called: its own name, else the tables it reads, else
+    /// "Query 2".
     fn name(&self) -> SharedString {
         // A shared string: a cheap reference.
         self.title
             .clone()
+            .or_else(|| self.reads.clone())
             .unwrap_or_else(|| format!("Query {}", self.nth).into())
     }
 
@@ -1079,7 +1084,7 @@ impl Shell {
     fn is_nth_taken(&self, nth: u32) -> bool {
         self.tabs
             .iter()
-            .any(|tab| tab.title.is_none() && tab.nth == nth)
+            .any(|tab| tab.title.is_none() && tab.reads.is_none() && tab.nth == nth)
     }
 
     /// The lowest number no open query is called by. Tables and named
@@ -1088,6 +1093,50 @@ impl Shell {
         (1..=u32::MAX)
             .find(|nth| !self.is_nth_taken(*nth))
             .unwrap_or(u32::MAX)
+    }
+
+    /// Calls a query without a name after the tables `sql`, which it just
+    /// ran, reads. One that reads none stays as it is called. Two on the
+    /// same tables are told apart: "flights", "flights 2".
+    fn call_after(&mut self, index: usize, sql: &str) {
+        let path: Vec<&str> = self.source.search_path.iter().map(|s| &**s).collect();
+        let Some(tab) = self.tabs.get(index) else {
+            return;
+        };
+        if tab.title.is_some() || tab.object.is_some() {
+            return;
+        }
+        let Some(called) =
+            sequelizer_sql::called_after(self.source.dialect, sql, &self.source.catalog, &path)
+        else {
+            return;
+        };
+        let is_still = tab.reads.as_ref().is_some_and(|now| {
+            now.strip_prefix(&*called).is_some_and(|rest| {
+                rest.is_empty()
+                    || rest
+                        .strip_prefix(' ')
+                        .is_some_and(|nth| nth.parse::<u32>().is_ok())
+            })
+        });
+        if is_still {
+            return;
+        }
+        let is_taken = |name: &str| {
+            let mut others = self.tabs.iter().enumerate().filter(|(at, _)| *at != index);
+            others.any(|(_, tab)| tab.object.is_none() && *tab.name() == *name)
+        };
+        let name = if is_taken(&called) {
+            (2..=u32::MAX)
+                .map(|nth| format!("{called} {nth}"))
+                .find(|name| !is_taken(name))
+                .unwrap_or(called)
+        } else {
+            called
+        };
+        if let Some(tab) = self.tabs.get_mut(index) {
+            tab.reads = Some(name.into());
+        }
     }
 
     /// Opens a query tab holding `text` after the others, and shows it.
@@ -1152,6 +1201,7 @@ impl Shell {
             number,
             nth,
             title: None,
+            reads: None,
             preview: false,
             editor,
             results,
@@ -3833,6 +3883,16 @@ impl Shell {
         if let (Some(offset), Some(at)) = (offset, error.and_then(|(_, at)| *at)) {
             tab.editor
                 .update(cx, |editor, cx| editor.mark_error(offset + at, cx));
+        }
+        // Once a run of several is over, by its last.
+        let is_over = tab.batch.current() == tab.batch.len();
+        if !last.failed
+            && is_over
+            && let Some(at) = self.tab_index(number)
+        {
+            self.call_after(at, &sql);
+            self.refresh_tray(cx);
+            self.note_tabs(cx);
         }
         cx.notify();
         if let Link::Open {

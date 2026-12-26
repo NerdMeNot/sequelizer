@@ -962,6 +962,10 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE lake DROP COLUMN region;
     ALTER TABLE lake DROP COLUMN endpoint;
     ",
+    // What a query without a name is called by the tables it read.
+    "
+    ALTER TABLE open_tab ADD COLUMN reads TEXT;
+    ",
 ];
 
 /// Brings `db` up to the newest schema this build knows. Each step is one

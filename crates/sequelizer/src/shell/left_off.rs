@@ -144,6 +144,9 @@ impl Shell {
         tab.title = query
             .title
             .map(|title| SharedString::from(title.to_string()));
+        tab.reads = query
+            .reads
+            .map(|reads| SharedString::from(reads.to_string()));
         tab.saved = query.saved;
         tab.editor
             .update(cx, |editor, cx| editor.go_to(query.cursor, cx));
@@ -300,6 +303,7 @@ impl QueryTab {
                     cursor: editor.cursor_offset(),
                     number: self.nth,
                     title: self.title.as_ref().map(|title| (**title).into()),
+                    reads: self.reads.as_ref().map(|reads| (**reads).into()),
                     saved: self.saved,
                     carried: self
                         .arrived

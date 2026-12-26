@@ -1572,6 +1572,63 @@ fn query_numbers_are_used_again(cx: &mut TestAppContext) {
     });
 }
 
+/// A query is called after the tables it read once it has run, unless a
+/// person named it; two on the same ones are told apart, and what reads
+/// none changes nothing.
+#[gpui::test]
+fn a_query_is_called_after_what_it_read(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (shell, cx) = work_window(cx, Io::start().unwrap());
+    // The server's own tables, once read, would take the place of these.
+    let assistant = shell.read_with(cx, |s, _| Entity::clone(&s.assistant));
+    until(cx, "the tables", |cx| {
+        assistant.read_with(cx, |a, _| !a.reading_tables())
+    });
+    let run = |sql: &str, cx: &mut VisualTestContext| {
+        shell.update_in(cx, |s, window, cx| {
+            let tab = s.active_tab().unwrap();
+            let (number, editor) = (tab.number, Entity::clone(&tab.editor));
+            editor.update(cx, |editor, cx| editor.replace_all(sql, cx));
+            s.show_tab(s.active, window, cx);
+            let ranges = sequelizer_sql::statements(s.source.dialect, sql);
+            s.run(number, &editor, &ranges, cx);
+        });
+        until(cx, "the run", |cx| {
+            shell.read_with(cx, |s, _| s.active_tab().unwrap().running.is_none())
+        });
+        shell.read_with(cx, |s, _| s.active_tab().unwrap().name().to_string())
+    };
+    shell.update_in(cx, |s, window, cx| {
+        let known = |name| Table::new(Name::new("pg_catalog", name), vec![]);
+        s.source.catalog =
+            std::sync::Arc::new(Catalog::new(vec![known("pg_class"), known("pg_am")]));
+        s.new_tab("", window, cx);
+    });
+    let first = shell.read_with(cx, |s, _| s.active_tab().unwrap().name().to_string());
+    assert_eq!(run("SELECT 1", cx), first);
+    // One the server refuses is called nothing.
+    assert_eq!(run("SELECT nope FROM pg_catalog.pg_am", cx), first);
+    assert_eq!(run("SELECT 1 FROM pg_catalog.pg_am", cx), "pg_am");
+    assert_eq!(run("SELECT 1", cx), "pg_am");
+    shell.update_in(cx, |s, window, cx| s.new_tab("", window, cx));
+    let next = shell.read_with(cx, |s, _| s.active_tab().unwrap().name().to_string());
+    assert_eq!(next, first, "its number is free again");
+    assert_eq!(run("SELECT 1 FROM pg_catalog.pg_am", cx), "pg_am 2");
+    assert_eq!(run("SELECT 2 FROM pg_catalog.pg_am", cx), "pg_am 2");
+    assert_eq!(
+        run(
+            "SELECT 1; SELECT 1 FROM pg_catalog.pg_class c, pg_catalog.pg_am a LIMIT 1",
+            cx
+        ),
+        "pg_class, pg_am"
+    );
+    shell.update(cx, |s, _| {
+        let at = s.active;
+        s.tabs[at].title = Some("Mine".into());
+    });
+    assert_eq!(run("SELECT 1 FROM pg_catalog.pg_class LIMIT 1", cx), "Mine");
+}
+
 /// A model on this Mac that answers what `reply` makes of each request's
 /// text, and every text it was sent.
 fn scripted_model(

@@ -259,9 +259,22 @@ fn default_cell(default: Option<&ColumnDefault>, ink: u32) -> AnyElement {
 #[derive(Clone, Copy)]
 struct Shown {
     default: bool,
-    keys: bool,
+    /// A column may be empty, and the server knows how often.
+    empty: bool,
     /// The server has counted its values.
     counted: bool,
+}
+
+impl Shown {
+    fn of(details: &TableDetails) -> Self {
+        let any = |holds: fn(&ColumnDetail) -> bool| details.columns.iter().any(holds);
+        let counted = any(|c| c.distinct.is_some());
+        Self {
+            default: any(|c| c.default.is_some()),
+            empty: counted && any(|c| !empty(c).is_empty()),
+            counted,
+        }
+    }
 }
 
 /// Every column on one line, then the rules rows must keep, which no
@@ -274,27 +287,21 @@ pub(super) fn structure(
     palette: &Palette,
 ) -> Vec<AnyElement> {
     // A column no line fills is left out: less to look past.
-    let shown = Shown {
-        default: details.columns.iter().any(|c| c.default.is_some()),
-        keys,
-        counted: details.columns.iter().any(|c| c.distinct.is_some()),
-    };
-    let keyed: Vec<Keyed> = details
+    let shown = Shown::of(details);
+    let keyed: Vec<Option<Keyed>> = details
         .columns
         .iter()
-        .map(|column| keyed(details, &column.name))
+        .map(|column| keys.then(|| keyed(details, &column.name)))
         .collect();
     // Part of the key and pointing somewhere takes more words than either.
-    let both = keyed.iter().any(|k| k.primary && k.points);
+    let both = keyed.iter().flatten().any(|k| k.primary && k.points);
     let cols: Vec<_> = [
         Some(fixed("column", 160.)),
         Some(fixed("type", 130.)),
         Some(fixed("null", 80.)),
-        shown
-            .keys
-            .then(|| fixed("key", if both { 240. } else { 190. })),
+        keys.then(|| fixed("key", if both { 240. } else { 190. })),
         shown.default.then(|| fixed("default", 130.)),
-        shown.counted.then(|| right("empty", 70.)),
+        shown.empty.then(|| right("empty", 70.)),
         shown.counted.then(|| right("distinct", 80.)),
         Some(grow("means")),
     ]
@@ -313,9 +320,11 @@ pub(super) fn structure(
         && !details.indexes.iter().any(|i| i.kind == IndexKind::Primary);
     let notes = [
         keyless.then_some("This table has no primary key."),
-        shown
-            .counted
-            .then_some("Empty and distinct are the server’s own estimates."),
+        match (shown.empty, shown.counted) {
+            (true, _) => Some("Empty and distinct are the server’s own estimates."),
+            (false, true) => Some("Distinct is the server’s own estimate."),
+            (false, false) => None,
+        },
     ];
     let note = notes.into_iter().flatten().collect::<Vec<_>>().join(" ");
     let note = (!note.is_empty()).then_some(note);
@@ -328,7 +337,7 @@ pub(super) fn structure(
 
 fn line(
     details: &TableDetails,
-    (column, keyed): (&ColumnDetail, Keyed),
+    (column, keyed): (&ColumnDetail, Option<Keyed>),
     facts: Option<&Facts>,
     shown: Shown,
     palette: &Palette,
@@ -339,11 +348,11 @@ fn line(
         Some(code(short_type(&column.type_name).into_owned(), ink)),
         // Only the exception is marked: "null" on every line says nothing.
         Some(words(if column.nullable { "" } else { "not null" }, ink)),
-        shown.keys.then(|| key_cell(keyed, palette)),
+        keyed.map(|keyed| key_cell(keyed, palette)),
         shown
             .default
             .then(|| default_cell(column.default.as_ref(), ink)),
-        shown.counted.then(|| figure(empty(column), ink)),
+        shown.empty.then(|| figure(empty(column), ink)),
         shown
             .counted
             .then(|| figure(different(column, details.about.rows), ink)),
@@ -383,7 +392,7 @@ fn constraints(details: &TableDetails, palette: &Palette) -> Option<AnyElement> 
 mod tests {
     use sequelizer_engine::{ColumnDefault, Distinct, Index, IndexKind, Reference, TableDetails};
 
-    use super::{different, empty, indexed_columns, keyed, short_type, starts_at};
+    use super::{Shown, different, empty, indexed_columns, keyed, short_type, starts_at};
     use crate::shell::table::ui_tests::{column, orders};
 
     fn index(definition: &str, kind: IndexKind) -> Index {
@@ -536,6 +545,22 @@ mod tests {
         assert_eq!(of("btree (email) WHERE (deleted_at IS NULL)"), None);
         assert_eq!(of("btree (lower(email))"), None);
         assert_eq!(of("not an index"), None);
+    }
+
+    /// A table where nothing may be null had an empty column named empty.
+    #[test]
+    fn a_column_no_line_fills_is_left_out() {
+        let of = |nullable: bool| {
+            let mut id = column("id", "bigint");
+            id.nullable = nullable;
+            id.null_fraction = Some(0.);
+            id.distinct = Some(Distinct::Share(1.));
+            let mut table = with(Vec::new(), Vec::new());
+            table.columns = vec![id];
+            Shown::of(&table)
+        };
+        assert!(!of(false).empty && of(false).counted && !of(false).default);
+        assert!(of(true).empty);
     }
 
     #[test]

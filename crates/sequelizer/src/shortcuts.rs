@@ -168,6 +168,7 @@ pub fn commands(can: Capabilities) -> Vec<(&'static str, Box<dyn Action>)> {
         ("Show saved SQL", Box::new(shell::ShowSaved)),
         ("The database's own page", Box::new(shell::ShowDatabase)),
         ("What changed in the database", Box::new(shell::ShowChanged)),
+        ("Diagram of the schema", Box::new(shell::ShowDiagram)),
         (
             "Mark an event on the charts",
             Box::new(MarkEvent::On(crate::units::today())),

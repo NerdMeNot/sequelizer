@@ -138,6 +138,11 @@ pub trait Type: Styled + Sized {
     fn mono(self) -> Self {
         self.font_family(MONO).text_size(px(DATA))
     }
+    /// Text on a drawing seen from nearer or further: `size` is one of the
+    /// sizes above times how near it is.
+    fn scaled(self, size: f32) -> Self {
+        self.text_size(px(size)).line_height(px(size * 1.4))
+    }
     fn medium(self) -> Self {
         self.font_weight(MEDIUM)
     }

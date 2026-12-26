@@ -118,6 +118,8 @@ pub enum ExplorerEvent {
     Known,
     /// Show what this schema holds: its page.
     About(Box<str>),
+    /// A schema's diagram.
+    Diagram(Box<str>),
     /// The title bar's connection menu, opened (`SEQUELIZER_DEV_MENU=places`).
     Places,
     /// Show the database's environments (only from
@@ -597,6 +599,11 @@ impl Explorer {
         // SEQUELIZER_DEV_CHANGED=1: what changed.
         if std::env::var_os("SEQUELIZER_DEV_CHANGED").is_some() {
             cx.emit(ExplorerEvent::Changed);
+        }
+        // SEQUELIZER_DEV_DIAGRAM=<schema>: its diagram.
+        if let Ok(schema) = std::env::var("SEQUELIZER_DEV_DIAGRAM") {
+            let schema = schema.split(';').next().unwrap_or_default();
+            cx.emit(ExplorerEvent::Diagram(schema.into()));
         }
         // SEQUELIZER_DEV_DATABASE=1: the database's Environments
         if std::env::var_os("SEQUELIZER_DEV_DATABASE").is_some() {
@@ -1914,15 +1921,18 @@ impl Explorer {
         Some(deferred(anchored().position(at).snap_to_window().child(panel)).with_priority(1))
     }
 
+    /// The schema whose objects are listed.
+    pub(super) fn schema_shown(&self) -> Option<&str> {
+        let index = usize::try_from(self.schema?).ok()?;
+        Some(&self.listing.schemas().get(index)?.name)
+    }
+
     /// The schema menu: what is known about the schema shown, then the
     /// schemas to switch to.
     fn schema_menu(&self, palette: &Palette, cx: &Context<Self>) -> Vec<AnyElement> {
         let item = |id, text, detail, current| menu_item(id, text, detail, current, palette);
-        let shown = self
-            .schema
-            .and_then(|index| self.listing.schemas().get(usize::try_from(index).ok()?))
-            .map(|schema| schema.name.to_string());
-        let known = shown.map(|schema| {
+        let known = self.schema_shown().map(|schema| {
+            let schema = schema.to_owned(); // the press's own
             item(
                 ("schema-known", 0),
                 format!("About {schema}"),
@@ -1934,6 +1944,23 @@ impl Explorer {
                 explorer.menu = None;
                 // The event's own copy.
                 cx.emit(ExplorerEvent::About(schema.as_str().into()));
+                cx.notify();
+            }))
+            .into_any_element()
+        });
+        let diagram = self.schema_shown().map(|schema| {
+            let schema: Box<str> = schema.into(); // the press's own
+            item(
+                ("schema-diagram", 0),
+                "Diagram".to_owned(),
+                "its tables and keys".to_owned(),
+                false,
+            )
+            .debug_selector(|| "schema-diagram".to_owned())
+            .on_click(cx.listener(move |explorer, _, _, cx| {
+                explorer.menu = None;
+                // The event's own copy.
+                cx.emit(ExplorerEvent::Diagram(schema.clone()));
                 cx.notify();
             }))
             .into_any_element()
@@ -1961,6 +1988,7 @@ impl Explorer {
             });
         known
             .into_iter()
+            .chain(diagram)
             .chain(std::iter::once(menu_caption("Switch schema", palette)))
             .chain(schemas)
             .collect()

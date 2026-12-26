@@ -236,6 +236,19 @@ impl Meaning {
         *self.place.key.0 == *key
     }
 
+    /// The store's key for something of this database's own, `of` one of
+    /// its schemas.
+    pub(super) fn kept_as(&self, what: &str, of: &str) -> String {
+        let key = &self.place.key;
+        format!("{what}:{}/{}/{of}", key.0, key.1)
+    }
+
+    /// Whether its schemas have names people know, or one only stands for
+    /// the database.
+    pub(super) fn names_schemas(&self) -> bool {
+        !self.place.dialect.is_mysql()
+    }
+
     /// Where it is, once its environment may have changed.
     pub(super) fn set_place(&mut self, place: Place, cx: &Context<Self>) {
         self.place = place;
@@ -285,6 +298,11 @@ impl Meaning {
             .flat_map(|catalog| catalog.tables())
             .filter(|table| *table.name.schema == *schema)
             .collect()
+    }
+
+    /// One table, as the catalog was read last.
+    pub(super) fn table(&self, name: &Name) -> Option<&Table> {
+        self.known.as_ref()?.catalog.as_ref()?.get(name)
     }
 
     /// Whether anything is said of any table: here, or in its comments.

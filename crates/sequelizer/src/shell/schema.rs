@@ -30,6 +30,8 @@ const DESCRIBED: f32 = 140.;
 pub(super) enum SchemaEvent {
     /// A table pressed: its Meaning.
     Open(Name),
+    /// Its diagram.
+    Diagram,
     /// Where the description under way is shown.
     ShowProgress,
 }
@@ -151,6 +153,13 @@ impl SchemaView {
                     .child(div().body().text_color(rgb(palette.muted)).child(under)),
             )
             .children(self.describe_button(palette, cx))
+            .child(
+                Button::new("schema-page-diagram", "Diagram")
+                    .icon(Icon::Steps)
+                    .render(palette)
+                    .debug_selector(|| "schema-page-diagram".to_owned())
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(SchemaEvent::Diagram))),
+            )
     }
 
     /// Describe it, or again, while a model answers; how far it is while
@@ -358,10 +367,16 @@ impl Shell {
             return;
         }
         let view = cx.new(|cx| SchemaView::new(schema, cx));
-        let events = cx.subscribe_in(&view, window, |shell, _, event, window, cx| match event {
-            SchemaEvent::Open(name) => shell.show_meaning_of(name, window, cx),
-            SchemaEvent::ShowProgress => shell.show_page(window, cx),
-        });
+        let about = schema.to_owned(); // the listener's own
+        let events = cx.subscribe_in(
+            &view,
+            window,
+            move |shell, _, event, window, cx| match event {
+                SchemaEvent::Open(name) => shell.show_meaning_of(name, window, cx),
+                SchemaEvent::ShowProgress => shell.show_page(window, cx),
+                SchemaEvent::Diagram => shell.open_diagram(&about, None, window, cx),
+            },
+        );
         self.new_tab("", window, cx);
         let Some(tab) = self.tabs.last_mut() else {
             return;

@@ -12,11 +12,12 @@ use sequelizer_context::{Catalog, Name};
 use sequelizer_engine::{Reference, TableDetails};
 
 use super::{TableEvent, TableView};
+use crate::assets::Icon;
 use crate::shell::flat::nothing;
 use crate::theme::Palette;
 use crate::theme::size::{PAGE, RADIUS_LARGE, S1, S2, S3, S4, S6, TIGHT};
 use crate::theme::ty::Type as _;
-use crate::ui::{button_shadow, tip};
+use crate::ui::{Button, button_shadow, tip};
 use crate::units;
 
 /// A card, and the room between cards and between the three columns.
@@ -479,10 +480,21 @@ impl TableView {
                     .top(px(places.here)),
             )
             .children(cards);
-        div()
+        let whole = Button::new("relations-whole", "Whole diagram")
+            .icon(Icon::Steps)
+            .render(palette)
+            .debug_selector(|| "relations-whole".to_owned())
+            .tooltip(tip("Every table of the schema, and the keys between", None))
+            .on_click(cx.listener(|view, _, _, cx| {
+                // The event's own copies.
+                cx.emit(TableEvent::Diagram {
+                    schema: (&*view.schema).into(),
+                    name: (&*view.name).into(),
+                });
+            }));
+        let map = div()
             .id("relations")
-            .flex_1()
-            .min_h_0()
+            .size_full()
             .overflow_scroll()
             .bg(rgb(palette.page))
             .child(
@@ -497,7 +509,13 @@ impl TableView {
                     .items_center()
                     .justify_center()
                     .child(map),
-            )
+            );
+        div()
+            .flex_1()
+            .min_h_0()
+            .relative()
+            .child(map)
+            .child(div().absolute().right(px(S4)).bottom(px(S4)).child(whole))
             .into_any_element()
     }
 }

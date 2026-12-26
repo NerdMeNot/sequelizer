@@ -17,6 +17,7 @@ mod compare;
 mod conversations;
 mod dashboards;
 mod database;
+mod diagram;
 mod events;
 mod explorer;
 mod export_rows;
@@ -142,6 +143,8 @@ actions!(
         ShowSaved,
         ShowDatabase,
         ShowChanged,
+        /// The diagram of the schema shown.
+        ShowDiagram,
         EditWithAi,
         ShowHistory,
         ShowExplorer,
@@ -164,6 +167,7 @@ actions!(
 
 /// The window's shortcuts. They work wherever focus is in the window.
 pub fn bind_keys(cx: &mut App) {
+    diagram::bind_keys(cx);
     cx.bind_keys([
         KeyBinding::new("cmd-t", NewTab, None),
         KeyBinding::new("cmd-n", NewConversation, None),
@@ -606,6 +610,8 @@ enum Shown {
     Changed(Entity<ChangedView>),
     /// What a schema holds.
     Schema(Entity<schema::SchemaView>),
+    /// A schema's tables and the keys between them.
+    Diagram(Entity<diagram::DiagramView>),
     /// The same table on two environments.
     Compare(Entity<compare::CompareView>),
 }
@@ -624,6 +630,7 @@ impl ObjectTab {
             Shown::Database(view) => view.read(cx).focus_handle(cx),
             Shown::Changed(view) => view.read(cx).focus_handle(cx),
             Shown::Schema(view) => view.read(cx).focus_handle(cx),
+            Shown::Diagram(view) => view.read(cx).focus_handle(cx),
             Shown::Compare(view) => view.read(cx).focus_handle(cx),
         }
     }
@@ -641,7 +648,7 @@ impl ObjectTab {
             Shown::Database(view) => view.update(cx, |view, cx| view.load(cx)),
             Shown::Compare(view) => view.update(cx, compare::CompareView::reload),
             // The window reads it with its catalog.
-            Shown::Changed(_) | Shown::Schema(_) => {}
+            Shown::Changed(_) | Shown::Schema(_) | Shown::Diagram(_) => {}
         }
     }
 
@@ -654,6 +661,7 @@ impl ObjectTab {
             | Shown::Database(_)
             | Shown::Changed(_)
             | Shown::Schema(_)
+            | Shown::Diagram(_)
             | Shown::Compare(_) => None,
         }
     }
@@ -665,6 +673,7 @@ impl ObjectTab {
             Shown::Other(view) => view.read(cx).is_read(),
             Shown::Arrived(view) => view.read(cx).is_read(),
             Shown::Database(view) => view.read(cx).is_read(),
+            Shown::Diagram(view) => view.read(cx).is_read(),
             // Drawn from what the window holds.
             Shown::Changed(_) | Shown::Schema(_) | Shown::Compare(_) => true,
         }
@@ -680,6 +689,7 @@ impl ObjectTab {
             Shown::Database(view) => view.clone().into(),
             Shown::Changed(view) => view.clone().into(),
             Shown::Schema(view) => view.clone().into(),
+            Shown::Diagram(view) => view.clone().into(),
             Shown::Compare(view) => view.clone().into(),
         }
     }
@@ -700,6 +710,7 @@ impl ObjectTab {
                 (Icon::Database, kinds.database)
             }
             Shown::Schema(_) => (Icon::Folder, kinds.database),
+            Shown::Diagram(_) => (Icon::Steps, kinds.database),
         }
     }
 
@@ -1622,6 +1633,7 @@ impl Shell {
             ExplorerEvent::Environments => self.open_database(window, cx),
             ExplorerEvent::Known => self.show_page(window, cx),
             ExplorerEvent::About(schema) => self.open_schema(schema, window, cx),
+            ExplorerEvent::Diagram(schema) => self.open_diagram(schema, None, window, cx),
             ExplorerEvent::Places => self.toggle_places(cx),
             ExplorerEvent::Find(text) => {
                 // `SEQUELIZER_DEV_COMMANDS=1` opens ⌘K instead, for screenshots.
@@ -1802,6 +1814,9 @@ impl Shell {
                 TableEvent::Keep => shell.save_table_as_question(view, window, cx),
                 TableEvent::Question(id) => shell.show_question(*id, window, cx),
                 TableEvent::Kept(what) => shell.open_kept(*what, window, cx),
+                TableEvent::Diagram { schema, name } => {
+                    shell.open_diagram(schema, Some(name), window, cx);
+                }
                 TableEvent::Open { schema, name } => {
                     shell.open_object(schema, name, ObjectKind::Table, true, true, window, cx);
                 }
@@ -2084,6 +2099,7 @@ impl Shell {
             ArrivedEvent::Import(dialog) => self.run_import(dialog, cx),
             ArrivedEvent::Imported { schema, name } => self.imported(schema, name, window, cx),
             ArrivedEvent::Refresh => self.reload_page(cx),
+            ArrivedEvent::Diagram => self.show_diagram(window, cx),
             ArrivedEvent::Switch(database) => self.switch_database(database, cx),
             ArrivedEvent::Changed(saved) => {
                 // The window's own copy of the settings.
@@ -2368,6 +2384,9 @@ impl Shell {
                     table.update(cx, |table, cx| table.set_meaning(meaning, cx));
                 }
                 Some(Shown::Schema(page)) => {
+                    page.update(cx, |page, cx| page.set_meaning(meaning, cx));
+                }
+                Some(Shown::Diagram(page)) => {
                     page.update(cx, |page, cx| page.set_meaning(meaning, cx));
                 }
                 Some(Shown::Other(page)) => {
@@ -4373,6 +4392,9 @@ impl Shell {
         }))
         .on_action(cx.listener(|shell, _: &ShowChanged, window, cx| {
             shell.open_changed(window, cx);
+        }))
+        .on_action(cx.listener(|shell, _: &ShowDiagram, window, cx| {
+            shell.show_diagram(window, cx);
         }))
         .on_action(cx.listener(|shell, _: &GoBack, window, cx| {
             shell.go_back(window, cx);

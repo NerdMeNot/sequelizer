@@ -60,6 +60,8 @@ pub(super) enum ArrivedEvent {
     OpenKept(sequelizer_store::KeptAs),
     /// A described schema pressed: its page.
     AboutSchema(Box<str>),
+    /// The diagram of the schema listed beside.
+    Diagram,
     /// Another database on this server pressed.
     Switch(Box<str>),
     /// The saved connection was renamed or moved: the window's copy.
@@ -582,6 +584,18 @@ impl ArrivedView {
                     .icon(Icon::Code)
                     .render(palette)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(ArrivedEvent::NewQuery))),
+            )
+            .when(
+                matches!(&self.read, Read::Ready(arrival) if arrival.tables > 0),
+                |d| {
+                    d.child(
+                        Button::new("page-diagram", "Diagram")
+                            .icon(Icon::Steps)
+                            .render(palette)
+                            .debug_selector(|| "page-diagram".to_owned())
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(ArrivedEvent::Diagram))),
+                    )
+                },
             )
             .children(self.ai_on(cx).then(|| {
                 Button::new("page-ask", "Ask about it")

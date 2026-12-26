@@ -4,7 +4,33 @@
 //! A driver reads them in one round trip; nothing here is counted or
 //! scanned.
 
+use std::borrow::Cow;
 use std::time::SystemTime;
+
+/// A type by the shorter of its two names, where the server writes the long
+/// one: `timestamptz`, `varchar(20)`. The DDL tab keeps the server's own.
+#[must_use]
+pub fn short_type(name: &str) -> Cow<'_, str> {
+    let zoned = |long: &str, short: &str, zone: &str| {
+        let rest = name.strip_prefix(long)?.strip_suffix(zone)?;
+        // Nothing else may stand between: `(3)`, or nothing at all.
+        (rest.is_empty() || (rest.starts_with('(') && rest.ends_with(')')))
+            .then(|| Cow::Owned(format!("{short}{rest}")))
+    };
+    zoned("timestamp", "timestamptz", " with time zone")
+        .or_else(|| zoned("timestamp", "timestamp", " without time zone"))
+        .or_else(|| zoned("time", "timetz", " with time zone"))
+        .or_else(|| zoned("time", "time", " without time zone"))
+        .or_else(|| {
+            let rest = name.strip_prefix("character varying")?;
+            Some(Cow::Owned(format!("varchar{rest}")))
+        })
+        .or_else(|| {
+            let rest = name.strip_prefix("character(")?;
+            Some(Cow::Owned(format!("char({rest}")))
+        })
+        .unwrap_or(Cow::Borrowed(name))
+}
 
 /// Everything the table view's tabs show but Data.
 #[derive(Debug, Clone, PartialEq)]

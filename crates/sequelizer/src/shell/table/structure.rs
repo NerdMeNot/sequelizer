@@ -9,6 +9,7 @@ use gpui::{AnyElement, IntoElement, ParentElement, Styled, div, px, rgb};
 use sequelizer_context::facts::Facts;
 use sequelizer_engine::{
     ColumnDefault, ColumnDetail, ConstraintKind, Distinct, Index, IndexKind, Shape, TableDetails,
+    short_type,
 };
 
 use crate::assets::Icon;
@@ -22,26 +23,6 @@ use crate::units;
 
 /// What the server numbers by itself, said the way most people look for it.
 const COUNTS_UP: &str = "auto increment";
-
-/// A type by the shorter of its two names, where the server writes the long
-/// one: `timestamptz`, `varchar(20)`. The DDL tab keeps the server's own.
-fn short_type(name: &str) -> Cow<'_, str> {
-    let zoned = |long: &str, short: &str, zone: &str| {
-        let rest = name.strip_prefix(long)?.strip_suffix(zone)?;
-        // Nothing else may stand between: `(3)`, or nothing at all.
-        (rest.is_empty() || (rest.starts_with('(') && rest.ends_with(')')))
-            .then(|| Cow::Owned(format!("{short}{rest}")))
-    };
-    zoned("timestamp", "timestamptz", " with time zone")
-        .or_else(|| zoned("timestamp", "timestamp", " without time zone"))
-        .or_else(|| zoned("time", "timetz", " with time zone"))
-        .or_else(|| zoned("time", "time", " without time zone"))
-        .or_else(|| {
-            let rest = name.strip_prefix("character varying")?;
-            Some(Cow::Owned(format!("varchar{rest}")))
-        })
-        .unwrap_or(Cow::Borrowed(name))
-}
 
 /// What a column starts at, in the few words a list has room for.
 fn starts_at(default: &ColumnDefault) -> Cow<'_, str> {
@@ -393,8 +374,9 @@ fn constraints(details: &TableDetails, palette: &Palette) -> Option<AnyElement> 
 mod tests {
     use sequelizer_engine::{ColumnDefault, Distinct, Index, IndexKind, Reference, TableDetails};
 
-    use super::{Shown, different, empty, indexed_columns, keyed, short_type, starts_at};
+    use super::{Shown, different, empty, indexed_columns, keyed, starts_at};
     use crate::shell::table::ui_tests::{column, orders};
+    use sequelizer_engine::short_type;
 
     fn index(definition: &str, kind: IndexKind) -> Index {
         Index {
@@ -476,6 +458,7 @@ mod tests {
             ("time with time zone", "timetz"),
             ("character varying(20)", "varchar(20)"),
             ("character varying(20)[]", "varchar(20)[]"),
+            ("character(2)", "char(2)"),
             ("numeric(12,2)", "numeric(12,2)"),
             // An array's own spelling is left as it is.
             ("timestamp with time zone[]", "timestamp with time zone[]"),

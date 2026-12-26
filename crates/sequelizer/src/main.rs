@@ -383,6 +383,7 @@ fn view_menu(ai: bool, lake: bool) -> Menu {
         MenuItem::action("Saved SQL", shell::ShowSaved),
         MenuItem::action("Database", shell::ShowDatabase),
         MenuItem::action("What Changed", shell::ShowChanged),
+        MenuItem::action("Diagram of the Schema", shell::ShowDiagram),
         MenuItem::action("Switch Light or Dark", shell::ToggleAppearance),
         MenuItem::separator(),
         MenuItem::action("Next Tab", shell::NextTab),

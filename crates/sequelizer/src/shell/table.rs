@@ -172,6 +172,8 @@ pub(super) enum TableEvent {
     Kept(KeptAs),
     /// Open another table's tab.
     Open { schema: Box<str>, name: Box<str> },
+    /// Show it in its schema's diagram.
+    Diagram { schema: Box<str>, name: Box<str> },
     /// A new conversation with this table added to its question, begun
     /// with one of its columns where that was asked about.
     Ask(Option<Box<str>>),

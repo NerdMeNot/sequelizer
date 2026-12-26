@@ -1991,6 +1991,42 @@ async fn a_tables_details_come_back_in_one_go() {
     .unwrap();
 }
 
+/// A generated column PostgreSQL 18 works out as it is read was taken for
+/// one with a default, so it could be typed into and its DDL was wrong.
+#[tokio::test]
+async fn a_virtual_column_is_generated_too() {
+    use sequelizer_engine::ColumnDefault;
+
+    let server = server().await;
+    if server.version().major < 18 {
+        return;
+    }
+    let db = admin().await;
+    db.batch_execute(
+        "DROP TABLE IF EXISTS public.sqz_virtual;
+         CREATE TABLE public.sqz_virtual (n int, twice int GENERATED ALWAYS AS (n * 2) VIRTUAL)",
+    )
+    .await
+    .unwrap();
+    let table = server
+        .table("public", "sqz_virtual")
+        .await
+        .unwrap()
+        .unwrap();
+    let twice = table.details.columns.get(1).unwrap();
+    assert_eq!(
+        twice.default,
+        Some(ColumnDefault::Generated {
+            expression: "(n * 2)".into(),
+            stored: false,
+        })
+    );
+    assert!(!twice.editable());
+    db.batch_execute("DROP TABLE public.sqz_virtual")
+        .await
+        .unwrap();
+}
+
 /// The table view tests' setup and checks.
 #[cfg(test)]
 mod table_checks {
@@ -2061,7 +2097,10 @@ mod table_checks {
         );
         assert_eq!(
             column("doubled").default,
-            Some(ColumnDefault::Generated("(total_cents * 2)".into()))
+            Some(ColumnDefault::Generated {
+                expression: "(total_cents * 2)".into(),
+                stored: true,
+            })
         );
         assert!(!column("status").nullable && column("coupon").nullable);
         assert_eq!(

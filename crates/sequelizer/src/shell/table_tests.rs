@@ -62,7 +62,7 @@ fn pointing(name: &str) -> Reference {
 
 /// `shop.orders` as the catalog might describe it: two columns, a key,
 /// one index in use and one never scanned.
-fn orders() -> TableRead {
+pub(super) fn orders() -> TableRead {
     orders_with(vec![column("id", "bigint"), column("status", "text")], None)
 }
 

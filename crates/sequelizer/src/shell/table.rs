@@ -15,6 +15,7 @@ pub(super) use export::{downloads, shown};
 mod parts;
 mod relations;
 mod review;
+mod structure;
 
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -1657,7 +1658,7 @@ impl TableView {
             Sub::Profile => profile::cards(&self.profile, details, &self.can, now(), palette),
             Sub::Structure => {
                 let facts = known.and_then(|known| known.facts(cx));
-                parts::structure(details, facts, self.at.as_deref(), self.can.keys, palette)
+                structure::structure(details, facts, self.at.as_deref(), self.can.keys, palette)
             }
             Sub::Indexes => [parts::indexes(details, now(), palette)]
                 .into_iter()

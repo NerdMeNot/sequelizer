@@ -520,7 +520,10 @@ fn read_column(row: &Row) -> Result<(ColumnDetail, Option<Box<str>>)> {
     let default = match (identity, generated, expression) {
         ("a", _, _) => Some(ColumnDefault::Identity { always: true }),
         ("d", _, _) => Some(ColumnDefault::Identity { always: false }),
-        (_, "s", Some(expression)) => Some(ColumnDefault::Generated(expression.into())),
+        (_, kept @ ("s" | "v"), Some(expression)) => Some(ColumnDefault::Generated {
+            expression: expression.into(),
+            stored: kept == "s",
+        }),
         (_, _, Some(expression)) => Some(ColumnDefault::Expression(expression.into())),
         _ => None,
     };

@@ -109,7 +109,7 @@ impl ColumnDetail {
         self.updatable
             && !matches!(
                 self.default,
-                Some(ColumnDefault::Generated(_) | ColumnDefault::Identity { always: true })
+                Some(ColumnDefault::Generated { .. } | ColumnDefault::Identity { always: true })
             )
     }
 }
@@ -121,8 +121,12 @@ pub enum ColumnDefault {
     Identity {
         always: bool,
     },
-    /// `GENERATED ALWAYS AS (expression) STORED`.
-    Generated(Box<str>),
+    /// `GENERATED ALWAYS AS (expression)`: kept with the row (`stored`), or
+    /// worked out each time it is read (`VIRTUAL`, PostgreSQL 18).
+    Generated {
+        expression: Box<str>,
+        stored: bool,
+    },
 }
 
 /// How many different values a column holds, as the statistics say.

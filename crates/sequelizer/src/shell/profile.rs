@@ -579,7 +579,7 @@ fn date(epoch: f64) -> String {
     clippy::cast_sign_loss,
     reason = "clamped to 0 and rounded; a saturating cast is the point"
 )]
-fn whole(value: f64) -> u64 {
+pub(super) fn whole(value: f64) -> u64 {
     if value.is_finite() {
         value.max(0.).round() as u64
     } else {

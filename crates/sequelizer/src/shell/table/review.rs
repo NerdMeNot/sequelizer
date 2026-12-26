@@ -237,7 +237,7 @@ impl TableView {
                 "{table} has no primary key or unique key, so a row can't be told apart to change it."
             ),
             Unchangeable::Column => match detail {
-                Some(c) if matches!(c.default, Some(ColumnDefault::Generated(_))) => {
+                Some(c) if matches!(c.default, Some(ColumnDefault::Generated { .. })) => {
                     format!("{name} is generated: the server computes it from other columns.")
                 }
                 Some(c) if matches!(c.default, Some(ColumnDefault::Identity { always: true })) => {

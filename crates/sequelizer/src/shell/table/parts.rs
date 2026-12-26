@@ -1,162 +1,16 @@
-//! What a table is made of, each kind on its own tab: its columns, its
+//! What a table has besides its columns, each kind on its own tab: its
 //! indexes, and, where it has them, triggers, policies and grants.
 
-use std::fmt::Write as _;
-
 use gpui::{AnyElement, IntoElement};
-use sequelizer_context::facts::Facts;
-use sequelizer_engine::{
-    ColumnDefault, ColumnDetail, ConstraintKind, Index, IndexKind, Privileges, TableDetails,
-    TriggerState,
-};
+use sequelizer_engine::{Index, IndexKind, Privileges, TableDetails, TriggerState};
 
 use super::seconds;
 use crate::assets::Icon;
-use crate::shell::flat::{
-    code, figure, fixed, flat_table, flat_table_lit, grow, nothing, right, words,
-};
+use crate::shell::flat::{code, figure, fixed, flat_table, grow, nothing, right, words};
 use crate::theme::Palette;
 use crate::theme::size::ICON_SMALL;
 use crate::ui::icon;
 use crate::units;
-
-// ---- Structure ----
-
-/// What a column starts at, in the few words a list has room for.
-fn starts_at(default: &ColumnDefault) -> String {
-    match default {
-        ColumnDefault::Expression(expression) => {
-            // `'other'::text` starts at 'other': its type is beside it.
-            match expression.rsplit_once("::") {
-                Some((value, type_name)) if plain_cast(value, type_name) => value.to_owned(),
-                _ => expression.to_string(),
-            }
-        }
-        ColumnDefault::Identity { .. } => "numbered".to_owned(),
-        ColumnDefault::Generated(expression) => format!("= {expression}"),
-    }
-}
-
-/// Whether `value::type_name` is one quoted value and its type, so the
-/// type can be left off.
-fn plain_cast(value: &str, type_name: &str) -> bool {
-    value.len() > 1
-        && value.starts_with('\'')
-        && value.ends_with('\'')
-        && type_name
-            .chars()
-            .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '_' | '.' | '"'))
-}
-
-/// Whether the column is the table's key, or part of it, and where it
-/// points: "Key", "To orders", "Unique".
-fn key(details: &TableDetails, column: &ColumnDetail) -> String {
-    let holds = |kind: IndexKind| {
-        details.indexes.iter().any(|index| {
-            index.kind == kind && index_columns(index).split(", ").any(|c| *c == *column.name)
-        })
-    };
-    let mut said = String::new();
-    if holds(IndexKind::Primary) {
-        said.push_str("Key");
-    }
-    for reference in &details.points_to {
-        if reference.columns.contains(&column.name) {
-            let join = if said.is_empty() { "To " } else { ", to " };
-            write!(said, "{join}{}", reference.other_name).ok(); // a String takes every write
-        }
-    }
-    if said.is_empty() && holds(IndexKind::Unique) {
-        said.push_str("Unique");
-    }
-    said
-}
-
-/// What the column holds: what is known of it, else the database's own
-/// comment.
-fn means(column: &ColumnDetail, facts: Option<&Facts>) -> String {
-    let said = facts.and_then(|facts| facts.column(&column.name));
-    let words = said
-        .and_then(|said| said.means.as_ref())
-        .map(sequelizer_context::facts::Line::as_str)
-        .or(column.comment.as_deref())
-        .unwrap_or_default();
-    let personal = said.is_some_and(|said| said.personal);
-    match (words.is_empty(), personal) {
-        (_, false) => words.to_owned(),
-        (true, true) => "Personal".to_owned(),
-        (false, true) => format!("{}. Personal", words.trim_end_matches('.')),
-    }
-}
-
-/// Every column on one line, then the rules rows must keep, which no
-/// single column says.
-pub(super) fn structure(
-    details: &TableDetails,
-    facts: Option<&Facts>,
-    lit: Option<&str>,
-    keys: bool,
-    palette: &Palette,
-) -> Vec<AnyElement> {
-    let ink = palette.work_text;
-    // A column no line fills is left out: less to look past.
-    let any_default = details.columns.iter().any(|c| c.default.is_some());
-    let mut cols = vec![
-        fixed("column", 170.),
-        fixed("type", 210.),
-        fixed("required", 110.),
-    ];
-    if any_default {
-        cols.push(fixed("starts at", 130.));
-    }
-    if keys {
-        cols.push(fixed("key", 150.));
-    }
-    cols.push(grow("means"));
-    let rows = details
-        .columns
-        .iter()
-        .map(|column| {
-            let mut cells = vec![
-                code(column.name.to_string(), ink),
-                code(column.type_name.to_string(), ink),
-                // Only the exception is marked: "Yes" on every line says nothing.
-                words(if column.nullable { "" } else { "Yes" }, ink),
-            ];
-            if any_default {
-                cells.push(code(column.default.as_ref().map_or_default(starts_at), ink));
-            }
-            if keys {
-                cells.push(words(key(details, column), ink));
-            }
-            cells.push(words(means(column, facts), ink));
-            cells
-        })
-        .collect();
-    let lit = lit.and_then(|lit| details.columns.iter().position(|c| *c.name == *lit));
-    let columns = flat_table_lit(&cols, rows, lit, None, palette);
-    let rules: Vec<Vec<AnyElement>> = details
-        .constraints
-        .iter()
-        .filter(|c| matches!(c.kind, ConstraintKind::Check | ConstraintKind::Exclusion))
-        .map(|c| {
-            vec![
-                code(c.name.to_string(), ink),
-                code(c.definition.to_string(), ink),
-            ]
-        })
-        .collect();
-    let mut lists = vec![columns];
-    if !rules.is_empty() {
-        lists.push(flat_table(
-            &[fixed("rule", 340.), grow("every row must keep")],
-            rules,
-            None,
-            palette,
-        ));
-    }
-    lists
-}
 
 // ---- Indexes ----
 
@@ -387,28 +241,7 @@ pub(super) fn grants(details: &TableDetails, palette: &Palette) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
-    use sequelizer_engine::ColumnDefault;
-
-    use super::{how_often, starts_at};
-
-    #[test]
-    fn a_default_reads_as_its_value() {
-        let said = |expression: &str| starts_at(&ColumnDefault::Expression(expression.into()));
-        assert_eq!(said("'other'::text"), "'other'");
-        assert_eq!(said("'a::b'::character varying"), "'a::b'");
-        assert_eq!(said("1"), "1");
-        assert_eq!(said("now()"), "now()");
-        // A cast inside a larger expression says something: kept whole.
-        assert_eq!(said("nextval('s'::regclass)"), "nextval('s'::regclass)");
-        assert_eq!(
-            said("now() - '1 day'::interval"),
-            "now() - '1 day'::interval"
-        );
-        assert_eq!(
-            starts_at(&ColumnDefault::Identity { always: true }),
-            "numbered"
-        );
-    }
+    use super::how_often;
 
     #[test]
     fn an_index_is_read_so_often_a_day() {

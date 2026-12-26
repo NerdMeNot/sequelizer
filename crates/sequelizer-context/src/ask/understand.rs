@@ -587,8 +587,9 @@ fn cut(text: &str, most: usize) -> &str {
 }
 
 /// The texts `sql` holds `column` against (`forename = 'Lewis'`), as they
-/// are quoted there.
-fn asked_of<'s>(sql: &'s str, column: &str) -> impl Iterator<Item = &'s str> {
+/// are quoted there, and whether each is only where a range begins or ends
+/// (`placed_at >= '2026-11-01'`).
+fn asked_of<'s>(sql: &'s str, column: &str) -> impl Iterator<Item = (&'s str, bool)> {
     // Between quotes is every second piece; a doubled quote only splits one
     // that then matches nothing, which is safe here.
     let mut held = None;
@@ -600,13 +601,14 @@ fn asked_of<'s>(sql: &'s str, column: &str) -> impl Iterator<Item = &'s str> {
             }
             return None;
         }
-        held.is_some_and(|name| name.eq_ignore_ascii_case(column))
-            .then_some(piece)
+        let (name, ranged) = held?;
+        name.eq_ignore_ascii_case(column).then_some((piece, ranged))
     })
 }
 
-/// The column named last in `before`, where a comparison follows it.
-fn compared(before: &str) -> Option<&str> {
+/// The column named last in `before`, where a comparison follows it, and
+/// whether that is with a range's end.
+fn compared(before: &str) -> Option<(&str, bool)> {
     let word = |c: char| c.is_alphanumeric() || c == '_';
     let before = before.trim_end();
     // `lower('…')`: what is compared stands before the function's name.
@@ -623,6 +625,8 @@ fn compared(before: &str) -> Option<&str> {
         None => before,
     };
     let left = before.trim_end_matches(['=', '<', '>', '!', '~', '*']);
+    let sign = before.get(left.len()..).unwrap_or_default();
+    let ranged = matches!(sign, "<" | "<=" | ">" | ">=");
     let left = if left.len() < before.len() {
         left
     } else {
@@ -638,15 +642,24 @@ fn compared(before: &str) -> Option<&str> {
     };
     let left = left.trim_end().trim_end_matches([')', '"']);
     let name = left.rsplit(|c: char| !word(c)).next()?;
-    (!name.is_empty()).then_some(name)
+    (!name.is_empty()).then_some((name, ranged))
+}
+
+/// Whether `value` is only where a range of `column` begins or ends in
+/// `sql`: no row need have it, and that none does says nothing.
+#[must_use]
+pub fn ends_a_range(sql: &str, column: &str, value: &str) -> bool {
+    let value = value.replace('\'', "''");
+    !holds_against(sql, column, &value) && asked_of(sql, column).any(|(text, _)| text == value)
 }
 
 /// Whether `sql` holds `column` against `value` itself: only then does it
-/// say anything that no row has it. "Lewis Hamilton" is two columns.
+/// say anything that no row has it. "Lewis Hamilton" is two columns, and
+/// `at >= '2026-11-01'` asks for no row at that very moment.
 #[must_use]
 pub fn holds_against(sql: &str, column: &str, value: &str) -> bool {
     let value = value.replace('\'', "''");
-    asked_of(sql, column).any(|text| text == value) || {
+    asked_of(sql, column).any(|(text, ranged)| text == value && !ranged) || {
         // One with a quote of its own is in pieces above.
         value.contains('\'') && sql.contains(&format!("'{value}'"))
     }
@@ -682,6 +695,7 @@ fn as_written(reading: &mut Reading, sql: &str) {
             continue;
         }
         let asked = asked_of(sql, column)
+            .map(|(literal, _)| literal)
             .filter(|literal| !literal.trim().is_empty())
             .filter(explained)
             .max_by_key(|literal| literal.len());
@@ -929,6 +943,15 @@ mod tests {
                 "Al"
             ));
             assert!(holds_against("where name in ('Al', 'Bo')", "name", "Bo"));
+            assert!(holds_against("where name <> 'Bo'", "name", "Bo"));
+            // It said "None" of a month with 664 orders, as none was
+            // placed at midnight on its first day.
+            let month = "where at >= '2026-11-01' and at < '2026-12-01'";
+            for end in ["2026-11-01", "2026-12-01"] {
+                assert!(!holds_against(month, "at", end));
+                assert!(ends_a_range(month, "at", end));
+            }
+            assert!(!ends_a_range("where at = '2026-11-01'", "at", "2026-11-01"));
             let whole = "filter: american | public.airlines.name = American Airlines Inc.";
             assert_eq!(
                 value(

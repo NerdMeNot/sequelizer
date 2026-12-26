@@ -16,7 +16,7 @@ use gpui::{
 use sequelizer_ai::{Conversation, Spend, Tool, Trouble};
 use sequelizer_context::{Brief, Budget, Catalog, Part};
 use sequelizer_engine::plan::{Effect, Explain};
-use sequelizer_sql::{changes_rows, changes_structure};
+use sequelizer_sql::{changes_rows, changes_structure, without_home};
 
 use super::{MAX_STEPS, Place, Rules, look_up, read_rules, record_spend, trouble};
 use crate::ai::{self, Key};
@@ -653,6 +653,7 @@ fn proposed(job: &Job, text: &str, spend: Spend, model: Box<str>) -> Stage {
             Stage::Said(note.into())
         };
     };
+    let sql = &*without_home(job.place.connection.capabilities().dialect, sql);
     if same_statement(&job.before, sql) {
         return Stage::Unchanged(note.into());
     }

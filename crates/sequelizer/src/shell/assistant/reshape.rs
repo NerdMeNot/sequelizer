@@ -11,7 +11,7 @@ use sequelizer_context::{Catalog, Name};
 use sequelizer_engine::AiScope;
 use sequelizer_engine::chart::Chart;
 use sequelizer_sql::reshape::{self, Asks, Reshaped};
-use sequelizer_sql::{repeats, tables_in};
+use sequelizer_sql::{repeats, tables_in, without_home};
 
 use super::ask::Grounds;
 use super::draft::{allowed, refused, where_and_how, written};
@@ -103,7 +103,11 @@ pub(in crate::shell) async fn reshaped(
             let page = settings_for(&trouble, &model);
             Stopped::Trouble(trouble, page)
         })?;
-        reshape::read(&text).ok_or_else(|| {
+        let read = reshape::read(&text).map(|read| Reshaped {
+            sql: read.sql.map(|sql| without_home(dialect, &sql).into()),
+            ..read
+        });
+        read.ok_or_else(|| {
             Stopped::from(refused(
                 "The model\u{2019}s answer couldn\u{2019}t be read",
                 "Say it another way.",

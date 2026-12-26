@@ -255,6 +255,9 @@ pub(super) async fn why(
                 column,
                 value,
             } => {
+                if ask::ends_a_range(&sql, column, value) {
+                    continue;
+                }
                 let place = (table, &**column);
                 match look(this, session, place, (value, value), cx).await {
                     Look::There(_) => met.push(part.words.clone()),

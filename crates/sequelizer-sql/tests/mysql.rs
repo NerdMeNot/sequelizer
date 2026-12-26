@@ -5,7 +5,7 @@ use sequelizer_engine::question::Step;
 use sequelizer_sql::behind::Behind;
 use sequelizer_sql::{
     Dialect, LineState, StringKind, TokenKind, changes_rows, complete, line_tokens, path_in,
-    quote_name_in, statements, tokens,
+    quote_name_in, statements, tokens, without_home,
 };
 
 const MY: Dialect = Dialect::MySql;
@@ -186,4 +186,22 @@ fn a_time_cut_as_people_and_models_write_it_is_known() {
         let by = read.stepped(0, step, &[]).unwrap();
         assert_eq!(Behind::of(MY, &by).unwrap().step(0), Some(step), "{by}");
     }
+}
+
+#[test]
+fn the_schema_only_sequelizer_names_is_taken_out() {
+    let of = |sql| without_home(MY, sql).into_owned();
+    assert_eq!(
+        of("SELECT main.orders.id FROM main.orders JOIN `main`.`lines` l ON l.id = main.orders.id"),
+        "SELECT orders.id FROM orders JOIN `lines` l ON l.id = orders.id"
+    );
+    for kept in [
+        "SELECT main.id FROM orders main",
+        "SELECT o.main FROM orders o WHERE note = 'main.orders' -- main.x",
+        "SELECT id FROM shop.orders",
+    ] {
+        assert_eq!(of(kept), kept);
+    }
+    let sqlite = "SELECT id FROM main.orders";
+    assert_eq!(without_home(Dialect::Sqlite, sqlite), sqlite);
 }

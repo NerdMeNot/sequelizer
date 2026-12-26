@@ -48,8 +48,8 @@ pub use reading::{Ground, Meaning, Outcome, Part, Reading, Role, Source};
 pub use reads::{rows_read, step_of};
 pub use told::{Describe, asks_to_describe, tells, told_about};
 pub use understand::{
-    Answer, Asks, Known, SPAN_RULES, UNDERSTAND_RULES, absent_request, asks_pivot, holds_against,
-    known_values, read_answer, understand_request, with_named,
+    Answer, Asks, Known, SPAN_RULES, UNDERSTAND_RULES, absent_request, asks_pivot, ends_a_range,
+    holds_against, known_values, read_answer, understand_request, with_named,
 };
 pub use values::{Indexed, Values};
 pub use write::{

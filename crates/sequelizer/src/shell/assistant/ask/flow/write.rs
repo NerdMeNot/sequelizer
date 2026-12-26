@@ -15,7 +15,7 @@ use sequelizer_context::ask::values::How;
 use sequelizer_context::ask::{self, Answer, Known, Outcome, Source, Unfilled};
 use sequelizer_context::{RUN_QUERY, ToolSpec};
 use sequelizer_engine::Running;
-use sequelizer_sql::repeats;
+use sequelizer_sql::{repeats, without_home};
 
 use super::{
     asking, check, found, millis, nothing, one_step, read_for, ready, record, rows_said, sent_now,
@@ -543,6 +543,7 @@ async fn draft(
             ));
         }
     };
+    let sql = without_home(session.dialect, &sql).into_owned();
     let reading = ask::with_named(reading, &sql, &sent.known).settle(&sent.settled);
     let (reading, sql) = match there(this, session, (reading, sql), &mut so_far.absent, cx).await {
         There::Yes(reading, sql) => (reading, sql),
@@ -739,7 +740,8 @@ async fn try_out(
         return Err("Queries can't be tried here. Answer from the tables.".to_owned());
     }
     let values = sent.values();
-    let (sql, _) = fill(sql.to_owned(), &values).map_err(|why| why.told(values.len()))?;
+    let sql = without_home(session.dialect, sql);
+    let (sql, _) = fill(sql.into_owned(), &values).map_err(|why| why.told(values.len()))?;
     set_phase(this, Phase::Writing, "Trying a query…", cx);
     let started = Instant::now();
     let most = u32::try_from(most).unwrap_or(u32::MAX);

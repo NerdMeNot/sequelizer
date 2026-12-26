@@ -117,7 +117,11 @@ impl Why {
                 column,
                 words,
                 ..
-            } => format!("None: nothing in {table} has {column} “{}”.", bare(words)),
+            } => format!(
+                "None: nothing in {} has {column} “{}”.",
+                table.table,
+                bare(words)
+            ),
             Self::NoTime { .. } | Self::Apart(_) => self.said().replace("**", ""),
         }
     }
@@ -159,7 +163,8 @@ impl Why {
                     .iter()
                     .take(2)
                     .filter_map(|value| swapped(question, bare(words), value));
-                let which = more.then(|| format!("Which values does {table}.{column} hold?"));
+                let which =
+                    more.then(|| format!("Which values does {}.{column} hold?", table.table));
                 instead.chain(which).map(Into::into).collect()
             }
             Self::NoTime {
@@ -254,7 +259,7 @@ mod tests {
             [
                 "How many refunds in Sweden?".into(),
                 "How many refunds in Denmark?".into(),
-                Box::from("Which values does sales.customers.country hold?"),
+                Box::from("Which values does customers.country hold?"),
             ]
         );
         assert_eq!(norway(&[], false).beside(), None);
@@ -267,10 +272,7 @@ mod tests {
             *value = "NO-1".into();
         }
         let told = why.told();
-        assert_eq!(
-            told,
-            "None: nothing in sales.customers has country “Norway”."
-        );
+        assert_eq!(told, "None: nothing in customers has country “Norway”.");
     }
 
     #[test]

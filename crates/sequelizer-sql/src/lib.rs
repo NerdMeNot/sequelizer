@@ -12,6 +12,7 @@ pub mod blanks;
 pub mod build;
 mod complete;
 mod dialect;
+mod home;
 pub mod keywords;
 mod lay_out;
 mod learn;
@@ -33,6 +34,7 @@ mod word;
 pub use complete::{
     Completion, CompletionKind, Completions, complete, path_in, quote_name, quote_name_in,
 };
+pub use home::without_home;
 pub use lay_out::lay_out;
 pub use learn::{Learned, LearnedFilter, LearnedJoin, learn};
 pub use lex::{

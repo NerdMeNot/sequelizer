@@ -2289,6 +2289,10 @@ async fn run_tool(
             let Some(sql) = call.text("sql") else {
                 return Err("Give the query as `sql`.".to_owned());
             };
+            let dialect = this
+                .read_with(cx, |assistant, _| assistant.dialect())
+                .unwrap_or_default();
+            let sql = &*sequelizer_sql::without_home(dialect, sql);
             let how = match name {
                 "explain" => How::Plan,
                 "explain_analyze" => How::Timed,

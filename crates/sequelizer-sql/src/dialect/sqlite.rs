@@ -202,6 +202,16 @@ pub(super) static RULES: Rules = Rules {
             ),
             Step::Year => format!("date({column}, 'start of year')"),
         },
+        also_starts: &[
+            (Step::Day, "strftime('%Y-%m-%d', {})"),
+            (Step::Day, "substr({}, 1, 10)"),
+            (Step::Month, "strftime('%Y-%m-01', {})"),
+            (Step::Month, "strftime('%Y-%m', {}) || '-01'"),
+            (Step::Month, "substr({}, 1, 7) || '-01'"),
+            (Step::Year, "strftime('%Y-01-01', {})"),
+            (Step::Year, "strftime('%Y', {}) || '-01-01'"),
+            (Step::Year, "substr({}, 1, 4) || '-01-01'"),
+        ],
         ago: |long| {
             // SQLite has no weeks.
             let days = long

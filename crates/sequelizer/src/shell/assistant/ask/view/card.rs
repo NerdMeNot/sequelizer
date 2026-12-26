@@ -314,29 +314,50 @@ pub(in crate::shell::assistant) fn asked(turns: &[Turn], index: usize) -> &str {
         .map_or("", |turn| &*turn.question)
 }
 
-/// An answer's name: what was measured by what, else the question.
-pub(in crate::shell::assistant) fn title_of(ran: Option<&Ran>, question: &str) -> String {
-    let by = |measure: &str, label: &str| {
-        let words = format!("{measure} by {label}").replace('_', " ");
-        let mut letters = words.chars();
-        letters.next().map_or_else(String::new, |first| {
-            first.to_uppercase().chain(letters).collect()
-        })
+/// What an answer's marks show: the measure, and what it is told apart by,
+/// the columns before it. `None` where its rows aren't drawn so.
+fn measured(ran: &Ran) -> Option<(&str, &[Box<str>])> {
+    let (Shape::Bars { label, measure, .. }
+    | Shape::Series {
+        time: label,
+        measure,
+        ..
+    }) = &ran.shape
+    else {
+        return None;
     };
-    match ran.map(|ran| &ran.shape) {
-        Some(Shape::Bars { label, measure, .. }) => by(measure, label),
-        Some(Shape::Series { time, measure, .. }) => by(measure, time),
-        Some(Shape::Figures(_) | Shape::Rows) | None => question
+    let columns = &ran.listed.columns;
+    let at = columns.iter().skip(1).position(|name| name == measure);
+    let by = at.and_then(|at| columns.get(..=at));
+    Some((measure, by.unwrap_or_else(|| std::slice::from_ref(label))))
+}
+
+/// What an answer is called: by what its rows measure, else by what was
+/// asked.
+pub(in crate::shell::assistant) fn title_of(ran: Option<&Ran>, question: &str) -> String {
+    let Some((measure, by)) = ran.and_then(measured) else {
+        return question
             .lines()
             .next()
             .unwrap_or_default()
             .trim_end_matches(['?', '.', ' '])
-            .to_owned(),
-    }
+            .to_owned();
+    };
+    let by = match by {
+        [rest @ .., last] if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        by => by.concat(),
+    };
+    let words = format!("{measure} by {by}").replace('_', " ");
+    let mut letters = words.chars();
+    letters.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(letters).collect()
+    })
 }
 
 /// What the card of the turn at `index` is called: the name it was given,
-/// else by what its rows measure, else by what was asked.
+/// else by what its rows measure, else by what was asked. One that measures
+/// what an answer before it does (the same, of Pune alone) goes by the
+/// title it came with, or by its question.
 pub(in crate::shell::assistant) fn card_name(turns: &[Turn], index: usize) -> String {
     let turn = turns.get(index);
     let asking = turn.and_then(|turn| turn.ask.as_ref());
@@ -351,7 +372,16 @@ pub(in crate::shell::assistant) fn card_name(turns: &[Turn], index: usize) -> St
         return "Your query".to_owned();
     }
     let title = asking.and_then(|asking| asking.title.as_deref());
-    title_of(ran, title.unwrap_or_else(|| asked(turns, index)))
+    let question = title.unwrap_or_else(|| asked(turns, index));
+    let shows = ran.and_then(measured);
+    // The question of one's own query is its SQL: no name.
+    let is_again = shows.is_some()
+        && turn.is_some_and(|turn| turn.own.is_none())
+        && turns.iter().take(index).any(|turn| {
+            let ran = turn.ask.as_ref().and_then(|asking| asking.ran.as_ref());
+            ran.and_then(measured) == shows
+        });
+    title_of(ran.filter(|_| !is_again), question)
 }
 
 /// An answer's mark: how its rows are drawn, or a query's.
@@ -894,8 +924,9 @@ pub(super) fn only_you(
 
 #[cfg(test)]
 mod tests {
-    use super::{Shape, held, title_of};
+    use super::{Shape, card_name, held, title_of};
     use crate::charts::Listed;
+    use crate::shell::assistant::Turn;
     use crate::shell::assistant::ask::{Asking, Face, Ran};
 
     fn ran(shape: Shape) -> Ran {
@@ -938,12 +969,67 @@ mod tests {
             items: Vec::new(),
         });
         assert_eq!(title_of(Some(&bars), "Why?"), "Refunds by refund reason");
+        let split = |columns: &[&str]| Ran {
+            shape: Shape::Series {
+                time: "month".into(),
+                measure: "sales".into(),
+                points: Vec::new(),
+                unusual: Vec::new(),
+            },
+            ..Ran::of(
+                Listed::new(
+                    columns.iter().map(|&name| name.into()).collect(),
+                    Vec::new(),
+                ),
+                1,
+            )
+        };
+        let called = |columns: &[&str]| title_of(Some(&split(columns)), "Why?");
+        assert_eq!(called(&["month", "sales"]), "Sales by month");
+        assert_eq!(
+            called(&["month", "city", "sales"]),
+            "Sales by month and city"
+        );
+        assert_eq!(
+            called(&["month", "city", "status", "sales", "orders"]),
+            "Sales by month, city and status"
+        );
         let rows = ran(Shape::Rows);
         assert_eq!(
             title_of(Some(&rows), "Which orders?\nToday"),
             "Which orders"
         );
         assert_eq!(title_of(None, "Late orders."), "Late orders");
+    }
+
+    #[test]
+    fn an_answer_that_measures_the_same_again_goes_by_its_own_words() {
+        let turn = |id, question: &str, title: Option<&str>| {
+            let mut turn = Turn::new(id, question);
+            let mut asking = Asking::new();
+            asking.title = title.map(Into::into);
+            asking.ran = Some(ran(Shape::Bars {
+                label: "customer".into(),
+                measure: "total_spent".into(),
+                items: Vec::new(),
+            }));
+            turn.ask = Some(asking);
+            turn
+        };
+        let turns = [
+            turn(1, "Who bought the most?", Some("Top customers")),
+            turn(2, "Only from Pune", Some("Top customers in Pune")),
+            turn(3, "Leave out refunds.", None),
+        ];
+        let names = [0, 1, 2].map(|at| card_name(&turns, at));
+        assert_eq!(
+            names,
+            [
+                "Total spent by customer",
+                "Top customers in Pune",
+                "Leave out refunds"
+            ]
+        );
     }
 
     #[test]

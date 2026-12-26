@@ -110,6 +110,7 @@ pub(super) static RULES: Rules = Rules {
         text: |text| format!("'{}'", text.replace('\'', "''")),
         day: |literal| format!("DATE {literal}"),
         start_of: |step, column| format!("date_trunc('{}', {column})", step.word()),
+        also_starts: &[],
         ago: |long| format!("now() - INTERVAL '{long}'"),
         contains: |column, literal| {
             format!("contains(lower(CAST({column} AS VARCHAR)), lower({literal}))")

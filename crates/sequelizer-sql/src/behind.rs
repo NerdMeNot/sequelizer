@@ -497,38 +497,60 @@ impl<'a> Behind<'a> {
         made_date(sql).or_else(|| self.started(sql))
     }
 
-    /// `sql`, a time cut the way the dialect writes it.
+    /// `sql`, a time cut in a way the dialect writes it.
     fn started(&self, sql: &'a str) -> Option<Cut<'a>> {
-        Step::ALL.into_iter().find_map(|step| {
-            let written = (rules(self.dialect).writes.start_of)(step, "\0");
+        let writes = &rules(self.dialect).writes;
+        let ours = Step::ALL.into_iter().find_map(|step| {
+            let written = (writes.start_of)(step, "\0");
             let (before, after) = written.split_once('\0')?;
-            let before = before.trim_end();
-            let opens = sql.get(..before.len())?;
-            if !opens.eq_ignore_ascii_case(before) {
-                return None;
-            }
-            let rest = sql.get(before.len()..)?;
-            let closes = closing(rest)? + 1;
-            // Up to a comma of its own: what follows says how it is cut.
-            let of = rest.get(..first_part(rest).unwrap_or(closes - 1))?.trim();
-            let after = after.replace('\0', of);
-            let said = rest.get(..closes)?.trim_start().strip_prefix(of)?;
-            if !same_but_spaces(said, &after) {
-                return None;
-            }
-            let cast = rest.get(closes..)?;
-            let plain = cast.strip_prefix("::").is_some_and(|name| {
-                name.chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ' ')
-            });
-            (cast.is_empty() || plain).then_some(Cut {
-                step,
-                of,
-                cast,
-                made: false,
+            cut_as(sql, step, before, |of| after.replace('\0', of))
+        });
+        ours.or_else(|| {
+            writes.also_starts.iter().find_map(|(step, written)| {
+                let (before, after) = written.split_once("{}")?;
+                cut_as(sql, *step, before, |_| after.to_owned())
             })
         })
     }
+}
+
+/// `sql` as a call that starts with `before`, then the time it cuts, then
+/// what `after` says of that time, and at most a cast.
+fn cut_as<'a>(
+    sql: &'a str,
+    step: Step,
+    before: &str,
+    after: impl FnOnce(&str) -> String,
+) -> Option<Cut<'a>> {
+    let before = before.trim_end();
+    let opens = sql.get(..before.len())?;
+    if !opens.eq_ignore_ascii_case(before) {
+        return None;
+    }
+    let rest = sql.get(before.len()..)?;
+    let closes = closing(rest)? + 1;
+    // Up to a comma of its own: what follows says how it is cut.
+    let of = rest.get(..first_part(rest).unwrap_or(closes - 1))?.trim();
+    let after = after(of);
+    // What the call says, and what is put after it.
+    let (inside, put) = after.split_at_checked(closing(&after)? + 1)?;
+    let said = rest.get(..closes)?.trim_start().strip_prefix(of)?;
+    if !same_but_spaces(said, inside) {
+        return None;
+    }
+    let more = rest.get(closes..)?;
+    let cast = more.get(more.find("::").unwrap_or(more.len())..)?;
+    let plain = cast.strip_prefix("::").is_some_and(|name| {
+        name.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ' ')
+    });
+    let is_whole = same_but_spaces(more.strip_suffix(cast)?, put);
+    (is_whole && (cast.is_empty() || plain)).then_some(Cut {
+        step,
+        of,
+        cast,
+        made: false,
+    })
 }
 
 /// Where the first argument of `rest`, a call's insides, ends, if another
@@ -998,11 +1020,32 @@ mod tests {
             ("DATE(max(at, b), 'start of year')", Some(Step::Year)),
             ("date(at)", Some(Step::Day)),
             ("date(at, '+1 day')", None),
+            // As models write them.
+            ("strftime('%Y-%m-01', at)", Some(Step::Month)),
+            ("STRFTIME('%Y-%m-01',max(at, b))", Some(Step::Month)),
+            ("strftime('%Y-%m', at) || '-01'", Some(Step::Month)),
+            ("substr(at, 1, 7) || '-01'", Some(Step::Month)),
+            ("substr(o.at,1,7)||'-01'", Some(Step::Month)),
+            ("strftime('%Y-%m-%d', at)", Some(Step::Day)),
+            ("substr(at, 1, 10)", Some(Step::Day)),
+            ("strftime('%Y', at) || '-01-01'", Some(Step::Year)),
+            // No first day of anything, or something more done to it.
+            ("strftime('%m', at)", None),
+            ("strftime('%Y-%m', at)", None),
+            ("strftime('%Y-%m-01', at, '-1 month')", None),
+            ("substr(at, 1, 7)", None),
+            ("substr(at, 1, 7) || '-15'", None),
+            ("substr(at, 1, 7) || '-01' || b", None),
         ] {
             let sql = format!("SELECT {month} AS m, count(*) FROM t GROUP BY 1");
             let cut = Behind::of(Dialect::Sqlite, &sql).unwrap();
             assert_eq!(cut.step(0), step, "{month}");
         }
+        // One written another way is read by another stretch all the same.
+        let sql = "SELECT substr(at, 1, 7) || '-01' AS m, count(*) AS n FROM t GROUP BY 1";
+        let days = Behind::of(Dialect::Sqlite, sql).unwrap();
+        let days = days.stepped(0, Step::Day, &[]).unwrap();
+        assert!(days.starts_with("SELECT date(at) AS day"), "{days}");
         let not_cut = behind("SELECT date_trunc('day', a) - b AS d, count(*) FROM t GROUP BY 1");
         assert_eq!(not_cut.step(0), None);
     }

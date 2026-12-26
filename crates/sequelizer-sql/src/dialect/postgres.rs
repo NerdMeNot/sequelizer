@@ -80,6 +80,7 @@ pub(super) static RULES: Rules = Rules {
         },
         day: |literal| format!("DATE {literal}"),
         start_of: |step, column| format!("date_trunc('{}', {column})", step.word()),
+        also_starts: &[],
         ago: |long| format!("now() - interval '{long}'"),
         contains: |column, literal| format!("strpos(lower({column}::text), lower({literal})) > 0"),
     },

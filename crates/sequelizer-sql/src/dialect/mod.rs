@@ -60,6 +60,9 @@ pub(crate) struct Writes {
     pub day: fn(&str) -> String,
     /// The start of the hour, day, week… a time is in.
     pub start_of: fn(Step, &str) -> String,
+    /// Other ways people and models write that, the time where `{}` is.
+    /// Each gives the stretch's first day, as `start_of` does.
+    pub also_starts: &'static [(Step, &'static str)],
     /// The moment that long ago: `3 days`.
     pub ago: fn(&str) -> String,
     /// Whether a column's text holds a quoted literal, ignoring case.

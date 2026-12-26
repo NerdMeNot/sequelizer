@@ -45,7 +45,7 @@ pub use server::{Canceller, Server};
 
 use line::Whose;
 use server::{Ended, Structure, as_text, is_too_large, not_a_query};
-use wire::{Gave, Heard, Step, When, garbled};
+use wire::{Gave, Heard, Step, When, garbled, only_reads};
 
 /// Rows that are open.
 pub type Rows<'c> = OpenRows<'c, Server>;
@@ -74,7 +74,7 @@ impl Turso {
         let version = version.first().and_then(|row| row.first()?.as_deref());
         let version = version_of(version.ok_or_else(garbled)?);
         server.learn(&Structure::of(structure)?)?;
-        server.writes = may_write(&server)?;
+        server.writes = !token.is_some_and(only_reads) && may_write(&server)?;
         Ok(Self {
             tables: Database::over(server),
             name,

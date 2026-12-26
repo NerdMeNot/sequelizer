@@ -51,6 +51,9 @@ WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000)
 INSERT INTO tags VALUES ('b', 1), ('a', 2);
 ";
 
+/// Turso's cloud refuses it as a `PRAGMA`.
+const VERSION: &str = "SELECT schema_version FROM pragma_schema_version";
+
 /// The server has one database: one test at a time.
 static ONE: Mutex<()> = Mutex::new(());
 
@@ -61,7 +64,15 @@ struct Shop {
 }
 
 fn address() -> Address {
-    Address::read(AT).unwrap()
+    let at = std::env::var("SEQUELIZER_TURSO_URL");
+    Address::read(at.as_deref().unwrap_or(AT)).unwrap()
+}
+
+/// The token that may change things there. A server other than the script's
+/// is named by `SEQUELIZER_TURSO_URL`: only ever a database for this alone,
+/// as each test empties it.
+fn full() -> String {
+    std::env::var("SEQUELIZER_TURSO_TOKEN").unwrap_or_else(|_| FULL.to_owned())
 }
 
 /// The app's IO runtime: one thread, which drives everything.
@@ -84,7 +95,7 @@ fn io() -> Io {
 fn shop() -> Shop {
     let one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
     let io = io();
-    let turso = Turso::open(&io.handle, address(), Some(FULL)).unwrap();
+    let turso = Turso::open(&io.handle, address(), Some(&full())).unwrap();
     for kind in ["view", "table"] {
         let listed = format!(
             "SELECT name FROM sqlite_schema WHERE type = '{kind}' AND name NOT LIKE 'sqlite_%' \
@@ -160,12 +171,14 @@ fn what_keeps_it_from_opening_is_told_apart() {
         open("libsql://nowhere.invalid", None),
         ConnectProblem::UnknownHost
     );
-    let turso = Turso::open(&io.handle, address(), Some(READS)).unwrap();
+    // The script's own server, whichever one the rest are on.
+    let here = Address::read(AT).unwrap();
+    let turso = Turso::open(&io.handle, here, Some(READS)).unwrap();
     assert!(!turso.can_write());
     let refused = turso.run("CREATE TABLE x (a)").unwrap_err();
     assert!(refused.to_string().contains("only reads"), "{refused}");
     assert!(
-        Turso::open(&io.handle, address(), Some(FULL))
+        Turso::open(&io.handle, address(), Some(&full()))
             .unwrap()
             .can_write()
     );
@@ -643,14 +656,14 @@ fn reading() -> Reading {
 fn the_ai_reads_and_nothing_else_with_a_token_that_changes_things() {
     let shop = shop();
     let turso = &shop.turso;
-    let ai = AiTurso::open(&shop.io.handle, address(), Some(FULL)).unwrap();
+    let ai = AiTurso::open(&shop.io.handle, address(), Some(&full())).unwrap();
     let rows = ai
         .read("SELECT id, total FROM orders ORDER BY id", &reading())
         .unwrap();
     assert!(rows.more);
     assert_eq!(u32::try_from(rows.rows.len()), Ok(Limits::default().rows));
     assert_eq!(rows.rows[0][1].as_deref(), Some("1.5"));
-    let before = one(turso, "PRAGMA schema_version");
+    let before = one(turso, VERSION);
     for sql in [
         "DELETE FROM orders",
         "WITH a AS (SELECT 1) DELETE FROM orders",
@@ -672,7 +685,7 @@ fn the_ai_reads_and_nothing_else_with_a_token_that_changes_things() {
     }
     assert_eq!(one(turso, "SELECT count(*) FROM orders"), "3000");
     assert_eq!(one(turso, "SELECT count(*) FROM log"), "0");
-    assert_eq!(one(turso, "PRAGMA schema_version"), before);
+    assert_eq!(one(turso, VERSION), before);
     // Nothing is held open by a read that ended early.
     done(turso, "DELETE FROM tags");
     let plan = ai
@@ -685,7 +698,7 @@ fn the_ai_reads_and_nothing_else_with_a_token_that_changes_things() {
 #[test]
 fn the_ai_reads_the_tables_it_was_checked_against_and_no_longer_than_it_may() {
     let shop = shop();
-    let ai = AiTurso::open(&shop.io.handle, address(), Some(FULL)).unwrap();
+    let ai = AiTurso::open(&shop.io.handle, address(), Some(&full())).unwrap();
     assert!(!ai.is_old().unwrap());
     // Checked against a table, it would now read a view over names.
     shop.turso.run("DROP TABLE tags").unwrap();
@@ -695,7 +708,7 @@ fn the_ai_reads_the_tables_it_was_checked_against_and_no_longer_than_it_may() {
     let error = ai.read("SELECT tag FROM tags", &reading()).unwrap_err();
     assert!(error.to_string().contains("tables changed"), "{error}");
     assert!(ai.is_old().unwrap());
-    let ai = AiTurso::open(&shop.io.handle, address(), Some(FULL)).unwrap();
+    let ai = AiTurso::open(&shop.io.handle, address(), Some(&full())).unwrap();
     assert!(ai.read("SELECT tag FROM tags", &reading()).is_err());
     let short = Reading {
         limits: Limits {

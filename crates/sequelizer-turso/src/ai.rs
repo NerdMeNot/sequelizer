@@ -55,7 +55,9 @@ impl AiTurso {
 
     /// The tables have changed since it was opened: open it again.
     pub fn is_old(&self) -> Result<bool> {
-        let now = self.server.read("PRAGMA schema_version")?;
+        let now = self
+            .server
+            .read("SELECT schema_version FROM pragma_schema_version")?;
         let now = now.first().and_then(|row| row.first()?.as_deref());
         Ok(now != Some(&*self.structure.version.to_string()))
     }

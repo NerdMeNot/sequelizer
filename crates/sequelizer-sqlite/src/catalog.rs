@@ -80,7 +80,7 @@ impl<S: Source> Database<S> {
     pub fn fingerprint(&self) -> Result<Box<str>> {
         Ok(self
             .source
-            .read("PRAGMA schema_version")?
+            .read("SELECT schema_version FROM pragma_schema_version")?
             .first()
             .and_then(|row| owned(row, 0))
             .unwrap_or_default())

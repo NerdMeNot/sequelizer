@@ -1,6 +1,7 @@
 //! What goes to the server and what comes back: Hrana 3 over HTTP, as JSON
 //! (<https://github.com/tursodatabase/libsql/blob/main/docs/HRANA_3_SPEC.md>).
 
+use crate::line::is_over;
 use rusqlite::types::{Value, ValueRef};
 use sequelizer_engine::json::{self, quoted};
 use sequelizer_sqlite::{Error, Result, Values};
@@ -281,16 +282,29 @@ fn said(message: &str) -> Error {
         .strip_prefix("Internal Error: `")
         .and_then(|inner| inner.strip_suffix('`'))
         .unwrap_or(message);
-    if let Some(what) = message.split_once("unsupported statement: ") {
+    let refused = ["unsupported statement: ", "SQL not allowed statement: "];
+    if let Some(what) = refused.iter().find_map(|said| message.split_once(said)) {
         return Error::said(
-            format!("this server doesn't run {}", what.1.trim_end_matches('`')),
+            match what.1.trim_end_matches('`') {
+                // A sentence already: "… not supported for this plan".
+                said if said.contains("not supported") => said.to_owned(),
+                sql => format!("this server doesn't run {sql}"),
+            },
             None,
         );
     }
-    let message = ["SQLite error: ", "SQL input error: "]
-        .iter()
-        .find_map(|start| message.strip_prefix(start))
-        .unwrap_or(message);
+    // Turso's cloud says this where libSQL's own server knows it no more.
+    if message.contains("stream was idle for too long") {
+        return is_over();
+    }
+    let message = [
+        "SQLite error: ",
+        "SQL input error: ",
+        "SQLite input error: ",
+    ]
+    .iter()
+    .find_map(|start| message.strip_prefix(start))
+    .unwrap_or(message);
     let place = message
         .strip_suffix(')')
         .and_then(|start| start.rsplit_once(" (at offset "))
@@ -301,6 +315,16 @@ fn said(message: &str) -> Error {
     }
 }
 
+/// Whether an auth token says of itself that it only reads.
+pub fn only_reads(token: &str) -> bool {
+    let says = || {
+        let claims = bytes(token.split('.').nth(1)?)?;
+        let claims = json::read(std::str::from_utf8(&claims).ok()?)?;
+        Some(claims.get("a")?.text()? == "ro")
+    };
+    says().unwrap_or(false)
+}
+
 /// An answer that isn't one.
 pub fn garbled() -> Error {
     Error::Unexpected("the server's answer couldn't be read: is it a libSQL server?".into())
@@ -309,6 +333,20 @@ pub fn garbled() -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_token_says_whether_it_only_reads() {
+        assert!(only_reads("eyJhbGciOiJFZERTQSJ9.eyJhIjoicm8ifQ.x"));
+        for token in [
+            "eyJhbGciOiJFZERTQSJ9.eyJhIjoicncifQ.x",
+            "a.*.b",
+            "a..b",
+            "abc",
+            "",
+        ] {
+            assert!(!only_reads(token), "{token}");
+        }
+    }
 
     #[test]
     fn steps_are_written_as_the_server_reads_them() {
@@ -407,9 +445,14 @@ mod tests {
                 None,
             ),
             (
-                "SQL input error: no such column: nope (at offset 7)",
+                "SQLite input error: no such column: nope (at offset 7)",
                 "no such column: nope",
                 Some(7),
+            ),
+            (
+                "SQL not allowed statement: VACUUM",
+                "this server doesn't run VACUUM",
+                None,
             ),
             (
                 "Internal Error: `SQL string could not be parsed: unsupported statement: VACUUM`",

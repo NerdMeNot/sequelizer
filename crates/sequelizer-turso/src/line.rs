@@ -304,47 +304,51 @@ impl Line {
         }
         // What it said is worth having, and nothing to fail over.
         let words = answer.text().await.unwrap_or_default();
-        Err(self.refused(status, &words))
+        Err(refused(&self.address.host, self.has_token, status, &words))
     }
+}
 
-    fn refused(&self, status: StatusCode, words: &str) -> Error {
-        let host = &self.address.host;
-        match status {
-            StatusCode::UNAUTHORIZED if !self.has_token => server(
-                ConnectProblem::PasswordNeeded,
-                "the server asks for an auth token",
-            ),
-            StatusCode::UNAUTHORIZED => server(
-                ConnectProblem::PasswordRefused,
-                "the server didn't take the auth token: it may have run out, or be another \
-                 database's",
-            ),
-            StatusCode::FORBIDDEN => server(
-                ConnectProblem::NotAllowed,
-                "this auth token may not do that: it only reads",
-            ),
-            StatusCode::NOT_FOUND => server(
-                ConnectProblem::NoSuchDatabase,
-                format!("there is no database at {host}"),
-            ),
-            status => {
-                let said = json::read(words);
-                match said.as_ref().and_then(|said| said.get("error")) {
-                    Some(error) => failure(Some(error)),
-                    None if words.contains("invalid baton") || words.contains("STREAM_EXPIRED") => {
-                        Error::Unexpected(EXPIRED.into())
-                    }
-                    None => server(
-                        ConnectProblem::Other,
-                        format!("{host} answered {status}, not as a libSQL server does"),
-                    ),
-                }
+/// Why `host` turned a request down.
+fn refused(host: &str, has_token: bool, status: StatusCode, words: &str) -> Error {
+    let has = |what| words.contains(what);
+    match status {
+        StatusCode::UNAUTHORIZED if !has_token => server(
+            ConnectProblem::PasswordNeeded,
+            "the server asks for an auth token",
+        ),
+        StatusCode::FORBIDDEN => server(
+            ConnectProblem::NotAllowed,
+            "this auth token may not do that: it only reads",
+        ),
+        // Turso's cloud says so with another status.
+        status if status == StatusCode::UNAUTHORIZED || has("JWT error") => server(
+            ConnectProblem::PasswordRefused,
+            "the server didn't take the auth token: it may have run out, or be another database's",
+        ),
+        // Only one that has gone on from an answer is told so.
+        _ if LET_GO.iter().any(|said| has(said)) => Error::Unexpected(EXPIRED.into()),
+        // The second is Turso's cloud, of an address nobody has.
+        status if status == StatusCode::NOT_FOUND || has("no route configured") => server(
+            ConnectProblem::NoSuchDatabase,
+            format!("there is no database at {host}"),
+        ),
+        status => {
+            let said = json::read(words);
+            match said.as_ref().and_then(|said| said.get("error")) {
+                Some(error) => failure(Some(error)),
+                None => server(
+                    ConnectProblem::Other,
+                    format!("{host} answered {status}, not as a libSQL server does"),
+                ),
             }
         }
     }
 }
 
 const EXPIRED: &str = "the server has let go of this";
+
+/// How servers say that of a stream: Turso's cloud first, then libSQL's own.
+const LET_GO: [&str; 3] = ["stream not found", "STREAM_EXPIRED", "invalid baton"];
 
 /// What came of a transaction the server no longer knows, or can't be
 /// asked about.
@@ -360,7 +364,7 @@ fn ended(error: Error, was_open: bool) -> Error {
     }
 }
 
-fn is_over() -> Error {
+pub fn is_over() -> Error {
     Error::Unexpected(
         "the server ended your transaction, as it does with one left waiting for a few seconds: \
          nothing in it was kept. Run its statements together, from BEGIN to COMMIT"
@@ -430,4 +434,49 @@ fn lost(error: &reqwest::Error, address: &Address) -> Error {
         )
     };
     server(problem, words)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refusal_is_told_apart_whichever_server_words_it() {
+        let problem = |status, words| {
+            let status = StatusCode::from_u16(status).unwrap();
+            refused("shop.turso.io", true, status, words).connect_problem()
+        };
+        for (status, words, is) in [
+            (401, "", ConnectProblem::PasswordRefused),
+            (
+                400,
+                r#"{"error":"JWT error: Base64 error: Invalid last symbol 121, offset 1."}"#,
+                ConnectProblem::PasswordRefused,
+            ),
+            (403, "", ConnectProblem::NotAllowed),
+            (404, "", ConnectProblem::NoSuchDatabase),
+            (
+                502,
+                r#"{"error":"no route configured for host shop.turso.io"}"#,
+                ConnectProblem::NoSuchDatabase,
+            ),
+            (502, "<html>", ConnectProblem::Other),
+        ] {
+            assert_eq!(problem(status, words), is, "{status} {words}");
+        }
+        for (status, words) in [
+            (404, r#"{"error":"stream not found: 9ec24e30:160d0be"}"#),
+            (
+                400,
+                r#"{"message":"The stream has expired","code":"STREAM_EXPIRED"}"#,
+            ),
+        ] {
+            let status = StatusCode::from_u16(status).unwrap();
+            let error = ended(refused("shop.turso.io", true, status, words), true);
+            assert!(
+                error.to_string().contains("nothing in it was kept"),
+                "{error}"
+            );
+        }
+    }
 }

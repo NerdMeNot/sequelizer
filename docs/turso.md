@@ -38,8 +38,19 @@ better one to give.
 
 ## Not there
 
-- The server lacks `VACUUM`, `ANALYZE`, `ATTACH` and temporary tables.
+- No server runs `VACUUM` or `ATTACH` (the cloud may, on another plan); libSQL's own lacks `ANALYZE` and temporary tables too.
 - Making databases, groups, branches and tokens is Turso's own website and command line.
 - The version shown is the SQLite the server answers as.
 
-Tried against the server in `scripts/test-turso.sh`, never yet against Turso's cloud.
+## Turso's cloud is not the published server
+
+Tried 2026-12-26 against both. The cloud answers as another program would:
+
+- `PRAGMA schema_version` is refused; `pragma_schema_version` in a `SELECT` isn't. `ANALYZE` and
+  temporary tables work there, `VACUUM` and changing `user_version` don't.
+- An idle transaction is rolled back after 7 to 12 seconds, said once in an answer that is otherwise
+  a good one, and then by 404 `stream not found`.
+- A token it can't read is a 400 (`JWT error`), an address nobody has a 502 (`no route configured`).
+
+To run the crate's server tests there, name a database made for it alone, as each test empties it:
+`SEQUELIZER_TURSO_URL` and `SEQUELIZER_TURSO_TOKEN`. A token never goes in the repository.

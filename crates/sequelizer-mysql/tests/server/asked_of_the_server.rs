@@ -95,6 +95,20 @@ fn an_index_is_found_tried_and_leaves_nothing() {
            FROM n a JOIN n b ON b.i <= 20;
          ANALYZE TABLE visits, people",
     );
+    // These servers live through many runs, and their list of statements
+    // fills up: a full one is emptied, or nothing new would be in it.
+    let Statements::Ready(before) = shop.server.health().unwrap().statements else {
+        panic!("performance_schema is on in these servers")
+    };
+    if before.missed > 0 {
+        shop.rows("SELECT 'a statement the list has no room for'");
+        let Statements::Ready(after) = shop.server.health().unwrap().statements else {
+            panic!("performance_schema is on in these servers")
+        };
+        assert!(after.missed >= before.missed);
+        let emptied = "TRUNCATE TABLE performance_schema.events_statements_summary_by_digest";
+        shop.server.run(emptied).map(drop).unwrap();
+    }
     let sql = |n: usize| format!("SELECT COUNT(*) FROM visits v WHERE v.code = 'c{n}-3'");
     for n in 0..30 {
         shop.rows(&sql(n));
@@ -110,6 +124,7 @@ fn an_index_is_found_tried_and_leaves_nothing() {
     let same = |s: &&sequelizer_engine::health::Statement| s.query.contains("v.code = $1");
     let one = totals.statements.iter().find(same).unwrap();
     assert_eq!(one.calls, 30, "{one:?}");
+    assert_eq!(totals.missed, 0);
     assert!(totals.all.calls >= 60 && totals.reset.unwrap() <= health.at);
 
     let facts = shop

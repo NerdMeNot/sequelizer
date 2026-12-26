@@ -126,6 +126,8 @@ struct Found {
     facts: Facts,
     findings: Vec<Finding>,
     counts: Counts,
+    /// Runs the server had no room to count by statement.
+    missed: u64,
 }
 
 #[derive(Default)]
@@ -665,6 +667,7 @@ async fn look(
         Statements::NotLoaded => (Counts::NotLoaded, None),
         Statements::NotCreated { .. } => (Counts::NotCreated, None),
     };
+    let missed = totals.as_ref().map_or(0, |totals| totals.missed);
     let reading = totals.as_ref().map(|totals| totals.reading(at));
     let asking = cx.update(|cx| {
         cx.global::<Local>().ask(move |store| {
@@ -703,6 +706,7 @@ async fn look(
         findings: findings(&facts),
         facts,
         counts,
+        missed,
     };
     Ok((found, decided))
 }

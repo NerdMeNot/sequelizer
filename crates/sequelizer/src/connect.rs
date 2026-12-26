@@ -741,7 +741,7 @@ pub fn engine_mark(engine: Engine, size: f32, palette: &Palette) -> Div {
 }
 
 /// "1 table", "64 tables".
-fn plural(n: u64, one: &str) -> String {
+pub fn plural(n: u64, one: &str) -> String {
     match n {
         1 => format!("1 {one}"),
         n => format!("{} {one}s", crate::units::grouped(n)),

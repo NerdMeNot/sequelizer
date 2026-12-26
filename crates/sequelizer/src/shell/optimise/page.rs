@@ -117,6 +117,32 @@ const fn mark(finding: &Finding) -> Icon {
     }
 }
 
+/// Empties the server's list of statements, so that it counts all again.
+const COUNT_AFRESH: &str = "TRUNCATE TABLE performance_schema.events_statements_summary_by_digest;";
+
+/// What to say where the server's list of statements is full.
+fn uncounted(missed: u64) -> Option<String> {
+    (missed > 0).then(|| {
+        format!(
+            "The server\u{2019}s list of statements is full, so new ones aren\u{2019}t here: {} not \
+             counted, of any database on it. An administrator can empty it, to count afresh:",
+            crate::connect::plural(missed, "run")
+        )
+    })
+}
+
+/// The same, with what empties it.
+fn uncounted_note(missed: u64, palette: &Palette) -> Option<AnyElement> {
+    let sql = div().mono().text_color(rgb(palette.muted));
+    let note = div().small().flex().flex_col().gap(px(TIGHT));
+    let said = uncounted(missed)?;
+    Some(
+        note.child(said)
+            .child(sql.child(COUNT_AFRESH))
+            .into_any_element(),
+    )
+}
+
 impl Optimise {
     pub(super) fn to_do_page(&self, palette: &Palette, cx: &Context<Self>) -> AnyElement {
         let found = match &self.got {
@@ -196,6 +222,7 @@ impl Optimise {
                     .into_any_element(),
             );
         }
+        body.extend(uncounted_note(found.missed, palette));
         let foot = if self.ai_on(cx) {
             "Nothing here changes the database by itself."
         } else {
@@ -622,5 +649,16 @@ impl Optimise {
             palette,
         )
         .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::uncounted;
+
+    #[test]
+    fn a_full_list_of_statements_is_said_and_one_with_room_isnt() {
+        assert_eq!(uncounted(0), None);
+        assert!(uncounted(8_119).unwrap().contains("8,119 runs not counted"));
     }
 }

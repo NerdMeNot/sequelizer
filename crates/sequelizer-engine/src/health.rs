@@ -88,6 +88,9 @@ pub struct Totals {
     pub hidden: Counter,
     /// Every statement on this database.
     pub all: Counter,
+    /// Runs, of any database's statements, that a server with no room left
+    /// to remember more couldn't tell apart, since it last reset them.
+    pub missed: u64,
 }
 
 /// What Health keeps of a read, to tell what happened since.
@@ -161,6 +164,7 @@ impl Totals {
                 count,
                 ..self.all.minus(then.all)
             },
+            missed: self.missed,
         })
     }
 }
@@ -237,6 +241,7 @@ mod tests {
                 total_ms: 0.0,
                 count: 0,
             },
+            missed: 0,
         }
     }
 

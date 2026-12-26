@@ -156,6 +156,8 @@ fn totals(top: &[Row], sums: Option<&Row>, reset: Option<i64>) -> Result<Totals>
         statements,
         hidden,
         all,
+        // It forgets those run least to make room for new ones.
+        missed: 0,
     })
 }
 

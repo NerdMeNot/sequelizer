@@ -53,7 +53,10 @@ impl MySql {
              COALESCE(SUM(SUM_TIMER_WAIT), 0) / {A_MS}, \
              (SELECT FLOOR(UNIX_TIMESTAMP(MIN(FIRST_SEEN))) \
               FROM performance_schema.events_statements_summary_by_digest \
-              WHERE FIRST_SEEN > '1971-01-01') {OURS}"
+              WHERE FIRST_SEEN > '1971-01-01'), \
+             (SELECT IF(COUNT(*) >= @@performance_schema_digests_size, \
+                        SUM(IF(DIGEST IS NULL, COUNT_STAR, 0)), 0) \
+              FROM performance_schema.events_statements_summary_by_digest) {OURS}"
         ))?;
         let sums = sums.first();
         let statements = rows.iter().filter_map(|row| {
@@ -78,6 +81,9 @@ impl MySql {
                     calls: sums.and_then(|row| number(row, 1)).unwrap_or(0),
                     total_ms: sums.and_then(|row| number(row, 2)).unwrap_or(0.0),
                 },
+                // Once its list is full, every new statement is counted in
+                // one row; MariaDB has a few there before it is, too.
+                missed: sums.and_then(|row| number(row, 4)).unwrap_or(0),
             })),
         })
     }

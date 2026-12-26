@@ -15,6 +15,7 @@ mod lake;
 mod long_values;
 mod monitor;
 mod moving;
+mod mysql;
 mod narrow;
 mod offline;
 mod optimise;

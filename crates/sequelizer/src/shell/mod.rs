@@ -604,14 +604,6 @@ pub(super) struct ObjectTab {
     _events: Subscription,
 }
 
-/// The first table of an empty database, for the person to change and run.
-const FIRST_TABLE: &str = "CREATE TABLE public.new_table (
-    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    name text NOT NULL,
-    created_at timestamptz NOT NULL DEFAULT now()
-);
-";
-
 /// What an editor completes from until the catalog is read: its engine's
 /// own words.
 fn unread_source() -> Source {
@@ -845,6 +837,7 @@ pub fn dev_target() -> Option<(Target, Password)> {
         _ => Tls::VerifyFull,
     };
     let target = Target {
+        server: dev_engine(),
         host: host.into(),
         port: port.parse().ok()?,
         user: user.into(),
@@ -869,6 +862,15 @@ pub fn dev_target() -> Option<(Target, Password)> {
         Ok(p) => Password::Given(p.into()),
     };
     Some((target, password))
+}
+
+/// `SEQUELIZER_DEV_ENGINE=mysql|mariadb`: what `SEQUELIZER_DEV_PG` is to,
+/// where it isn't PostgreSQL.
+fn dev_engine() -> Engine {
+    std::env::var("SEQUELIZER_DEV_ENGINE")
+        .ok()
+        .and_then(|key| Engine::from_key(&key))
+        .unwrap_or(Engine::Postgres)
 }
 
 /// `SEQUELIZER_DEV_ENV=<environment>`: marks an unsaved connection, for
@@ -2091,7 +2093,9 @@ impl Shell {
             ArrivedEvent::OpenKept(what) => self.open_kept(*what, window, cx),
             ArrivedEvent::AboutSchema(name) => self.open_schema(name, window, cx),
             ArrivedEvent::NewQuery => self.new_tab("", window, cx),
-            ArrivedEvent::CreateTable => self.new_tab(FIRST_TABLE, window, cx),
+            ArrivedEvent::CreateTable => {
+                self.new_tab(crate::db::first_table_sql(self.source.dialect), window, cx);
+            }
             ArrivedEvent::ImportFile => {
                 let place = ImportInto {
                     dialect: self.source.dialect,
@@ -2425,7 +2429,7 @@ impl Shell {
         match (&self.saved, &self.unsaved_target) {
             (Some(saved), _) => saved.engine,
             (None, Some(target)) => target.engine(),
-            (None, None) => Engine::Postgres,
+            (None, None) => dev_engine(),
         }
     }
 
@@ -2836,6 +2840,7 @@ impl Shell {
                 .update(cx, |view, cx| view.attach(table, window, cx));
         } else {
             self.assistant.update(cx, |assistant, cx| {
+                let table = assistant.dialect().said(table);
                 assistant.compose(&format!("In {table}, "), cx);
                 assistant.focus_handle(cx).focus(window, cx);
             });
@@ -5110,6 +5115,7 @@ const fn has_screen(kind: ObjectKind) -> bool {
             | ObjectKind::Type
             | ObjectKind::Trigger
             | ObjectKind::Index
+            | ObjectKind::Event
     )
 }
 
@@ -5129,6 +5135,7 @@ fn kind_mark(kind: ObjectKind, palette: &Palette) -> (Icon, u32) {
         | ObjectKind::EventTrigger
         | ObjectKind::Trigger => (Icon::Function, kinds.function),
         ObjectKind::Index => (Icon::Hash, kinds.table),
+        ObjectKind::Event => (Icon::Calendar, kinds.function),
         ObjectKind::Sequence => (Icon::Sequence, kinds.sequence),
         ObjectKind::Type => (Icon::Type, kinds.type_),
         ObjectKind::ForeignTable => (Icon::Table, kinds.foreign),

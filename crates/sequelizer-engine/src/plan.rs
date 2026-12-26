@@ -61,8 +61,8 @@ pub struct Step {
 /// What a step did when the statement ran.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Actual {
-    /// Rows returned per loop.
-    pub rows: f64,
+    /// Rows returned per loop, where the engine says.
+    pub rows: Option<f64>,
     /// How many times it ran; 0 when it never did.
     pub loops: f64,
     /// Time to its last row, per loop, in milliseconds.
@@ -85,8 +85,8 @@ pub struct Buffers {
 impl Actual {
     /// Rows over all its loops.
     #[must_use]
-    pub fn all_rows(&self) -> f64 {
-        self.rows * self.loops
+    pub fn all_rows(&self) -> Option<f64> {
+        self.rows.map(|rows| rows * self.loops)
     }
 
     /// Time over all its loops, as the clock on the wall saw it.
@@ -320,18 +320,22 @@ impl Plan {
             return false;
         };
         // One row either way is no misjudgement worth a mark.
-        let (expected, got) = (step.estimated_rows.max(1.0), actual.rows.max(1.0));
+        let Some(rows) = actual.rows else {
+            return false;
+        };
+        let (expected, got) = (step.estimated_rows.max(1.0), rows.max(1.0));
         got / expected > MISJUDGED || expected / got > MISJUDGED
     }
 
     /// Rows the plan's leaves read, and rows the statement returned:
-    /// "131 M read for 38 kept". `None` unless the statement ran.
+    /// "131 M read for 38 kept". `None` unless the statement ran; what it
+    /// kept, only where the engine says.
     #[must_use]
-    pub fn read_and_kept(&self) -> Option<(f64, f64)> {
+    pub fn read_and_kept(&self) -> Option<(f64, Option<f64>)> {
         let kept = self.steps.first()?.actual?.all_rows();
         let read = (0..self.steps.len())
             .filter(|i| self.children(*i).next().is_none())
-            .filter_map(|i| self.steps.get(i)?.actual.map(|a| a.all_rows()))
+            .filter_map(|i| self.steps.get(i)?.actual?.all_rows())
             .sum();
         Some((read, kept))
     }
@@ -361,7 +365,7 @@ mod tests {
             cost,
             estimated_rows: 10.0,
             actual: actual.map(|(rows, loops, total_ms)| Actual {
-                rows,
+                rows: Some(rows),
                 loops,
                 total_ms,
                 processes: 1.0,
@@ -462,7 +466,7 @@ mod tests {
         assert!((inner - 2.8).abs() < 1e-9);
         let (read, kept) = plan.read_and_kept().unwrap();
         assert!((read - (14.0 + 2.7 * 14.0)).abs() < 1e-9);
-        assert!((kept - 38.0).abs() < 1e-9);
+        assert!((kept.unwrap() - 38.0).abs() < 1e-9);
     }
 
     #[test]
@@ -475,7 +479,7 @@ mod tests {
         }
         let scan = plan.steps[2].actual.unwrap();
         assert!((scan.all_ms() - 2641.1).abs() < 1e-9);
-        assert!((scan.all_rows() - 3.0 * 131e6).abs() < 1.0);
+        assert!((scan.all_rows().unwrap() - 3.0 * 131e6).abs() < 1.0);
     }
 
     #[test]

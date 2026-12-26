@@ -763,7 +763,7 @@ impl Shell {
 }
 
 /// Says something that only wants an OK.
-fn say(title: &str, detail: &str, window: &mut Window, cx: &mut Context<Shell>) {
+pub(super) fn say(title: &str, detail: &str, window: &mut Window, cx: &mut Context<Shell>) {
     let answer = window.prompt(
         PromptLevel::Critical,
         title,

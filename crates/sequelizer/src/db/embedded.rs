@@ -30,6 +30,7 @@ pub enum Canceller {
     Sqlite(sequelizer_sqlite::Canceller),
     /// On a server, asked from a thread here as a file is.
     Turso(sequelizer_turso::Canceller),
+    MySql(sequelizer_mysql::Canceller),
 }
 
 impl Canceller {
@@ -38,6 +39,7 @@ impl Canceller {
             Self::Lake(canceller) => canceller.cancel(),
             Self::Sqlite(canceller) => canceller.cancel(),
             Self::Turso(canceller) => canceller.cancel(),
+            Self::MySql(canceller) => canceller.cancel(),
         }
     }
 }

@@ -17,7 +17,8 @@ mod trial;
 
 pub use said::{span_said, time_said};
 pub use trial::{
-    Change, Comparison, Day, Made, Same, Trial, TrialStep, Tried, by_day, compared, median, since,
+    CantTry, Change, Comparison, Day, Made, Same, Trial, TrialStep, Tried, by_day, compared,
+    median, since,
 };
 
 /// Reading one page through an index, and one row, in the planner's own

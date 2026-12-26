@@ -5,7 +5,7 @@
 use sequelizer_context::{Catalog, Column, Name, Table};
 
 use crate::dialect::rules;
-use crate::{Dialect, quote_name_in};
+use crate::{Dialect, path_in, quote_name_in};
 
 /// Columns that say what a row is called.
 pub(crate) const NAMES: &[&str] = &["name", "title", "label"];
@@ -136,11 +136,7 @@ pub fn listed(
 }
 
 fn path(dialect: Dialect, table: &Name) -> String {
-    format!(
-        "{}.{}",
-        quote_name_in(dialect, &table.schema),
-        quote_name_in(dialect, &table.table)
-    )
+    path_in(dialect, table)
 }
 
 #[cfg(test)]

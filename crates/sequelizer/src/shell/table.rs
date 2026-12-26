@@ -1032,25 +1032,29 @@ impl TableView {
             .border_b_1()
             .border_color(rgb(palette.border))
             .child(
-                object_head(format!("{}.{}", self.schema, self.name), said, palette)
-                    .children(self.known_line(palette, cx))
-                    .child(
-                        Button::new("table-query", "Query it")
-                            .icon(Icon::Code)
-                            .render(palette)
-                            .debug_selector(|| "table-query".to_owned())
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                let sql = first_rows(&view.schema, &view.name);
-                                cx.emit(TableEvent::OpenSql(sql));
-                            })),
-                    )
-                    .children(ai.then(|| {
-                        Button::new("table-ask", "Ask about it")
-                            .icon(Icon::Chat)
-                            .render(palette)
-                            .debug_selector(|| "table-ask".to_owned())
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(TableEvent::Ask(None))))
-                    })),
+                object_head(
+                    self.can.dialect.called(&self.schema, &self.name),
+                    said,
+                    palette,
+                )
+                .children(self.known_line(palette, cx))
+                .child(
+                    Button::new("table-query", "Query it")
+                        .icon(Icon::Code)
+                        .render(palette)
+                        .debug_selector(|| "table-query".to_owned())
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            let sql = first_rows(view.can.dialect, &view.schema, &view.name);
+                            cx.emit(TableEvent::OpenSql(sql));
+                        })),
+                )
+                .children(ai.then(|| {
+                    Button::new("table-ask", "Ask about it")
+                        .icon(Icon::Chat)
+                        .render(palette)
+                        .debug_selector(|| "table-ask".to_owned())
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(TableEvent::Ask(None))))
+                })),
             )
             .child(self.sub_tabs(window, palette, cx))
     }
@@ -1337,7 +1341,7 @@ impl TableView {
             return None;
         }
         let readable: Vec<&str> = table.readable().collect();
-        let name = format!("{}.{}", self.schema, self.name);
+        let name = self.can.dialect.called(&self.schema, &self.name);
         let (title, words) = self.denied_words(&readable, hidden, &name);
         let paged = table.source().is_some();
         let show = match (readable.len(), paged) {
@@ -1471,7 +1475,7 @@ impl TableView {
                 (
                     "No rows match these filters".to_owned(),
                     format!(
-                        "{column} = '{}' isn't among the {} values pg_stats lists for \
+                        "{column} = '{}' isn't among the {} values its statistics list for \
                          {column}{covers}.{guess}",
                         u.value, u.listed
                     ),

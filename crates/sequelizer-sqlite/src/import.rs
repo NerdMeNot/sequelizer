@@ -11,8 +11,8 @@
 use rusqlite::types::Value;
 use rusqlite::{ErrorCode, OptionalExtension as _, Statement, params_from_iter};
 use sequelizer_engine::filter::Family;
-pub use sequelizer_engine::import::{Column, Plan, Source};
-use sequelizer_engine::import::{Imported, Kind, Progress, Record, Rejected, Report, SHOWN};
+pub use sequelizer_engine::import::{Column, Plan, Source, Tally, key_of};
+use sequelizer_engine::import::{Imported, Kind, Progress, Record, Rejected};
 
 use crate::rows::{is_day, is_time};
 use crate::sql::{Affinity, name};
@@ -151,49 +151,6 @@ fn on_conflict(plan: &Plan<'_>) -> String {
         format!("UPDATE SET {}", set.join(", "))
     };
     format!(" ON CONFLICT ({}) DO {does}", key.join(", "))
-}
-
-/// What came of the records so far.
-#[derive(Debug, Default)]
-pub struct Tally {
-    pub report: Report,
-    /// The place of the last record refused, for runs of them.
-    last: Option<u64>,
-}
-
-impl Tally {
-    /// Sets the file's record at `at` aside.
-    pub fn refuse(&mut self, at: u64, rejected: Rejected) {
-        self.report.failed += 1;
-        let next = self.last.is_some_and(|last| last + 1 == at);
-        match self.report.runs.last_mut() {
-            Some(run) if next => run.1 = rejected.line,
-            _ => self.report.runs.push((rejected.line, rejected.line)),
-        }
-        self.last = Some(at);
-        let same = |kind: &&mut (Box<str>, Option<usize>, u64)| {
-            kind.0 == rejected.code && kind.1 == rejected.column
-        };
-        match self.report.kinds.iter_mut().find(same) {
-            Some(kind) => kind.2 += 1,
-            // The code is told with the record too.
-            None => self
-                .report
-                .kinds
-                .push((rejected.code.clone(), rejected.column, 1)),
-        }
-        if self.report.rejected.len() < SHOWN {
-            self.report.rejected.push(rejected);
-        }
-    }
-
-    #[must_use]
-    pub fn done(mut self) -> Report {
-        self.report
-            .kinds
-            .sort_by(|a, b| (b.2, &a.0, a.1).cmp(&(a.2, &b.0, b.1)));
-        self.report
-    }
 }
 
 /// The statements an import runs for each record.
@@ -361,15 +318,6 @@ impl Sqlite {
             error => Err(error),
         }
     }
-}
-
-/// The columns of the key among a record's values.
-pub fn key_of<'v, T>(plan: &Plan<'_>, values: &'v [T]) -> Vec<&'v T> {
-    plan.key
-        .iter()
-        .filter_map(|key| plan.columns.iter().position(|c| *c.name == **key))
-        .filter_map(|at| values.get(at))
-        .collect()
 }
 
 /// A record's values as its columns keep them, or why it can't go in.

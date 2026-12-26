@@ -79,10 +79,20 @@ pub(crate) fn write_places(text: &mut String, on: Behind) {
         text.push_str(on.rule());
         return;
     }
-    if on != Behind::Server {
+    if !on.is_server() {
         text.push_str(
             "- table/<schema.table>: one table's columns, data, keys and indexes; add .<column> to point at one column\n\
              - No screen changes the database's structure: that is SQL the person runs in Query. Asked for it, write it, and say in a line what it changes, never that it has run.\n",
+        );
+        text.push_str(on.rule());
+        return;
+    }
+    if on != Behind::Server {
+        text.push_str(
+            "- monitor: the server now: who is connected, what runs, who waits on whom, replicas\n\
+             - optimise: what would make it faster: slow queries, indexes to add or drop\n\
+             - table/<schema.table>: one table's columns, data, indexes and grants; add .<column> to point at one column\n\
+             - No screen changes the server. Users, grants, server settings, events, OPTIMIZE TABLE and ending a session (KILL) are done by SQL the person runs in Query, as far as this connection's login may. Asked for one, write that SQL: each statement whole and in a ```sql block, with the least rights that do what was asked. Say in a line what it changes and what rights it needs, never that it has run. Never make up a password: write 'choose-a-password' for the person to replace.\n",
         );
         text.push_str(on.rule());
         return;

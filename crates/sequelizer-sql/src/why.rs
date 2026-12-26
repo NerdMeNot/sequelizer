@@ -15,7 +15,7 @@ use crate::behind::{Behind, Held};
 use crate::blanks::Reads;
 use crate::dialect::rules;
 use crate::listed::things;
-use crate::{Dialect, quote_name_in};
+use crate::{Dialect, path_in, quote_name_in};
 
 /// The most ways the rows are told apart.
 const WAYS: usize = 8;
@@ -71,7 +71,8 @@ pub fn ways<'f>(
     known: impl Fn(&Name) -> Option<&'f Facts>,
 ) -> Vec<Way> {
     let quoted = |name: &str| quote_name_in(dialect, name).into_owned();
-    let path = |name: &Name| format!("{}.{}", quoted(&name.schema), quoted(&name.table));
+    let path = |name: &Name| path_in(dialect, name);
+    let as_text = rules(dialect).writes.as_text;
     let few = |table: &Table| table.row_estimate.is_none_or(|rows| rows <= THINGS);
     let (mut named, mut own, mut beyond) = (Vec::new(), Vec::new(), Vec::new());
     for read in reads {
@@ -94,10 +95,10 @@ pub fn ways<'f>(
                 named.push(Way {
                     said: here.trim_end_matches("_id").replace('_', " ").into(),
                     called: Some(format!(
-                        "SELECT CAST(n.{} AS text) FROM {} n WHERE CAST(n.{} AS text) = s.value",
-                        quoted(things.called),
+                        "SELECT {} FROM {} n WHERE {} = s.value",
+                        as_text(&format!("n.{}", quoted(things.called))),
                         path(things.table),
-                        quoted(things.key),
+                        as_text(&format!("n.{}", quoted(things.key))),
                     )),
                     column: type_name.and_then(|c| column(here, &c.type_name)),
                     sql: key.clone(),
@@ -314,11 +315,11 @@ pub fn write(
         format!("CASE{names} END")
     };
     Some(format!(
-        "SELECT s.way, s.value, {called} AS called, s.now, s.now_of, s.before, s.before_of, s.many\n\
+        "SELECT s.way, s.value, {called} AS called, s.is_now, s.now_of, s.was, s.was_of, s.many\n\
          FROM (\n\
          SELECT way, value,\n       \
-           max(CASE WHEN side = 1 THEN figure END) AS now, max(CASE WHEN side = 1 THEN weight END) AS now_of,\n       \
-           max(CASE WHEN side = 0 THEN figure END) AS before, max(CASE WHEN side = 0 THEN weight END) AS before_of,\n       \
+           max(CASE WHEN side = 1 THEN figure END) AS is_now, max(CASE WHEN side = 1 THEN weight END) AS now_of,\n       \
+           max(CASE WHEN side = 0 THEN figure END) AS was, max(CASE WHEN side = 0 THEN weight END) AS was_of,\n       \
            row_number() OVER (PARTITION BY way ORDER BY sum(weight) DESC) AS nth,\n       \
            count(*) OVER (PARTITION BY way) AS many\n\
          FROM (\nSELECT 1 AS side, n.* FROM (\n{now}\n) n\nUNION ALL\nSELECT 0 AS side, b.* FROM (\n{before}\n) b\n) both_sides\n\
@@ -343,10 +344,13 @@ fn side(dialect: Dialect, figure: usize, side: Side<'_, '_>, ways: &[Way]) -> Op
             )
         };
         let whole = std::iter::once(one(0, "NULL", ""));
-        let each = ways
-            .iter()
-            .enumerate()
-            .map(|(at, way)| one(at + 1, &format!("CAST({} AS text)", way.sql), " GROUP BY 2"));
+        let each = ways.iter().enumerate().map(|(at, way)| {
+            one(
+                at + 1,
+                &(rules(dialect).writes.as_text)(&way.sql),
+                " GROUP BY 2",
+            )
+        });
         return Some(whole.chain(each).collect::<Vec<_>>().join("\nUNION ALL\n"));
     }
     if ways.is_empty() {

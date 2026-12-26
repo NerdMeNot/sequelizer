@@ -24,6 +24,8 @@ pub(super) static RULES: Rules = Rules {
     ],
     comments: Comments {
         line: "--",
+        spaced: false,
+        hash: false,
         nested: true,
     },
     strings: Strings {
@@ -33,6 +35,8 @@ pub(super) static RULES: Rules = Rules {
             (b'n', StringKind::Standard),
             (b'x', StringKind::Standard),
         ],
+        plain: StringKind::Standard,
+        double: false,
         unicode: false,
         dollar_quotes: true,
     },
@@ -68,7 +72,8 @@ pub(super) static RULES: Rules = Rules {
     // Its macros are one expression or query: none holds statements.
     body: Body {
         open: &[],
-        after: None,
+        after: &[],
+        blocks: &[],
     },
     phrases: Phrases {
         start: START,
@@ -106,6 +111,10 @@ pub(super) static RULES: Rules = Rules {
     },
     writes: Writes {
         sets: true,
+        nulls_last: true,
+        home: true,
+        as_text: |sql| format!("CAST({sql} AS text)"),
+        differs: |column, value| format!("{column} IS DISTINCT FROM {value}"),
         // A backslash is only ever itself outside `E'…'`.
         text: |text| format!("'{}'", text.replace('\'', "''")),
         day: |literal| format!("DATE {literal}"),

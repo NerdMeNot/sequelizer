@@ -14,6 +14,8 @@ pub(super) static RULES: Rules = Rules {
     }],
     comments: Comments {
         line: "--",
+        spaced: false,
+        hash: false,
         nested: true,
     },
     strings: Strings {
@@ -23,6 +25,8 @@ pub(super) static RULES: Rules = Rules {
             (b'n', StringKind::Standard),
             (b'x', StringKind::Standard),
         ],
+        plain: StringKind::Standard,
+        double: false,
         unicode: true,
         dollar_quotes: true,
     },
@@ -53,7 +57,8 @@ pub(super) static RULES: Rules = Rules {
     quote_categories: &[Category::Reserved, Category::TypeOrFunction],
     body: Body {
         open: &["begin", "atomic"],
-        after: None,
+        after: &[],
+        blocks: &[],
     },
     phrases: Phrases {
         start: START,
@@ -68,6 +73,10 @@ pub(super) static RULES: Rules = Rules {
     },
     writes: Writes {
         sets: true,
+        nulls_last: true,
+        home: true,
+        as_text: |sql| format!("CAST({sql} AS text)"),
+        differs: |column, value| format!("{column} IS DISTINCT FROM {value}"),
         // A backslash is only itself in `E'…'` doubled, whatever the
         // server's `standard_conforming_strings` says.
         text: |text| {

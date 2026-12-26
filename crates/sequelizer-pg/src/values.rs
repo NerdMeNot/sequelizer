@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use sequelizer_engine::Dialect;
 
-use crate::quote::{as_text, quote_ident, quote_literal};
+use crate::quote::{as_text, ident_in, literal_in, quote_ident, table_in};
 use crate::{Result, Server};
 
 /// A text column, with what the statistics say of it.
@@ -69,11 +69,10 @@ pub fn value_probe(
     dialect: Dialect,
 ) -> String {
     format!(
-        "SELECT 1 AS found FROM {}.{} WHERE {} = {} LIMIT 1",
-        quote_ident(schema),
-        quote_ident(table),
-        as_text(&quote_ident(column), dialect),
-        quote_literal(value)
+        "SELECT 1 AS found FROM {} WHERE {} = {} LIMIT 1",
+        table_in(schema, table, dialect),
+        as_text(&ident_in(column, dialect), dialect),
+        literal_in(value, dialect)
     )
 }
 
@@ -87,15 +86,14 @@ pub fn spelled_probe(
     values: &[&str],
     dialect: Dialect,
 ) -> String {
-    let column = as_text(&quote_ident(column), dialect);
+    let column = as_text(&ident_in(column, dialect), dialect);
     let any: Vec<String> = values
         .iter()
-        .map(|value| format!("lower({})", quote_literal(value)))
+        .map(|value| format!("lower({})", literal_in(value, dialect)))
         .collect();
     format!(
-        "SELECT {column} AS found FROM {}.{} WHERE lower({column}) IN ({}) LIMIT 1",
-        quote_ident(schema),
-        quote_ident(table),
+        "SELECT {column} AS found FROM {} WHERE lower({column}) IN ({}) LIMIT 1",
+        table_in(schema, table, dialect),
         any.join(", ")
     )
 }
@@ -109,12 +107,11 @@ pub fn held_probe(
     dialect: Dialect,
 ) -> String {
     let held = as_text("held", dialect);
-    let column = quote_ident(column);
+    let column = ident_in(column, dialect);
     format!(
-        "SELECT {held} FROM (SELECT {column} AS held FROM {}.{} WHERE {column} IS NOT NULL LIMIT 10000) AS sampled \
+        "SELECT {held} FROM (SELECT {column} AS held FROM {} WHERE {column} IS NOT NULL LIMIT 10000) AS sampled \
          GROUP BY 1 ORDER BY count(*) DESC, 1 LIMIT {most}",
-        quote_ident(schema),
-        quote_ident(table),
+        table_in(schema, table, dialect),
     )
 }
 
@@ -126,23 +123,32 @@ pub fn span_probe(
     (from, until): (&str, &str),
     dialect: Dialect,
 ) -> String {
-    let (schema, table) = (quote_ident(schema), quote_ident(table));
-    let column = quote_ident(column);
-    let (from, until) = (quote_literal(from), quote_literal(until));
+    let table = table_in(schema, table, dialect);
+    let column = ident_in(column, dialect);
+    let (from, until) = (literal_in(from, dialect), literal_in(until, dialect));
     if dialect == Dialect::Sqlite {
         // Kept as text or as seconds, either is read as a day.
         let at = format!("datetime({column}, 'auto')");
         return format!(
-            "SELECT date((SELECT min({column}) FROM {schema}.{table}), 'auto') AS first, \
-             date((SELECT max({column}) FROM {schema}.{table}), 'auto') AS last, \
-             EXISTS (SELECT 1 FROM {schema}.{table} \
+            "SELECT date((SELECT min({column}) FROM {table}), 'auto') AS first, \
+             date((SELECT max({column}) FROM {table}), 'auto') AS last, \
+             EXISTS (SELECT 1 FROM {table} \
              WHERE {at} >= datetime({from}) AND {at} < datetime({until})) AS within"
         );
     }
+    let day = |end: &str| {
+        if dialect.is_mysql() {
+            format!("date({end}({column}))")
+        } else {
+            format!("{end}({column})::date")
+        }
+    };
     format!(
-        "SELECT min({column})::date AS first, max({column})::date AS last, \
-         EXISTS (SELECT 1 FROM {schema}.{table} WHERE {column} >= {from} AND {column} < {until}) AS within \
-         FROM {schema}.{table}"
+        "SELECT {} AS first, {} AS last, \
+         EXISTS (SELECT 1 FROM {table} WHERE {column} >= {from} AND {column} < {until}) AS within \
+         FROM {table}",
+        day("min"),
+        day("max")
     )
 }
 

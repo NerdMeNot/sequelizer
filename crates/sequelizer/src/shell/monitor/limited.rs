@@ -1,4 +1,4 @@
-//! What a login without `pg_monitor` can and can't see here, and what an
+//! What a login without `pg_monitor`, or `MySQL`'s PROCESS, can and can't see here, and what an
 //! admin would run to let it.
 
 use gpui::{ClipboardItem, Context, Div, ParentElement, Styled, div, prelude::*, px, rgb, rgba};
@@ -34,7 +34,7 @@ const SEEN: [(&str, &str, bool); 5] = [
 impl Monitor {
     pub(super) fn explained(&self, palette: &Palette, cx: &Context<Self>) -> Option<Div> {
         let login = self.now().filter(|_| self.explaining)?.login.as_ref();
-        let grant = sequelizer_pg::monitor::monitor_grant(login);
+        let grant = crate::db::monitor_grant(self.dialect(), login);
         let rows = SEEN.iter().map(|(name, what, seen)| {
             let (which, ink) = if *seen {
                 (Icon::Check, palette.ok)
@@ -85,7 +85,7 @@ impl Monitor {
             )
             .child(div().children(rows))
             .child("An admin can allow the rest. It gives no access to your tables\u{2019} rows.")
-            .child(to_run(grant, palette))
+            .child(to_run(&grant, palette))
             .child(
                 div().flex().justify_end().child(
                     Button::new("monitor-go-on", "Go on without")
@@ -113,8 +113,8 @@ impl Monitor {
 const PAGE_IN: f32 = 20.;
 
 /// What an admin would run, to copy.
-fn to_run(grant: String, palette: &Palette) -> Div {
-    let copied = grant.clone(); // the button's own
+fn to_run(grant: &str, palette: &Palette) -> Div {
+    let copied = grant.to_owned(); // the button's own
     div()
         .py(px(S2))
         .pl(px(S3))
@@ -124,7 +124,13 @@ fn to_run(grant: String, palette: &Palette) -> Div {
         .gap(px(S2))
         .rounded(px(RADIUS))
         .bg(rgb(palette.stripe))
-        .child(div().flex_1().min_w_0().truncate().mono().child(grant))
+        .child(
+            div().flex_1().min_w_0().mono().children(
+                grant
+                    .lines()
+                    .map(|line| div().truncate().child(line.to_owned())),
+            ),
+        )
         .child(
             Button::new("monitor-grant", "Copy")
                 .icon(Icon::Copy)

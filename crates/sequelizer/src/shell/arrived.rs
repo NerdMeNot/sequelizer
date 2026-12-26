@@ -15,7 +15,7 @@ use gpui::{
 };
 use sequelizer_context::Name;
 use sequelizer_engine::arrival::{Arrival, Elsewhere, Held, Listed};
-use sequelizer_engine::{AiAccess, Protection};
+use sequelizer_engine::{AiAccess, Dialect, Protection};
 use sequelizer_store::{Environment, SavedConnection, Scope, database_key};
 
 use super::import::{self, Brought, Import, ImportEvent, ImportInto};
@@ -1240,6 +1240,9 @@ fn table_list(
     } else {
         SCHEMA
     };
+    // The one schema of an engine without any says nothing.
+    let only = Dialect::MySql.home_schema();
+    let in_one = arrival.listed.iter().all(|table| &*table.schema == only);
     let sized = arrival.is_sized();
     let measure = |table: &Listed| {
         if arrival.by_use() {
@@ -1283,14 +1286,14 @@ fn table_list(
                     .mono()
                     .child(SharedString::from(table.name.to_string())),
             )
-            .child(
+            .children((!in_one).then(|| {
                 div()
                     .w(px(beside))
                     .flex_none()
                     .truncate()
                     .text_color(rgb(palette.muted))
-                    .child(SharedString::from(table.schema.to_string())),
-            )
+                    .child(SharedString::from(table.schema.to_string()))
+            }))
             .child(bar(share, table.readable, first, palette))
             .child(figure(
                 table.rows.map_or_else(|| "–".to_owned(), units::compact),

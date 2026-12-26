@@ -27,3 +27,14 @@ engine-libsql.svg: Turso's mark, as one path, from Simple Icons
 (https://simpleicons.org), which publishes its icons under CC0 1.0
 Universal. The Turso name and logo are trademarks of ChiselStrike, Inc.;
 Sequelizer uses the logo only to say which engine a database runs on.
+
+engine-mysql.svg: the MySQL dolphin, as one path, from Simple Icons
+(https://simpleicons.org), which publishes its icons under CC0 1.0
+Universal. The MySQL name and logo are trademarks of Oracle and/or its
+affiliates; Sequelizer uses the logo only to say which engine a database
+runs on.
+
+engine-mariadb.svg: the MariaDB sea lion, as one path, from Simple Icons
+(https://simpleicons.org), which publishes its icons under CC0 1.0
+Universal. The MariaDB name and logo are trademarks of MariaDB plc;
+Sequelizer uses the logo only to say which engine a database runs on.

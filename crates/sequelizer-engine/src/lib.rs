@@ -16,6 +16,7 @@
 
 use std::fmt;
 
+pub mod address;
 pub mod arrival;
 pub mod chart;
 mod check;
@@ -59,8 +60,9 @@ pub mod rows;
 pub mod rows_file;
 pub mod search;
 pub use object::{
-    Calls, Exposure, FunctionDetails, IndexDetails, MatviewDetails, ObjectDetails, SequenceInfo,
-    Similar, TriggerDetails, TypeDetails, TypeShape, ViewColumn, ViewDetails, Volatility,
+    Calls, EventDetails, Exposure, FunctionDetails, IndexDetails, MatviewDetails, ObjectDetails,
+    SearchPath, SequenceInfo, Similar, TriggerDetails, TypeDetails, TypeShape, ViewColumn,
+    ViewDetails, Volatility,
 };
 mod table;
 pub mod xlsx;
@@ -86,27 +88,42 @@ pub enum Engine {
     Sqlite,
     /// `SQLite` on a server: Turso, or any other of libSQL.
     Turso,
+    MySql,
+    /// `MySQL`'s wire and nearly its SQL, with a catalog and statistics of
+    /// its own.
+    MariaDb,
 }
 
 impl Engine {
     /// Every engine this build supports.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 7] = [
         Self::Postgres,
+        Self::MySql,
+        Self::MariaDb,
         Self::Sqlite,
         Self::Turso,
         Self::DuckDb,
         Self::DuckLake,
     ];
 
-    /// Engines on their way, by the names people know them by: shown
-    /// where an engine is picked, and not yet connected to.
-    pub const COMING: [&'static str; 2] = ["MySQL", "MariaDB"];
-
     /// Whether a database is a file on this computer: no server, login or
     /// encryption.
     #[must_use]
     pub const fn is_file(self) -> bool {
         matches!(self, Self::DuckDb | Self::Sqlite)
+    }
+
+    /// Whether it speaks `MySQL`'s wire protocol: one driver is both's.
+    #[must_use]
+    pub const fn is_mysql(self) -> bool {
+        matches!(self, Self::MySql | Self::MariaDb)
+    }
+
+    /// Whether a login that names no database is taken to the one called
+    /// after it.
+    #[must_use]
+    pub const fn is_named_after_login(self) -> bool {
+        matches!(self, Self::Postgres | Self::DuckLake)
     }
 
     /// Whether a database is at an address of its own, signed in to with a
@@ -131,6 +148,8 @@ impl Engine {
             Self::DuckDb => "DuckDB",
             Self::Sqlite => "SQLite",
             Self::Turso => "Turso",
+            Self::MySql => "MySQL",
+            Self::MariaDb => "MariaDB",
         }
     }
 
@@ -143,6 +162,8 @@ impl Engine {
             Self::DuckDb => "duckdb",
             Self::Sqlite => "sqlite",
             Self::Turso => "libsql",
+            Self::MySql => "mysql",
+            Self::MariaDb => "mariadb",
         }
     }
 
@@ -155,6 +176,8 @@ impl Engine {
             Self::DuckDb => "DuckDB",
             Self::Sqlite => "SQLite",
             Self::Turso => "Turso",
+            Self::MySql => "MySQL",
+            Self::MariaDb => "MariaDB",
         }
     }
 
@@ -167,6 +190,8 @@ impl Engine {
             Self::DuckDb => "duckdb",
             Self::Sqlite => "sqlite",
             Self::Turso => "turso",
+            Self::MySql => "mysql",
+            Self::MariaDb => "mariadb",
         }
     }
 
@@ -182,6 +207,7 @@ impl Engine {
         match self {
             // A lake's is its catalog's, when that is a PostgreSQL database.
             Self::Postgres | Self::DuckLake => 5432,
+            Self::MySql | Self::MariaDb => 3306,
             Self::Turso => 443,
             Self::DuckDb | Self::Sqlite => 0,
         }
@@ -200,6 +226,9 @@ impl Engine {
             // The one linked in reads every SQLite 3 file, and libSQL is one
             // of its later versions.
             Self::Sqlite | Self::Turso => Version::new(3, 0),
+            // The first with window functions and `WITH`, in MySQL's line.
+            Self::MySql => Version::new(8, 0),
+            Self::MariaDb => Version::new(10, 6),
         }
     }
 
@@ -215,6 +244,12 @@ impl Engine {
                 oldest,
             })
         }
+    }
+
+    /// The SQL its statements are written in, whatever its version.
+    #[must_use]
+    pub const fn dialect(self) -> Dialect {
+        self.capabilities(self.oldest_supported()).dialect
     }
 
     /// What `version` of this engine can do. Version-dependent features are
@@ -301,9 +336,59 @@ impl Engine {
                 comments: false,
                 ..IN_A_FILE
             },
+            Self::MySql => MYSQL,
+            Self::MariaDb => Capabilities {
+                dialect: Dialect::MariaDb,
+                object_kinds: &[
+                    ObjectKind::Table,
+                    ObjectKind::View,
+                    ObjectKind::Function,
+                    ObjectKind::Trigger,
+                    ObjectKind::Index,
+                    ObjectKind::Sequence,
+                    ObjectKind::Event,
+                ],
+                ..MYSQL
+            },
         }
     }
 }
+
+/// `MySQL`'s, and all but a few of `MariaDB`'s.
+const MYSQL: Capabilities = Capabilities {
+    dialect: Dialect::MySql,
+    // What it calls a database is a schema by another name: a connection is
+    // to one, and others are other connections.
+    containers: &[Container::Database],
+    object_kinds: &[
+        ObjectKind::Table,
+        ObjectKind::View,
+        ObjectKind::Function,
+        ObjectKind::Trigger,
+        ObjectKind::Index,
+        ObjectKind::Event,
+    ],
+    cheap_row_estimates: true,
+    roles: true,
+    row_security: false,
+    // A CREATE or ALTER ends the transaction it is in.
+    transactional_ddl: false,
+    explain_analyze: true,
+    generic_plan: false,
+    extensions: false,
+    live_sessions: true,
+    end_session: true,
+    vacuum: false,
+    replication: true,
+    io_stats: false,
+    index_last_used: false,
+    view_security_invoker: false,
+    keys: true,
+    indexes: true,
+    comments: true,
+    statement_stats: true,
+    snapshots: false,
+};
 
 /// What a database in a file of its own can do: `DuckDB`'s.
 const IN_A_FILE: Capabilities = Capabilities {
@@ -477,11 +562,32 @@ pub enum Dialect {
     Sqlite,
     /// `DuckDB`'s, which a `DuckLake` is read in.
     DuckDb,
+    MySql,
+    /// `MySQL`'s but for a few forms: it has no `->`, and says its own name.
+    MariaDb,
 }
 
 impl Dialect {
     /// Every dialect the editor knows.
-    pub const ALL: [Self; 3] = [Self::Postgres, Self::Sqlite, Self::DuckDb];
+    pub const ALL: [Self; 5] = [
+        Self::Postgres,
+        Self::Sqlite,
+        Self::DuckDb,
+        Self::MySql,
+        Self::MariaDb,
+    ];
+
+    /// Whether a view, and its columns, can have comments.
+    #[must_use]
+    pub const fn comments_on_views(self) -> bool {
+        !self.is_mysql()
+    }
+
+    /// `MySQL`'s SQL, on either of its servers.
+    #[must_use]
+    pub const fn is_mysql(self) -> bool {
+        matches!(self, Self::MySql | Self::MariaDb)
+    }
 
     /// The name people know it by.
     #[must_use]
@@ -490,17 +596,40 @@ impl Dialect {
             Self::Postgres => "PostgreSQL",
             Self::Sqlite => "SQLite",
             Self::DuckDb => "DuckDB",
+            Self::MySql => "MySQL",
+            Self::MariaDb => "MariaDB",
         }
     }
 
     /// The schema a new database starts with, where a name without one is
-    /// looked for.
+    /// looked for. `MySQL` has none: there it stands for the database the
+    /// connection is to, and is never written in SQL.
     #[must_use]
     pub const fn home_schema(self) -> &'static str {
         match self {
             Self::Postgres => "public",
-            Self::Sqlite | Self::DuckDb => "main",
+            Self::Sqlite | Self::DuckDb | Self::MySql | Self::MariaDb => "main",
         }
+    }
+
+    /// An object as people read it, its schema first; by its name alone
+    /// where the schema only stands for the database.
+    #[must_use]
+    pub fn called(self, schema: &str, name: &str) -> String {
+        if self.is_mysql() {
+            name.to_owned()
+        } else {
+            format!("{schema}.{name}")
+        }
+    }
+
+    /// The same of one written `schema.name`.
+    #[must_use]
+    pub fn said(self, path: &str) -> &str {
+        let bare = path
+            .strip_prefix(self.home_schema())
+            .and_then(|rest| rest.strip_prefix('.'));
+        bare.filter(|_| self.is_mysql()).unwrap_or(path)
     }
 
     /// What follows a table's name to read about `percent` of it, in
@@ -511,7 +640,7 @@ impl Dialect {
             Self::Postgres => format!(" TABLESAMPLE SYSTEM ({percent})"),
             // A bare number there is a count of rows.
             Self::DuckDb => format!(" TABLESAMPLE SYSTEM ({percent} PERCENT)"),
-            Self::Sqlite => String::new(),
+            Self::Sqlite | Self::MySql | Self::MariaDb => String::new(),
         }
     }
 }
@@ -556,6 +685,8 @@ pub enum ObjectKind {
     /// two tables may each have a `stamp`.
     Trigger,
     Index,
+    /// What the server runs by itself at a time of day (`MySQL`).
+    Event,
 }
 
 impl ObjectKind {
@@ -578,6 +709,7 @@ impl ObjectKind {
             Self::ForeignServer => "Foreign servers",
             Self::Trigger => "Triggers",
             Self::Index => "Indexes",
+            Self::Event => "Events",
         }
     }
 
@@ -854,6 +986,19 @@ impl Running {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_table_is_called_by_its_schema_only_where_there_are_schemas() {
+        assert_eq!(Dialect::Postgres.called("main", "orders"), "main.orders");
+        assert_eq!(Dialect::Postgres.said("main.orders"), "main.orders");
+        for dialect in [Dialect::MySql, Dialect::MariaDb] {
+            assert_eq!(dialect.called("main", "orders"), "orders");
+            assert_eq!(dialect.said("main.orders"), "orders");
+            // A table of its own called so.
+            assert_eq!(dialect.said("main"), "main");
+            assert_eq!(dialect.said("mainly"), "mainly");
+        }
+    }
 
     #[test]
     fn who_starts_the_ais_queries_follows_its_access() {

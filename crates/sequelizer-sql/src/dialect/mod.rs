@@ -3,6 +3,7 @@
 //! dialect.
 
 mod duckdb;
+mod mysql;
 mod postgres;
 mod sqlite;
 
@@ -20,6 +21,7 @@ pub(crate) const fn rules(dialect: Dialect) -> &'static Rules {
         Dialect::Postgres => &postgres::RULES,
         Dialect::Sqlite => &sqlite::RULES,
         Dialect::DuckDb => &duckdb::RULES,
+        Dialect::MySql | Dialect::MariaDb => &mysql::RULES,
     }
 }
 
@@ -54,6 +56,15 @@ pub(crate) struct Rules {
 pub(crate) struct Writes {
     /// It groups by several things at once (`GROUPING SETS`).
     pub sets: bool,
+    /// It takes `NULLS LAST`, which its descending order needs.
+    pub nulls_last: bool,
+    /// Its home schema may stand before a table's name. Not in MySQL, where
+    /// that is another database's name on another server.
+    pub home: bool,
+    /// A value as text.
+    pub as_text: fn(&str) -> String,
+    /// A column that isn't this value, an empty one counted as not it.
+    pub differs: fn(&str, &str) -> String,
     /// A text as a literal, whatever is in it.
     pub text: fn(&str) -> String,
     /// A day, from its quoted literal: `DATE '2026-10-05'`.
@@ -76,6 +87,10 @@ pub(crate) struct Writes {
 pub(crate) struct Comments {
     /// What starts a comment to the end of the line.
     pub line: &'static str,
+    /// Whether that is one only with a space after it.
+    pub spaced: bool,
+    /// Whether `#` starts one too.
+    pub hash: bool,
     /// Whether `/* /* */ */` nests.
     pub nested: bool,
 }
@@ -86,6 +101,10 @@ pub(crate) struct Strings {
     /// Letters (lowercase) that may prefix a `'…'` string, and how the
     /// string treats backslashes.
     pub prefixes: &'static [(u8, StringKind)],
+    /// How a plain `'…'` treats backslashes.
+    pub plain: StringKind,
+    /// `"…"` is a string too, and no name.
+    pub double: bool,
     /// `U&'…'` strings and `U&"…"` names.
     pub unicode: bool,
     /// `$$…$$` and `$tag$…$tag$` strings.
@@ -165,13 +184,18 @@ pub(crate) struct Words {
 }
 
 /// A statement body whose semicolons do not end the statement, such as
-/// PostgreSQL's `BEGIN ATOMIC … END` or SQLite's trigger `BEGIN … END`.
+/// PostgreSQL's `BEGIN ATOMIC … END`, SQLite's trigger `BEGIN … END`, or
+/// that of anything `MySQL` stores.
 #[derive(Debug)]
 pub(crate) struct Body {
     /// The keywords that open it, in order.
     pub open: &'static [&'static str],
-    /// A keyword that must come earlier in the statement, if any.
-    pub after: Option<&'static str>,
+    /// The keywords one of which must come earlier in the statement; none
+    /// where nothing must.
+    pub after: &'static [&'static str],
+    /// What `END` also closes inside it, by name (`END IF`), and which
+    /// opened nothing here. Where there are any, bodies nest.
+    pub blocks: &'static [&'static str],
 }
 
 /// Keyword phrases offered at each point of a statement.

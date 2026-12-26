@@ -49,7 +49,7 @@ impl Render for Form {
             self.focus(window, cx);
         }
         let palette = theme::palette(cx);
-        let usable = self.soon.is_none();
+
         let column = div()
             .w(px(COLUMN))
             .flex_none()
@@ -70,23 +70,21 @@ impl Render for Form {
                 None => d.child(self.engines(palette, cx)),
             })
             .child(self.card(palette, cx))
-            .when(usable && (self.filled(cx) || self.heading.is_some()), |d| {
+            .when(self.filled(cx) || self.heading.is_some(), |d| {
                 d.child(self.save_as(palette, cx))
             });
         // Under the fields, and always in view however many there are: how a
         // try went is said where it was pressed.
-        let foot = usable.then(|| {
-            div()
-                .w(px(COLUMN))
-                .flex_none()
-                .pt(px(S4))
-                .pb(px(S6))
-                .flex()
-                .flex_col()
-                .gap(px(S4))
-                .children(self.steps(palette))
-                .child(self.foot(palette, cx))
-        });
+        let foot = div()
+            .w(px(COLUMN))
+            .flex_none()
+            .pt(px(S4))
+            .pb(px(S6))
+            .flex()
+            .flex_col()
+            .gap(px(S4))
+            .children(self.steps(palette))
+            .child(self.foot(palette, cx));
         div()
             .id("connect-form")
             .key_context(CONTEXT)
@@ -114,7 +112,7 @@ impl Render for Form {
                     .justify_center()
                     .child(column),
             )
-            .children(foot)
+            .child(foot)
     }
 }
 
@@ -171,51 +169,17 @@ impl Form {
                 .child(engine.display_name())
         };
         let ready = Engine::ALL.into_iter().enumerate().map(|(at, engine)| {
-            let on = self.soon.is_none() && engine == self.engine;
+            let on = engine == self.engine;
             chip(at, engine, on).on_click(cx.listener(move |form, _, _, cx| {
                 form.pick_engine(engine, cx);
             }))
         });
-        let coming = Engine::COMING.into_iter().enumerate().map(|(at, name)| {
-            div()
-                .id(("coming", at))
-                .cursor_pointer()
-                .when(self.soon == Some(name), |d| {
-                    d.text_color(rgb(palette.accent)).medium()
-                })
-                .hover(|s| s.text_color(rgb(palette.work_text)))
-                .child(name)
-                .on_click(cx.listener(move |form, _, _, cx| {
-                    form.soon = Some(name);
-                    form.close_menu(cx);
-                    cx.notify();
-                }))
-        });
-        // An engine can't be changed under a saved connection.
-        let editing = self.editing.is_some();
-        let ready = div()
+        div()
             .flex()
             .flex_wrap()
             .items_center()
             .gap(px(TIGHT))
-            .children(ready);
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(TIGHT))
-            .child(ready)
-            .when(!editing, |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(S2))
-                        .small()
-                        .text_color(rgb(palette.muted))
-                        .child("On their way:")
-                        .children(coming),
-                )
-            })
+            .children(ready)
     }
 
     /// The card: a tab for each way in, and everything that one asks for.
@@ -226,17 +190,6 @@ impl Form {
             .border_color(rgb(palette.line))
             .bg(rgb(palette.work));
         let body = div().p(px(CARD_PAD)).flex().flex_col().gap(px(INSIDE));
-        if let Some(name) = self.soon {
-            let ready: Vec<&str> = Engine::ALL.into_iter().map(Engine::display_name).collect();
-            return card.child(
-                body.gap(px(S2))
-                    .child(div().semibold().child(format!("{name} is on its way")))
-                    .child(div().text_color(rgb(palette.muted)).child(format!(
-                        "Sequelizer works with {} today. {name} will appear here, ready to pick, when it’s done.",
-                        listed(&ready)
-                    ))),
-            );
-        }
         if self.engine.takes_token() {
             return card.child(self.token_part(body, palette, cx));
         }
@@ -1090,13 +1043,4 @@ pub(super) fn check_box(on: bool, palette: &Palette) -> Div {
             d.bg(rgb(palette.accent))
                 .child(icon(Icon::Check, 10., palette.on_accent))
         })
-}
-
-/// "a, b and c".
-fn listed(names: &[&str]) -> String {
-    match names {
-        [] => String::new(),
-        [one] => (*one).to_owned(),
-        [first @ .., last] => format!("{} and {last}", first.join(", ")),
-    }
 }

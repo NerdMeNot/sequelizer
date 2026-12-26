@@ -154,6 +154,10 @@ pub enum Behind {
     DuckDbFile,
     /// A `SQLite` file.
     SqliteFile,
+    /// A `MySQL` server.
+    MySql,
+    /// `MySQL`'s near twin, whose SQL differs in a few forms.
+    MariaDb,
 }
 
 /// Everything the brief is written from.
@@ -196,7 +200,18 @@ const DUCKDB_RULE: &str = "- This is a DuckDB file: write DuckDB's SQL. It has n
 /// The same, for a `SQLite` file.
 const SQLITE_RULE: &str = "- This is a SQLite file: write SQLite's SQL. It has no roles, no comments, no ILIKE (LIKE ignores case for a to z), no :: casts and no date_trunc. A date or time is text (2026-05-01 10:00:00) or a number of seconds: go by the column's type and known values, group by date(at), date(at, 'start of month') or date(at, 'start of year') (date(at, 'unixepoch', 'start of month') where it is seconds) and compare text with text. A division of whole numbers drops the rest: write 1.0 * a / b.\n";
 
+/// The same, for `MySQL`.
+const MYSQL_RULE: &str = "- This is MySQL: write MySQL's SQL. Names that need quotes take backticks, texts single quotes. There is no FILTER (use SUM(CASE WHEN … THEN 1 ELSE 0 END)), no FULL JOIN, no ILIKE (LIKE ignores case already), no :: casts, no date_trunc, no DISTINCT ON and no NULLS LAST. Group by a month with DATE_FORMAT(at, '%Y-%m-01'), a day with DATE(at), a week with DATE_SUB(DATE(at), INTERVAL WEEKDAY(at) DAY), a year with YEAR(at). Days are taken from a date with INTERVAL: at >= '2026-05-01' AND at < '2026-05-01' + INTERVAL 1 MONTH. Every column selected is in GROUP BY or in an aggregate. A LIMIT isn't allowed inside IN (SELECT …): join to it instead. Write a table's name alone, never with main. before it.\n";
+
+/// The same, for `MariaDB`, whose JSON has no arrows.
+const MARIADB_RULE: &str = "- This is MariaDB: write MariaDB's SQL. Names that need quotes take backticks, texts single quotes. There is no FILTER (use SUM(CASE WHEN … THEN 1 ELSE 0 END)), no FULL JOIN, no ILIKE (LIKE ignores case already), no :: casts, no date_trunc, no LATERAL, no DISTINCT ON and no NULLS LAST; JSON is read with JSON_VALUE(doc, '$.a'), never with -> or ->>. Group by a month with DATE_FORMAT(at, '%Y-%m-01'), a day with DATE(at), a week with DATE_SUB(DATE(at), INTERVAL WEEKDAY(at) DAY), a year with YEAR(at). Days are taken from a date with INTERVAL: at >= '2026-05-01' AND at < '2026-05-01' + INTERVAL 1 MONTH. Every column selected is in GROUP BY or in an aggregate. A LIMIT isn't allowed inside IN (SELECT …): join to it instead. Write a table's name alone, never with main. before it.\n";
+
 impl Behind {
+    /// A server others use too, with logins and statistics.
+    pub(crate) const fn is_server(self) -> bool {
+        matches!(self, Self::Server | Self::MySql | Self::MariaDb)
+    }
+
     /// What is said of its SQL, where it isn't a server's own.
     pub(crate) const fn rule(self) -> &'static str {
         match self {
@@ -204,6 +219,8 @@ impl Behind {
             Self::Lake => LAKE_RULE,
             Self::DuckDbFile => DUCKDB_RULE,
             Self::SqliteFile => SQLITE_RULE,
+            Self::MySql => MYSQL_RULE,
+            Self::MariaDb => MARIADB_RULE,
         }
     }
 }

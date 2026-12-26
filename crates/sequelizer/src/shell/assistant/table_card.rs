@@ -95,7 +95,7 @@ pub(super) fn table_card(
         Some(rows) => format!("{columns} · about {}", units::count(rows, "row", "rows")),
         None => columns,
     };
-    let name = table.name.to_string();
+    let name = assistant.name_of(table);
     let (open, ask) = (WeakEntity::clone(this), WeakEntity::clone(this));
     card(palette)
         .debug_selector(|| "table-card".to_owned())

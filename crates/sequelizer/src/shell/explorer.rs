@@ -205,8 +205,8 @@ pub struct Explorer {
     catalog: Option<Arc<Catalog>>,
     /// The kinds the engine has inside a schema, in its order.
     kinds: Vec<ObjectKind>,
-    /// The schema a new database starts with, in this engine.
-    home: &'static str,
+    /// Whose SQL a name or a query is written in.
+    dialect: Dialect,
     /// It has schemas to pick from; without, a file's tables are all there is.
     has_schemas: bool,
     /// The Work kinds that belong to the database itself (event triggers).
@@ -294,7 +294,7 @@ impl Explorer {
             listing: Listing::default(),
             catalog: None,
             kinds: vec![ObjectKind::Table],
-            home: Dialect::default().home_schema(),
+            dialect: Dialect::default(),
             has_schemas: true,
             database_kinds: Vec::new(),
             kind: ObjectKind::Table,
@@ -321,7 +321,7 @@ impl Explorer {
     /// Reads what `connection` holds, and this database's pins.
     pub fn load(&mut self, connection: &Connection, label: &str, cx: &mut Context<Self>) {
         let capabilities = connection.capabilities();
-        self.home = capabilities.dialect.home_schema();
+        self.dialect = capabilities.dialect;
         self.has_schemas = capabilities.has_schemas();
         self.kinds = schema_kinds(capabilities);
         self.database_kinds = capabilities
@@ -375,7 +375,7 @@ impl Explorer {
                         let kept = shown
                             .and_then(|schema| explorer.listing.schema_at(schema))
                             .and_then(|schema| listing.schema(&schema.name));
-                        let home = explorer.home;
+                        let home = explorer.dialect.home_schema();
                         explorer.schema = kept.or_else(|| default_schema(&listing, home));
                         explorer.listing = listing;
                         explorer.state = State::Ready;
@@ -418,9 +418,12 @@ impl Explorer {
                 .iter()
                 .find(|s| s.can_create && name.is_none_or(|name| *s.name == *name))
         };
-        may(Some(self.home))
+        may(Some(self.dialect.home_schema()))
             .or_else(|| may(None))
-            .map_or_else(|| self.home.into(), |schema| Box::clone(&schema.name))
+            .map_or_else(
+                || self.dialect.home_schema().into(),
+                |schema| Box::clone(&schema.name),
+            )
     }
 
     /// Opens the statement for the table at `line`, unrun.
@@ -470,6 +473,11 @@ impl Explorer {
         self.peeked = Peeked::Nothing;
         self.source = None;
         self.rebuild(cx);
+    }
+
+    /// How its objects are called.
+    pub(super) const fn dialect(&self) -> Dialect {
+        self.dialect
     }
 
     /// Every schema's objects, as read on connect.
@@ -645,6 +653,7 @@ impl Explorer {
             (State::Ready, Some(schema)) => {
                 let sought = Sought {
                     schema,
+                    database: (!self.has_schemas).then_some(&*self.database),
                     kind: self.kind,
                     query,
                 };
@@ -803,7 +812,7 @@ impl Explorer {
     fn sql_name(&self, line: usize) -> Option<String> {
         let (_, object) = self.object_at(line)?;
         let schema = self.listing.schema_at(object.schema)?;
-        Some(qualified(&schema.name, &object.name))
+        Some(qualified(self.dialect, &schema.name, &object.name))
     }
 
     fn toggle_pin(&mut self, line: usize, cx: &mut Context<Self>) {
@@ -939,23 +948,9 @@ fn own_tables(listing: &Listing, schema: u32) -> usize {
 
 /// A name as it is typed into SQL: quoted only when it must be. A
 /// function goes in without its argument types, ready for its call.
-fn qualified(schema: &str, name: &str) -> String {
+fn qualified(dialect: Dialect, schema: &str, name: &str) -> String {
     let bare = name.split_once('(').map_or(name, |(bare, _)| bare);
-    let quote = |part: &str| {
-        let plain = part
-            .chars()
-            .next()
-            .is_some_and(|c| c.is_ascii_lowercase() || c == '_')
-            && part
-                .chars()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
-        if plain {
-            part.to_owned()
-        } else {
-            format!("\"{}\"", part.replace('"', "\"\""))
-        }
-    };
-    format!("{}.{}", quote(schema), quote(bare))
+    sequelizer_sql::path_in(dialect, &Name::new(schema, bare))
 }
 
 /// Under an empty schema's line: whose it is, and how something gets there.
@@ -978,6 +973,8 @@ fn empty_note(schema: &sequelizer_engine::Schema) -> Line {
 #[derive(Debug, Clone, Copy)]
 struct Sought<'a> {
     schema: u32,
+    /// What stands for the schema, where the engine has none.
+    database: Option<&'a str>,
     kind: ObjectKind,
     query: &'a str,
 }
@@ -1038,12 +1035,14 @@ fn lines(
     pins: &[Pin],
     Sought {
         schema,
+        database,
         kind,
         query,
     }: Sought<'_>,
     brought_open: Option<bool>,
 ) -> Vec<Line> {
     let schema_name = listing.schema_at(schema).map_or("", |s| &*s.name);
+    let schema_name = database.unwrap_or(schema_name);
     let plural = kind.plural().to_lowercase();
     let span = listing.span(schema, kind);
     // Kept views are views too: they follow them, marked.
@@ -1167,7 +1166,10 @@ fn care_sql(care: Care, schema: &str, table: &str) -> String {
         Care::Bloat { .. } => "ANALYZE",
         Care::Wraparound => "FREEZE, ANALYZE",
     };
-    format!("VACUUM ({what}) {};", qualified(schema, table))
+    format!(
+        "VACUUM ({what}) {};",
+        qualified(Dialect::Postgres, schema, table)
+    )
 }
 
 impl Explorer {
@@ -1473,7 +1475,9 @@ fn peek_body(
                 ObjectKind::Function => "Opening it shows its definition.",
                 ObjectKind::Sequence => "Opening it reads its current value.",
                 ObjectKind::Index => "Opening it shows what it is on and how much it is read.",
-                ObjectKind::Trigger => "Opening it shows when it runs and what it does.",
+                ObjectKind::Trigger | ObjectKind::Event => {
+                    "Opening it shows when it runs and what it does."
+                }
                 ObjectKind::Type => "Opening it shows what it holds and what uses it.",
                 k if k.has_rows() => "Its columns show when you open it.",
                 _ => "Nothing to open yet: its definition comes with the object view.",
@@ -1579,8 +1583,8 @@ fn under(items: Vec<AnyElement>, left: f32, palette: &Palette) -> impl IntoEleme
 }
 
 /// The statement a new query about an object starts with.
-pub(super) fn first_rows(schema: &str, name: &str) -> String {
-    let name = qualified(schema, name);
+pub(super) fn first_rows(dialect: Dialect, schema: &str, name: &str) -> String {
+    let name = qualified(dialect, schema, name);
     format!("SELECT *\nFROM {name}\nLIMIT 100")
 }
 
@@ -1881,7 +1885,7 @@ impl Explorer {
                         if let Some((_, object)) = explorer.object_at(line)
                             && let Some(schema) = explorer.listing.schema_at(object.schema)
                         {
-                            let sql = first_rows(&schema.name, &object.name);
+                            let sql = first_rows(explorer.dialect, &schema.name, &object.name);
                             cx.emit(ExplorerEvent::Query(sql.into()));
                         }
                     },
@@ -2022,7 +2026,7 @@ impl Explorer {
                                 .truncate()
                                 .mono()
                                 .semibold()
-                                .child(qualified_display(&schema.name, &object.name)),
+                                .child(self.dialect.called(&schema.name, &object.name)),
                         ),
                 )
                 .when(!size.is_empty(), |d| {
@@ -2071,10 +2075,6 @@ impl Explorer {
 }
 
 /// `schema.name` as the peek's heading shows it.
-fn qualified_display(schema: &str, name: &str) -> SharedString {
-    format!("{schema}.{name}").into()
-}
-
 impl Render for Explorer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = theme::palette(cx);
@@ -2204,6 +2204,7 @@ mod tests {
     fn sought(schema: u32, kind: ObjectKind, query: &str) -> Sought<'_> {
         Sought {
             schema,
+            database: None,
             kind,
             query,
         }
@@ -2472,13 +2473,24 @@ mod tests {
 
     #[test]
     fn names_are_quoted_only_when_they_must_be() {
-        assert_eq!(qualified("public", "orders"), "public.orders");
         assert_eq!(
-            qualified("Sales", "order items"),
+            qualified(sequelizer_engine::Dialect::MySql, "main", "order items"),
+            "`order items`"
+        );
+        assert_eq!(
+            qualified(sequelizer_engine::Dialect::Postgres, "public", "orders"),
+            "public.orders"
+        );
+        assert_eq!(
+            qualified(sequelizer_engine::Dialect::Postgres, "Sales", "order items"),
             "\"Sales\".\"order items\""
         );
         assert_eq!(
-            qualified("public", "order_total(bigint)"),
+            qualified(
+                sequelizer_engine::Dialect::Postgres,
+                "public",
+                "order_total(bigint)"
+            ),
             "public.order_total"
         );
     }

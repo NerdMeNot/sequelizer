@@ -225,12 +225,6 @@ pub(super) fn allowed(
     Ok((rules, model, vendor))
 }
 
-/// `"schema"."table"`, quoted for any name.
-fn quoted(name: &Name) -> String {
-    let quote = |part: &str| format!("\"{}\"", part.replace('"', "\"\""));
-    format!("{}.{}", quote(&name.schema), quote(&name.table))
-}
-
 async fn draft(
     this: &WeakEntity<Assistant>,
     place: &Place,
@@ -383,7 +377,10 @@ async fn samples(
         .await
         .map_err(|why| refused("Couldn't read sample rows", &why))?;
     let rows = rules.privacy.sample_rows.min(SAMPLE_ROWS);
-    let sql = format!("SELECT * FROM {} LIMIT {rows}", quoted(name));
+    let sql = format!(
+        "SELECT * FROM {} LIMIT {rows}",
+        sequelizer_sql::path_in(place.connection.capabilities().dialect, name)
+    );
     let reading = this
         .update(cx, |assistant, _| {
             assistant.reader.as_ref().map(|reader| {

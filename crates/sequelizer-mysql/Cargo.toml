@@ -1,0 +1,30 @@
+[package]
+name = "sequelizer-mysql"
+description = "MySQL and MariaDB for Sequelizer: their wire protocol, tables and rows, edits, imports, statistics, and the AI's read-only session."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+# Tests against real servers: scripts/test-mysql.sh starts them.
+server-tests = []
+
+[dependencies]
+sequelizer-context.workspace = true
+sequelizer-engine.workspace = true
+sequelizer-net.workspace = true
+sequelizer-sql.workspace = true
+thiserror.workspace = true
+# `io-util` reads and writes the socket; `rt` runs each connection on a task
+# of its own, asked over `sync`'s channels; `macros` and `time` wait for
+# whichever comes first: an answer, Stop, or the time it was given.
+tokio = { workspace = true, features = ["io-util", "macros", "rt", "sync", "time"] }
+
+[dev-dependencies]
+# What it writes for every engine's rows to be looked at.
+sequelizer-pg.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+
+[lints]
+workspace = true

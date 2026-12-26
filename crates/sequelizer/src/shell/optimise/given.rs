@@ -6,7 +6,7 @@ use gpui::{
     AnyElement, App, Context, Entity, Focusable as _, IntoElement, ParentElement, Styled,
     Subscription, WeakEntity, Window, div, prelude::*, px, rgb,
 };
-use sequelizer_pg::optimise::CantTry;
+use sequelizer_engine::optimise::CantTry;
 
 use super::Optimise;
 use crate::field::{FieldEvent, TextField};
@@ -36,14 +36,19 @@ pub(super) struct Asking {
     _events: Vec<Subscription>,
 }
 
+/// Copied out of the error, which is said in its place otherwise.
+fn unsaid(why: &CantTry) -> Option<Vec<u32>> {
+    match why {
+        CantTry::NoValues(missing) => Some(missing.to_vec()),
+        _ => None,
+    }
+}
+
 /// The parameters only a person can say, if that is what went wrong.
 pub(super) fn missing(error: &crate::db::Error) -> Option<Vec<u32>> {
     match error {
-        // Copied out of the error, which is said in its place otherwise.
-        crate::db::Error::Pg(sequelizer_pg::Error::CantTry(why)) => match &**why {
-            CantTry::NoValues(missing) => Some(missing.to_vec()),
-            _ => None,
-        },
+        crate::db::Error::Pg(sequelizer_pg::Error::CantTry(why)) => unsaid(why),
+        crate::db::Error::MySql(sequelizer_mysql::Error::CantTry(why)) => unsaid(why),
         _ => None,
     }
 }

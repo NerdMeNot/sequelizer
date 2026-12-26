@@ -3,20 +3,17 @@
 //! version. [`crate::Server::connect`] takes the steps silently; [`test`]
 //! reports each as it is taken, then checks what the login can see.
 
-use std::net::SocketAddr;
-use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use sequelizer_engine::{Checked, Engine, Level, Reach, Step, Version};
+pub use sequelizer_net::Report;
+use sequelizer_net::Road;
+use sequelizer_net::dial::{DialError, Dialer, Wire};
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio_postgres::{Client, NoTls};
 
-use crate::dial::{self, DialError, Dialer, Wire};
-use crate::{ConnectOptions, Error, NO_PARAMS, Result, Tls, pg_config, server_version, ssh, tls};
-
-/// Where reports of each step go. The silent connect drops them.
-pub type Report<'r> = &'r mut (dyn FnMut(Checked) + Send);
+use crate::{ConnectOptions, Error, NO_PARAMS, Result, Tls, pg_config, server_version, tls};
 
 /// An open connection, before it becomes a [`crate::Server`].
 pub struct Opened {
@@ -39,81 +36,16 @@ pub struct Tested {
 
 /// Takes every step of connecting, reporting each to `report`.
 pub async fn open(options: &ConnectOptions<'_>, report: Report<'_>) -> Result<Opened> {
-    let timeout = options.connect_timeout;
-    let (first_host, first_port) = options.route.map_or((options.host, options.port), |route| {
-        (&*route.host, route.port)
-    });
-
-    let started = Instant::now();
-    let addresses = dial::resolve(first_host, first_port, timeout)
-        .await
-        .map_err(|error| Error::Network(Box::new(error)));
-    let addresses = finish_tried(
-        report,
-        Step::Dns,
-        started,
-        addresses,
-        || first_host.to_owned(),
-        |found| lookup_detail(first_host, found),
-    )?;
-
-    let (stream, dialer): (Box<dyn Wire>, Dialer) = if let Some(route) = options.route {
-        let started = Instant::now();
-        let session = async {
-            let (stream, _) = dial::first_answering(&addresses, timeout)
-                .await
-                .map_err(|error| Error::Network(Box::new(error)))?;
-            tokio::time::timeout(
-                timeout,
-                ssh::open(
-                    route,
-                    options.ssh_key,
-                    options.ssh_passphrase,
-                    options.trusted_hosts,
-                    stream,
-                ),
-            )
-            .await
-            .map_err(|_| Error::Network(Box::new(timed_out())))?
-            .map_err(|failure| Error::Ssh(Box::new(failure)))
-        }
-        .await;
-        // The step's words are a copy of how it signed in: shown, not kept.
-        let (tunnel, _) = finish_tried(
-            report,
-            Step::Ssh,
-            started,
-            session,
-            || format!("{}:{} as {}", route.host, route.port, route.user),
-            |(_, how)| how.clone(),
-        )?;
-        let dialer = Dialer::Tunnel {
-            tunnel,
-            host: Arc::from(options.host),
-            port: options.port,
-        };
-        let started = Instant::now();
-        let stream = dialer.dial(timeout).await.map_err(Error::from);
-        let from_bastion = || format!("{}:{} from the bastion", options.host, options.port);
-        let stream = finish_tried(report, Step::Tcp, started, stream, from_bastion, |_| {
-            from_bastion()
-        })?;
-        (stream, dialer)
-    } else {
-        let started = Instant::now();
-        let reached = dial::first_answering(&addresses, timeout)
-            .await
-            .map_err(|error| Error::Network(Box::new(error)));
-        let (stream, address) = finish_tried(
-            report,
-            Step::Tcp,
-            started,
-            reached,
-            || format!("{}:{}", options.host, options.port),
-            |(_, at)| format!("{}:{}", options.host, at.port()),
-        )?;
-        (Box::new(stream), Dialer::Direct(address))
+    let road = Road {
+        host: options.host,
+        port: options.port,
+        route: options.route,
+        trusted_hosts: options.trusted_hosts,
+        ssh_passphrase: options.ssh_passphrase,
+        ssh_key: options.ssh_key,
+        timeout: options.connect_timeout,
     };
+    let (stream, dialer) = road.reach(report).await?;
 
     let (client, driver, ended) = sign_in(options, stream, report).await?;
 
@@ -349,43 +281,11 @@ fn finish<T>(
     outcome: Result<T>,
     detail: impl FnOnce(&T) -> String,
 ) -> Result<T> {
-    finish_tried(report, step, started, outcome, String::new, detail)
-}
-
-/// As [`finish`], saying what was tried when the step fails: the host
-/// looked up, the bastion signed in to, the port dialled.
-fn finish_tried<T>(
-    report: Report<'_>,
-    step: Step,
-    started: Instant,
-    outcome: Result<T>,
-    tried: impl FnOnce() -> String,
-    detail: impl FnOnce(&T) -> String,
-) -> Result<T> {
-    let took = started.elapsed();
-    match outcome {
-        Ok(value) => {
-            let text = detail(&value);
-            report(Checked {
-                step,
-                level: note_level(step, &text),
-                detail: text.into(),
-                error: None,
-                took,
-            });
-            Ok(value)
-        }
-        Err(error) => {
-            report(Checked {
-                step,
-                level: Level::Failed,
-                detail: tried().into(),
-                error: Some(with_code(&error).into()),
-                took,
-            });
-            Err(error)
-        }
-    }
+    let words = (String::new, with_code);
+    sequelizer_net::finish(report, step, started, outcome, words, |value| {
+        let text = detail(value);
+        (note_level(step, &text), text)
+    })
 }
 
 fn note_level(step: Step, detail: &str) -> Level {
@@ -402,15 +302,6 @@ fn with_code(error: &Error) -> String {
     match error.sql_state() {
         Some(code) => format!("{error} ({code})"),
         None => error.to_string(),
-    }
-}
-
-fn lookup_detail(host: &str, found: &[SocketAddr]) -> String {
-    let first = found.first().map(SocketAddr::ip);
-    match first {
-        Some(ip) if ip.to_string() == host => format!("{host} (an address: nothing to look up)"),
-        Some(ip) => format!("{host} → {ip}"),
-        None => host.to_owned(),
     }
 }
 

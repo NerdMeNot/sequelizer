@@ -16,6 +16,7 @@ use gpui::{
 };
 use sequelizer_context::Name;
 use sequelizer_context::drift::{Cell, Drift, Standing, drift};
+use sequelizer_engine::Dialect;
 use sequelizer_store::{Error, SavedConnection, Scope, Store};
 
 use super::flat::card;
@@ -350,6 +351,9 @@ impl DatabaseView {
                     .child(div().truncate().child(s.environment.name.to_string()))
             }))
             .child(div().w(px(STANDING)));
+        let dialect = names
+            .first()
+            .map_or_else(Dialect::default, |s| s.engine.dialect());
         let rows = ready.drift.iter().enumerate().map(|(at, row)| {
             let (standing, color) = match row.standing {
                 Standing::OnItsWay => ("On its way".to_owned(), palette.warning),
@@ -375,7 +379,7 @@ impl DatabaseView {
                         .min_w_0()
                         .mono()
                         .truncate()
-                        .child(row.table.to_string()),
+                        .child(dialect.called(&row.table.schema, &row.table.table)),
                 )
                 .children(row.cells.iter().map(|cell| cell_text(cell, palette)))
                 .child(

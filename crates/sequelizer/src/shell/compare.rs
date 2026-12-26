@@ -179,7 +179,10 @@ impl CompareView {
     /// line.
     pub(super) fn title(&self) -> String {
         match &self.what {
-            What::Table { schema, name } => format!("{schema}.{name}"),
+            What::Table { schema, name } => {
+                let [here, _] = &self.sides;
+                here.saved.engine.dialect().called(schema, name)
+            }
             What::Query(sql) => {
                 let line = sql.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
                 let line = line.trim();

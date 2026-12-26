@@ -4,6 +4,7 @@ use std::error::Error as StdError;
 use std::io;
 
 use sequelizer_engine::ConnectProblem;
+use sequelizer_net::from_io;
 
 use crate::Error;
 
@@ -66,22 +67,6 @@ fn from_chain(error: &(dyn StdError + 'static)) -> ConnectProblem {
         next = error.source();
     }
     ConnectProblem::Other
-}
-
-pub(crate) fn from_io(error: &io::Error) -> ConnectProblem {
-    match error.kind() {
-        io::ErrorKind::TimedOut => ConnectProblem::TimedOut,
-        io::ErrorKind::ConnectionRefused
-        | io::ErrorKind::ConnectionReset
-        | io::ErrorKind::ConnectionAborted
-        | io::ErrorKind::NetworkUnreachable
-        | io::ErrorKind::HostUnreachable
-        | io::ErrorKind::AddrNotAvailable => ConnectProblem::Unreachable,
-        // A failed name lookup has no kind of its own; the resolver's
-        // message is the only sign.
-        _ if error.to_string().contains("lookup address") => ConnectProblem::UnknownHost,
-        _ => ConnectProblem::Other,
-    }
 }
 
 #[cfg(test)]

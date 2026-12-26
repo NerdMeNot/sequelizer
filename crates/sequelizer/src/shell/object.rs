@@ -18,9 +18,9 @@ use gpui::{
 };
 use sequelizer_context::Name;
 use sequelizer_engine::{
-    Calls, FunctionDetails, IndexDetails, IndexKind, MatviewDetails, ObjectDetails, ObjectKind,
-    SequenceInfo, TriggerDetails, TriggerState, TypeDetails, TypeShape, ViewColumn, ViewDetails,
-    Volatility,
+    Calls, Dialect, EventDetails, FunctionDetails, IndexDetails, IndexKind, MatviewDetails,
+    ObjectDetails, ObjectKind, SearchPath, SequenceInfo, TriggerDetails, TriggerState, TypeDetails,
+    TypeShape, ViewColumn, ViewDetails, Volatility,
 };
 
 use super::explorer::first_rows;
@@ -143,6 +143,8 @@ pub(super) struct Opened<'a> {
 pub(super) struct ObjectView {
     focus: FocusHandle,
     schema: SharedString,
+    /// How it is called: its schema first, or not.
+    dialect: Dialect,
     name: SharedString,
     kind: ObjectKind,
     grid: Option<Entity<ResultGrid>>,
@@ -188,6 +190,11 @@ impl ObjectView {
         self.kind
     }
 
+    #[cfg(all(test, feature = "server-tests"))]
+    pub(super) const fn is_shown(&self) -> bool {
+        matches!(self.read, Read::Ready(_))
+    }
+
     pub(super) fn new(opened: Opened<'_>, cx: &mut Context<Self>) -> Self {
         let Opened {
             schema,
@@ -206,6 +213,7 @@ impl ObjectView {
             focus: cx.focus_handle(),
             // The view's own copies, for its header and its reads.
             schema: SharedString::from(schema.to_owned()),
+            dialect: Dialect::default(),
             name: SharedString::from(name.to_owned()),
             kind,
             grid,
@@ -231,6 +239,7 @@ impl ObjectView {
     /// Reads the object on `connection`; what shows now stays until it
     /// comes.
     pub(super) fn load(&mut self, connection: &Connection, cx: &mut Context<Self>) {
+        self.dialect = connection.capabilities().dialect;
         let reading = connection.object(&self.schema, &self.name, self.kind);
         let task = cx.spawn(async move |view, cx| {
             let read = reading.await;
@@ -334,6 +343,7 @@ impl ObjectView {
             return None;
         };
         let asked = Asked {
+            dialect: object.dialect(),
             schema: &self.schema,
             name: &self.name,
             has_rows: self.tabbed(),
@@ -358,7 +368,9 @@ impl ObjectView {
     /// view's tabs.
     fn header(&self, screen: Option<&Screen>, palette: &Palette, cx: &Context<Self>) -> Div {
         let title = screen.map_or_else(|| self.name.to_string(), |s| s.title.clone());
-        let title = if self.kind == ObjectKind::Sequence {
+        let title = if self.dialect.is_mysql() {
+            title
+        } else if self.kind == ObjectKind::Sequence {
             format!("{title} in {}", self.schema)
         } else {
             format!("{}.{title}", self.schema)
@@ -722,6 +734,7 @@ enum Does {
 
 /// What the screen was opened for, besides what was read.
 struct Asked<'a> {
+    dialect: Dialect,
     schema: &'a str,
     name: &'a str,
     /// It holds rows a query can start from.
@@ -738,6 +751,7 @@ fn screen(object: &ObjectRead, asked: &Asked<'_>) -> Screen {
         ObjectDetails::Type(found) => type_screen(object, found, asked),
         ObjectDetails::Trigger(found) => trigger_screen(object, found, asked),
         ObjectDetails::Index(found) => index_screen(object, found, asked),
+        ObjectDetails::Event(found) => event_screen(found, asked),
     }
 }
 
@@ -752,6 +766,7 @@ fn source_text(object: &ObjectRead) -> Option<String> {
         }
         ObjectDetails::Trigger(found) => Some(object.replace_trigger(found).trim_end().to_owned()),
         ObjectDetails::Index(found) => Some(index_sql(found)),
+        ObjectDetails::Event(found) => Some(found.statement.trim_end().to_owned()),
         ObjectDetails::Sequences(_) | ObjectDetails::Type(_) => None,
     }
 }
@@ -771,7 +786,7 @@ fn query_it(asked: &Asked<'_>) -> Option<Action> {
         label: "Query it".to_owned(),
         icon: Icon::Code,
         at: At::Head,
-        does: Does::Sql(first_rows(asked.schema, asked.name)),
+        does: Does::Sql(first_rows(asked.dialect, asked.schema, asked.name)),
     })
 }
 
@@ -980,8 +995,11 @@ fn matview_screen(object: &ObjectRead, view: &MatviewDetails, asked: &Asked<'_>)
 }
 
 /// "plpgsql · STABLE · SECURITY DEFINER · returns void".
-fn function_subtitle(function: &FunctionDetails) -> String {
+fn function_subtitle(function: &FunctionDetails, dialect: Dialect) -> String {
+    let its_own = dialect.is_mysql();
     let volatility = match function.volatility {
+        Volatility::Immutable if its_own => "DETERMINISTIC",
+        _ if its_own => "NOT DETERMINISTIC",
         Volatility::Immutable => "IMMUTABLE",
         Volatility::Stable => "STABLE",
         Volatility::Volatile => "VOLATILE",
@@ -991,7 +1009,12 @@ fn function_subtitle(function: &FunctionDetails) -> String {
         subtitle.insert(0, function.kind.to_string());
     }
     if function.security_definer {
-        subtitle.push("SECURITY DEFINER".to_owned());
+        let definer = if its_own {
+            "SQL SECURITY DEFINER"
+        } else {
+            "SECURITY DEFINER"
+        };
+        subtitle.push(definer.to_owned());
     }
     if let Some(returns) = &function.returns {
         subtitle.push(format!("returns {returns}"));
@@ -999,9 +1022,10 @@ fn function_subtitle(function: &FunctionDetails) -> String {
     subtitle.join(" · ")
 }
 
-/// Who may call it.
-fn executable_by(function: &FunctionDetails) -> Fact {
-    if function.public_execute {
+/// Who may call it, where that is known.
+fn executable_by(function: &FunctionDetails) -> Option<Fact> {
+    let named = function.executable_by.as_ref()?;
+    Some(if function.public_execute {
         fact(
             "Executable by",
             "PUBLIC (the default)".to_owned(),
@@ -1011,20 +1035,33 @@ fn executable_by(function: &FunctionDetails) -> Fact {
                 Tone::Plain
             },
         )
-    } else if function.executable_by.is_empty() {
+    } else if named.is_empty() {
         fact("Executable by", "its owner only".to_owned(), Tone::Plain)
     } else {
-        fact(
-            "Executable by",
-            function.executable_by.join(", "),
-            Tone::Plain,
-        )
+        fact("Executable by", named.join(", "), Tone::Plain)
+    })
+}
+
+/// Where it looks for the names it uses, where that is anybody's to turn.
+fn looks_in(function: &FunctionDetails) -> Option<Fact> {
+    match &function.search_path {
+        SearchPath::Own => None,
+        SearchPath::Fixed(path) => Some(fact("search_path", path.to_string(), Tone::Plain)),
+        SearchPath::Callers => {
+            let tone = if function.security_definer {
+                Tone::Warning
+            } else {
+                Tone::Plain
+            };
+            Some(fact("search_path", "not set".to_owned(), tone))
+        }
     }
 }
 
 /// What the server counted of its calls.
-fn calls_text(calls: Calls) -> String {
-    match calls {
+fn calls_text(calls: Calls) -> Option<String> {
+    Some(match calls {
+        Calls::Unknown => return None,
         Calls::NotTracked => "not counted: track_functions is off for it".to_owned(),
         Calls::Counted { calls: 0, .. } => "none since statistics began".to_owned(),
         Calls::Counted { calls, total_ms } => format!(
@@ -1034,14 +1071,12 @@ fn calls_text(calls: Calls) -> String {
                 total_ms.max(0.) / 1_000.
             ))
         ),
-    }
+    })
 }
 
 fn function_screen(object: &ObjectRead, function: &FunctionDetails) -> Screen {
-    let subtitle = function_subtitle(function);
-    let risky = function.security_definer && function.search_path.is_none();
-    let executable = executable_by(function);
-    let calls = calls_text(function.calls);
+    let subtitle = function_subtitle(function, object.dialect());
+    let risky = function.security_definer && function.search_path == SearchPath::Callers;
     let callout = risky.then(|| {
         let who = if function.owner_superuser {
             "a superuser"
@@ -1101,23 +1136,10 @@ fn function_screen(object: &ObjectRead, function: &FunctionDetails) -> Screen {
             .is_some()
             .then(|| fact("Is", subtitle.clone(), Tone::Plain))
             .into_iter()
-            .chain([
-                fact("Owner", owner, Tone::Plain),
-                executable,
-                match &function.search_path {
-                    Some(path) => fact("search_path", path.to_string(), Tone::Plain),
-                    None => fact(
-                        "search_path",
-                        "not set".to_owned(),
-                        if function.security_definer {
-                            Tone::Warning
-                        } else {
-                            Tone::Plain
-                        },
-                    ),
-                },
-                fact("Calls", calls, Tone::Plain),
-            ])
+            .chain((!owner.is_empty()).then(|| fact("Owner", owner, Tone::Plain)))
+            .chain(executable_by(function))
+            .chain(looks_in(function))
+            .chain(calls_text(function.calls).map(|calls| fact("Calls", calls, Tone::Plain)))
             .collect(),
         subtitle,
         // The page's own copy.
@@ -1495,7 +1517,7 @@ fn trigger_screen(object: &ObjectRead, found: &TriggerDetails, asked: &Asked<'_>
             .then(|| fact("Runs", trigger.when.to_string(), Tone::Plain))
             .into_iter()
             .chain([
-                fact("On", format!("{}.{}", asked.schema, found.on), Tone::Plain),
+                fact("On", said_on(asked, &found.on), Tone::Plain),
                 fact("Calls", trigger.calls.to_string(), Tone::Plain),
                 fact("State", state.to_owned(), tone),
             ])
@@ -1506,6 +1528,14 @@ fn trigger_screen(object: &ObjectRead, found: &TriggerDetails, asked: &Asked<'_>
             open_in_query(source, At::Head),
         ],
     }
+}
+
+/// The table something is on, with its schema where there are some.
+fn said_on(asked: &Asked<'_>, on: &str) -> String {
+    if asked.dialect.is_mysql() {
+        return on.to_owned();
+    }
+    format!("{}.{on}", asked.schema)
 }
 
 /// Opens the table something is on.
@@ -1519,6 +1549,62 @@ fn open_table(asked: &Asked<'_>, on: &str, kind: ObjectKind) -> Action {
             name: on.into(),
             kind,
         },
+    }
+}
+
+/// What the server runs by itself: when, whether it does, and what.
+fn event_screen(found: &EventDetails, asked: &Asked<'_>) -> Screen {
+    let source = found.statement.trim_end();
+    let (state, tone) = if found.enabled {
+        ("on", Tone::Plain)
+    } else {
+        ("off: it doesn’t run", Tone::Warning)
+    };
+    let stopped = found.enabled && !found.scheduler;
+    let turn_on = Action {
+        label: "Write the fix".to_owned(),
+        icon: Icon::Code,
+        at: At::Note,
+        does: Does::Sql("SET GLOBAL event_scheduler = ON;".to_owned()),
+    };
+    Screen {
+        title: asked.name.to_owned(),
+        subtitle: format!("Runs {}", found.schedule),
+        // The page's own copy.
+        comment: found.comment.clone(),
+        main: Main::Code {
+            lines: source.lines().count(),
+        },
+        // Beside a comment, when it runs goes with the facts.
+        facts: found
+            .comment
+            .is_some()
+            .then(|| fact("Runs", found.schedule.to_string(), Tone::Plain))
+            .into_iter()
+            .chain([
+                fact("State", state.to_owned(), tone),
+                fact(
+                    "Last ran",
+                    found.last_run.as_deref().unwrap_or("not yet").to_owned(),
+                    Tone::Plain,
+                ),
+                fact("Owner", found.owner.to_string(), Tone::Plain),
+            ])
+            .collect(),
+        callout: stopped.then(|| {
+            (
+                "The server isn’t running its events".to_owned(),
+                "This one is on, but the event scheduler is off, so none of them run. Turning \
+                 it on counts for the whole server, until it restarts: its configuration has \
+                 to say so too."
+                    .to_owned(),
+            )
+        }),
+        actions: stopped
+            .then_some(turn_on)
+            .into_iter()
+            .chain([open_in_query(source.to_owned(), At::Head)])
+            .collect(),
     }
 }
 
@@ -1599,6 +1685,7 @@ const fn kind_word(kind: ObjectKind) -> &'static str {
         ObjectKind::Sequence => "Sequences",
         ObjectKind::Trigger => "A trigger",
         ObjectKind::Index => "An index",
+        ObjectKind::Event => "An event",
         _ => "A type",
     }
 }

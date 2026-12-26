@@ -161,8 +161,8 @@ impl Questions {
             .as_ref()
             .map_or_else(|| "New question".to_owned(), |kept| kept.name.to_string());
         let said = format!(
-            "From {}.{}. It shows as you build.",
-            built.schema, built.table
+            "From {}. It shows as you build.",
+            self.source.dialect.called(&built.schema, &built.table)
         );
         let blanks = &open.sheet.asks.blanks;
         div()
@@ -246,7 +246,7 @@ impl Questions {
             _ => "Join a table".into(),
         };
         build_row("From", palette)
-            .child(chip(palette).child(format!("{}.{}", built.schema, built.table)))
+            .child(chip(palette).child(self.source.dialect.called(&built.schema, &built.table)))
             .children(built.joins.iter().enumerate().map(|(at, join)| {
                 chip(palette).child(join.table.to_string()).child(
                     without(("join-out", at), palette).on_click(cx.listener(

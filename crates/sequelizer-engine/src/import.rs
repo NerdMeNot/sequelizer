@@ -769,6 +769,59 @@ impl Report {
     }
 }
 
+/// What came of the records so far.
+#[derive(Debug, Default)]
+pub struct Tally {
+    pub report: Report,
+    /// The place of the last record refused, for runs of them.
+    last: Option<u64>,
+}
+
+impl Tally {
+    /// Sets the file's record at `at` aside.
+    pub fn refuse(&mut self, at: u64, rejected: Rejected) {
+        self.report.failed += 1;
+        let next = self.last.is_some_and(|last| last + 1 == at);
+        match self.report.runs.last_mut() {
+            Some(run) if next => run.1 = rejected.line,
+            _ => self.report.runs.push((rejected.line, rejected.line)),
+        }
+        self.last = Some(at);
+        let same = |kind: &&mut (Box<str>, Option<usize>, u64)| {
+            kind.0 == rejected.code && kind.1 == rejected.column
+        };
+        match self.report.kinds.iter_mut().find(same) {
+            Some(kind) => kind.2 += 1,
+            // The code is told with the record too.
+            None => self
+                .report
+                .kinds
+                .push((rejected.code.clone(), rejected.column, 1)),
+        }
+        if self.report.rejected.len() < SHOWN {
+            self.report.rejected.push(rejected);
+        }
+    }
+
+    #[must_use]
+    pub fn done(mut self) -> Report {
+        self.report
+            .kinds
+            .sort_by(|a, b| (b.2, &a.0, a.1).cmp(&(a.2, &b.0, b.1)));
+        self.report
+    }
+}
+
+/// The columns of the key among a record's values.
+#[must_use]
+pub fn key_of<'v, T>(plan: &Plan<'_>, values: &'v [T]) -> Vec<&'v T> {
+    plan.key
+        .iter()
+        .filter_map(|key| plan.columns.iter().position(|c| *c.name == **key))
+        .filter_map(|at| values.get(at))
+        .collect()
+}
+
 /// How the import ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Imported {

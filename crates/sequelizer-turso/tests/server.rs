@@ -616,12 +616,12 @@ fn plans_are_told_and_a_timed_change_is_undone() {
     assert_eq!(&*plan.steps[1].plain.does, "Look up orders");
     let plan = turso.explain("DELETE FROM orders", Explain::Run).unwrap();
     assert!(plan.writes && plan.execution_ms.is_some());
-    assert_eq!(plan.steps[0].actual.as_ref().map(|a| a.rows), Some(3_000.0));
+    assert_eq!(plan.steps[0].actual.and_then(|a| a.rows), Some(3_000.0));
     assert_eq!(one(turso, "SELECT count(*) FROM orders"), "3000");
     turso.run("BEGIN").unwrap();
     assert!(turso.explain("DELETE FROM orders", Explain::Run).is_err());
     let plan = turso.explain("SELECT * FROM tags", Explain::Run).unwrap();
-    assert_eq!(plan.steps[0].actual.as_ref().map(|a| a.rows), Some(2.0));
+    assert_eq!(plan.steps[0].actual.and_then(|a| a.rows), Some(2.0));
     assert_eq!(turso.transaction(), Transaction::Open);
     turso.run("ROLLBACK").unwrap();
 }

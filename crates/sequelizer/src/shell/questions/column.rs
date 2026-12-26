@@ -172,7 +172,7 @@ impl Questions {
             let mut groups: Vec<Group> = own
                 .into_iter()
                 .chain(joined)
-                .map(|(table, place)| self.group(table.name.to_string(), table, &place, cx))
+                .map(|(table, place)| self.group(self.called(table), table, &place, cx))
                 .collect();
             for (table, join) in base.into_iter().flat_map(|base| self.references(base)) {
                 if !built.joins.contains(&join) {
@@ -198,7 +198,7 @@ impl Questions {
             .map(|read| {
                 // The place's own copy of the query's name for it.
                 let place = Place::Handle(read.handle.clone());
-                self.group(read.table.name.to_string(), read.table, &place, cx)
+                self.group(self.called(read.table), read.table, &place, cx)
             })
             .collect();
         if role == Role::Broken {
@@ -226,6 +226,11 @@ impl Questions {
             }
         }
         groups
+    }
+
+    fn called(&self, table: &Table) -> String {
+        let name = &table.name;
+        self.source.dialect.called(&name.schema, &name.table)
     }
 
     /// The tables `from` refers to, and the step to each.

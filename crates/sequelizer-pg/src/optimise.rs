@@ -99,26 +99,6 @@ const COLUMN_FACTS: &str = "SELECT a.attrelid, a.attname::text,
 const PREPARED: &str = "SELECT p.name, pg_catalog.cardinality(p.parameter_types)
      FROM pg_catalog.pg_prepared_statements p WHERE p.name LIKE 'sequelizer\\_optimise\\_%'";
 
-/// Why a change can't be tried.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum CantTry {
-    /// The query is given something no column says the values of: these
-    /// parameters.
-    #[error("only you know what {} stands for in it", named(.0))]
-    NoValues(Box<[u32]>),
-    #[error("the query changes rows, so it isn\u{2019}t run to be timed")]
-    Writes,
-    #[error("the query calls {0}, which acts on the server")]
-    Acts(Box<str>),
-    /// Rows changed since the oldest transaction still open keep the
-    /// server from using a new index in the transaction that made it.
-    #[error(
-        "{0} has rows that changed a moment ago, and the server won\u{2019}t use a new index \
-         for them yet: vacuum it there, then try again"
-    )]
-    TooFresh(Box<str>),
-}
-
 /// Whether `sql` begins as something with a plan does, after its comments.
 fn can_plan(sql: &str) -> bool {
     let mut sql = sql.trim_start_matches(|c: char| c.is_whitespace() || c == '(');
@@ -144,17 +124,13 @@ fn can_plan(sql: &str) -> bool {
     .any(|verb| word.eq_ignore_ascii_case(verb))
 }
 
-/// `$1 and $3`.
-fn named(parameters: &[u32]) -> String {
-    let named: Vec<String> = parameters.iter().map(|n| format!("${n}")).collect();
-    named.join(" and ")
-}
-
 /// A statement to plan, prepared under a name of its own.
 struct Asked<'a> {
     statement: &'a Statement,
     name: String,
 }
+
+pub use sequelizer_engine::optimise::CantTry;
 
 /// The name an index is made with: `orders_customer_id_placed_at_idx`, cut
 /// to what the server keeps.

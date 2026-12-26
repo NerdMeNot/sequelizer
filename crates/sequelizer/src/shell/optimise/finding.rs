@@ -5,12 +5,13 @@ use gpui::{
     AnyElement, Context, Div, IntoElement, ParentElement, Styled, div, prelude::*, px, relative,
     rgb,
 };
+use sequelizer_engine::Dialect;
 use sequelizer_engine::optimise::{Facts, Finding, Helped, Made, NewIndex, Tried, What, time_said};
-use sequelizer_pg::optimise::{change_sql, undo_sql};
 
 use super::page::{card_head, label, page};
 use super::{ForQuery, Optimise, OptimiseEvent};
 use crate::assets::Icon;
+use crate::db::change_sql;
 use crate::shell::flat::{card, nothing};
 use crate::shell::plan::whole;
 use crate::sideways::across;
@@ -96,7 +97,9 @@ impl Optimise {
                 if let Some(helped) = helped.filter(|helped| !tried && helped.now_ms > 0.) {
                     body.push(figures(helped, palette).into_any_element());
                 }
-                body.extend(query.map(|query| query_card(finding, facts, &query.sql, palette)));
+                body.extend(query.map(|query| {
+                    query_card((finding, facts), self.dialect(), &query.sql, palette)
+                }));
                 body.push(costs(index, finding, facts, palette).into_any_element());
             }
             What::Hidden { helped, .. } => {
@@ -134,10 +137,9 @@ impl Optimise {
         let Some((finding, facts)) = self.case(key) else {
             return;
         };
-        let Some(sql) = change_sql(finding) else {
+        let Some((sql, undo)) = change_sql(self.dialect(), finding) else {
             return;
         };
-        let undo = undo_sql(finding);
         let tried = self.outcome(key).and_then(|outcome| {
             let tried = outcome.tried()?;
             Some((outcome.on.as_ref(), tried))
@@ -308,7 +310,12 @@ pub(super) fn figure(
 }
 
 /// The query, and how many rows it reads for those it returns.
-fn query_card(finding: &Finding, facts: &Facts, sql: &str, palette: &Palette) -> AnyElement {
+fn query_card(
+    (finding, facts): (&Finding, &Facts),
+    dialect: Dialect,
+    sql: &str,
+    palette: &Palette,
+) -> AnyElement {
     let rows = facts
         .table(&finding.schema, &finding.table)
         .map(|table| table.rows);
@@ -331,14 +338,13 @@ fn query_card(finding: &Finding, facts: &Facts, sql: &str, palette: &Palette) ->
             .child(bar("Needs", kept, rows, palette.ok, palette))
     });
     card(palette)
-        .child(sql_block(sql, palette))
+        .child(sql_block(dialect, sql, palette))
         .children(bars)
         .into_any_element()
 }
 
 /// SQL on its card, scrolled sideways where a line is long.
-pub(super) fn sql_block(sql: &str, palette: &Palette) -> AnyElement {
-    let dialect = sequelizer_sql::Dialect::Postgres;
+pub(super) fn sql_block(dialect: Dialect, sql: &str, palette: &Palette) -> AnyElement {
     let more = sql.lines().count().saturating_sub(LINES);
     across(
         "optimise-sql",

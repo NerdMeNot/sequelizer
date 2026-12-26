@@ -155,7 +155,7 @@ impl Word {
                 TokenKind::Comment
                     if before
                         .get(t.range.clone())
-                        .is_some_and(|c| c.starts_with("--")) =>
+                        .is_some_and(|c| !c.starts_with("/*")) =>
                 {
                     return None;
                 }
@@ -254,6 +254,24 @@ pub fn quote_name(name: &str) -> Cow<'_, str> {
 #[must_use]
 pub fn quote_name_in(dialect: Dialect, name: &str) -> Cow<'_, str> {
     rules(dialect).quote_name(name)
+}
+
+/// Whether `schema` stands for nothing `dialect` would know: its home,
+/// where that is only what Sequelizer calls the connection's database.
+pub(crate) fn is_left_out(dialect: Dialect, schema: &str) -> bool {
+    !rules(dialect).writes.home && schema == dialect.home_schema()
+}
+
+/// A table as `dialect` must see it written: with its schema, but where
+/// that is only what Sequelizer calls the connection's database.
+#[must_use]
+pub fn path_in(dialect: Dialect, table: &Name) -> String {
+    let name = quote_name_in(dialect, &table.table);
+    if is_left_out(dialect, &table.schema) {
+        name.into_owned()
+    } else {
+        format!("{}.{name}", quote_name_in(dialect, &table.schema))
+    }
 }
 
 #[derive(Debug)]

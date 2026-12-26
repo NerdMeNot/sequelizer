@@ -881,11 +881,12 @@ impl Finder {
     ) -> Option<(Icon, String, SharedString)> {
         let explorer = self.explorer.read(cx);
         let (listing, catalog) = (explorer.listing(), explorer.catalog());
+        let dialect = explorer.dialect();
         let object = |at: usize| {
             let object = listing.objects().get(at)?;
             let schema = listing.schema_at(object.schema)?;
             let (mark, _) = kind_mark(object.kind, palette);
-            let name = format!("{}.{}", schema.name, object.name);
+            let name = dialect.called(&schema.name, &object.name);
             Some((mark, name, object.kind))
         };
         // Drawn text owns its words, so each line's are copied here: a
@@ -903,7 +904,8 @@ impl Finder {
             Line::Column { table, column } => {
                 let table = catalog?.tables().get(*table)?;
                 let column = &table.columns.get(*column)?.name;
-                let name = format!("{}.{}.{column}", table.name.schema, table.name.table);
+                let table = dialect.called(&table.name.schema, &table.name.table);
+                let name = format!("{table}.{column}");
                 (Icon::Table, name, "Column".into())
             }
             Line::Command(at) => {
@@ -937,7 +939,8 @@ impl Finder {
             Line::Elsewhere(at) => {
                 let (place, schema, table) = self.elsewhere.found.get(*at)?;
                 let place = self.places.get(*place)?;
-                let name = format!("{schema}.{table} on {}", place.saved.environment.name);
+                let table = dialect.called(schema, table);
+                let name = format!("{table} on {}", place.saved.environment.name);
                 let does = if place.window {
                     "Shows its window"
                 } else {

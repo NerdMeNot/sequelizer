@@ -6,13 +6,12 @@ use gpui::{
     prelude::*, px, relative, rgb,
 };
 use sequelizer_engine::optimise::{Facts, Finding, Trial, TrialStep, Tried, What, time_said};
-use sequelizer_pg::optimise::create_index_sql;
 
 use super::given::{Then, missing};
 use super::ground::{connect, ground};
 use super::{Optimise, OptimiseEvent};
 use crate::assets::Icon;
-use crate::db::Connection;
+use crate::db::{Connection, trial_index_sql};
 use crate::io::Io;
 use crate::shell::flat::card;
 use crate::theme::Palette;
@@ -184,8 +183,7 @@ impl Optimise {
         };
         trial.query.given = self.given(key);
         let opening = connect(&ground, place, cx);
-        let sql = create_index_sql(&trial.schema, &trial.table, &trial.index);
-        let sql = sql.replace(" CONCURRENTLY", "");
+        let sql = trial_index_sql(self.dialect(), &trial.schema, &trial.table, &trial.index);
         let others = trial.others.len();
         let on = ground.name.clone(); // a cheap shared string
         let task = cx.spawn(async move |view, cx| {

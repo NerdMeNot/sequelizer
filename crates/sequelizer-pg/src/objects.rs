@@ -205,22 +205,30 @@ const TYPES: &str = concat!(
 /// it is off, extensions' own left out; its publications and how many
 /// tables each sends; its subscriptions; and the servers its foreign
 /// tables are on. Any login may read them all.
-const IN_DATABASE: &str = concat!(
-    "SELECT x.extname, x.extversion, 'extension'
+///
+/// How many is counted from the catalog: PostgreSQL's own view of them
+/// (`pg_publication_tables`) opens each table, and fails, ending the
+/// person's transaction with it, when another session drops one meanwhile.
+macro_rules! in_database {
+    ($in_its_schemas:expr) => {
+        concat!(
+            "SELECT x.extname, x.extversion, 'extension'
      FROM pg_catalog.pg_extension x
      UNION ALL
      SELECT e.evtname, e.evtevent || CASE WHEN e.evtenabled = 'D' THEN ', off' ELSE '' END,
             'event_trigger'
      FROM pg_catalog.pg_event_trigger e
      WHERE ",
-    own!("e.oid", "pg_catalog.pg_event_trigger"),
-    "
+            own!("e.oid", "pg_catalog.pg_event_trigger"),
+            "
      UNION ALL
      SELECT p.pubname,
             CASE WHEN p.puballtables THEN 'all tables' ELSE (
-                SELECT pg_catalog.count(*) || CASE WHEN pg_catalog.count(*) = 1
-                                                   THEN ' table' ELSE ' tables' END
-                FROM pg_catalog.pg_publication_tables t WHERE t.pubname = p.pubname) END,
+                SELECT sent.n || CASE WHEN sent.n = 1 THEN ' table' ELSE ' tables' END
+                FROM (SELECT (SELECT pg_catalog.count(*) FROM pg_catalog.pg_publication_rel r
+                              WHERE r.prpubid = p.oid)",
+            $in_its_schemas,
+            " AS n) sent) END,
             'publication'
      FROM pg_catalog.pg_publication p
      UNION ALL
@@ -232,6 +240,22 @@ const IN_DATABASE: &str = concat!(
      SELECT v.srvname, w.fdwname, 'foreign_server'
      FROM pg_catalog.pg_foreign_server v
      JOIN pg_catalog.pg_foreign_data_wrapper w ON w.oid = v.srvfdw"
+        )
+    };
+}
+
+/// `PostgreSQL` 14 publishes tables one by one.
+const IN_DATABASE_14: &str = in_database!("");
+
+/// Since 15 a publication may be of whole schemas.
+const IN_DATABASE: &str = in_database!(
+    " + (SELECT pg_catalog.count(*)
+         FROM pg_catalog.pg_publication_namespace pn
+         JOIN pg_catalog.pg_class t ON t.relnamespace = pn.pnnspid
+         WHERE pn.pnpubid = p.oid AND t.relkind IN ('r', 'p') AND t.relpersistence = 'p'
+           AND NOT t.relispartition
+           AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_publication_rel r
+                           WHERE r.prpubid = p.oid AND r.prrelid = t.oid))"
 );
 
 /// One relation's columns, by name, in their order; the kinds whose
@@ -342,6 +366,11 @@ impl Server {
 
     /// Every schema this login may use and the objects in them.
     pub async fn objects(&self) -> Result<Listing> {
+        let in_database = if self.version.major < 15 {
+            IN_DATABASE_14
+        } else {
+            IN_DATABASE
+        };
         let (schemas, relations, routines, triggers, indexes, types, in_database) = tokio::try_join!(
             self.listing_query(SCHEMAS),
             self.listing_query(RELATIONS),
@@ -349,7 +378,7 @@ impl Server {
             self.listing_query(TRIGGERS),
             self.listing_query(INDEXES),
             self.listing_query(TYPES),
-            self.listing_query(IN_DATABASE),
+            self.listing_query(in_database),
         )?;
         let schemas = schemas
             .iter()

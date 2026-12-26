@@ -98,15 +98,17 @@ impl Family {
             .unwrap_or(type_name)
             .trim()
             .to_ascii_lowercase();
+        // MySQL's: `int unsigned zerofill`.
+        let base = base.split_once(" unsigned").map_or(&*base, |(of, _)| of);
         if base.ends_with("[]") {
             return Self::Other;
         }
-        match base.as_str() {
+        match base {
             "smallint" | "integer" | "bigint" | "int" | "int2" | "int4" | "int8" | "numeric"
             | "decimal" | "real" | "double precision" | "float4" | "float8" | "money" | "oid"
             | "double" | "float" | "tinyint" | "hugeint" | "utinyint" | "usmallint"
             | "uinteger" | "ubigint" | "uhugeint" | "bignum" | "number" | "mediumint"
-            | "unsigned big int" => Self::Number,
+            | "unsigned big int" | "year" => Self::Number,
             "timestamp with time zone"
             | "timestamp without time zone"
             | "timestamp"
@@ -118,7 +120,11 @@ impl Family {
             | "date" => Self::Time,
             "text" | "character varying" | "varchar" | "character" | "char" | "bpchar"
             | "nchar" | "nvarchar" | "varying character" | "native character" | "clob"
-            | "string" | "citext" | "name" | "uuid" | "inet" | "cidr" => Self::Text,
+            | "string" | "citext" | "name" | "uuid" | "inet" | "cidr" | "tinytext"
+            | "mediumtext" | "longtext" | "inet4" | "inet6" => Self::Text,
+            // As MySQL writes one, its values with it; other engines' are
+            // types of their own.
+            "enum" | "set" if type_name.starts_with(['e', 's']) => Self::Text,
             "boolean" | "bool" => Self::Boolean,
             "json" | "jsonb" => Self::Json,
             _ => Self::Other,

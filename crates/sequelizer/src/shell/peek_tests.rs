@@ -63,6 +63,7 @@ fn grid(cx: &mut TestAppContext, keyed: bool) -> Entity<ResultGrid> {
     ]);
     let table = keyed.then(|| {
         let source = TableSource {
+            dialect: sequelizer_engine::Dialect::Postgres,
             schema: "shop".into(),
             name: "orders".into(),
             key: RowKey {

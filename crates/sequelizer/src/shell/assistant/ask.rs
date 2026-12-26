@@ -1157,8 +1157,13 @@ impl Assistant {
         Some((nothing.why.said(), nothing.next.clone()))
     }
 
+    /// A table's name as people read it.
+    pub(super) fn name_of(&self, table: &sequelizer_context::Table) -> String {
+        self.dialect().called(&table.name.schema, &table.name.table)
+    }
+
     /// The SQL dialect answers are drawn in: the connection's own.
-    pub(super) fn dialect(&self) -> sequelizer_sql::Dialect {
+    pub(in crate::shell) fn dialect(&self) -> sequelizer_sql::Dialect {
         self.place
             .as_ref()
             .map_or_else(sequelizer_sql::Dialect::default, |place| {

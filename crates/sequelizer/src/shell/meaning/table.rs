@@ -620,7 +620,9 @@ impl TableMeaning {
         let owner = self.owner.read(cx);
         let (table, used, _) = owner.used_here(&self.name)?;
         let comments = meaning::comments(table, &used);
-        if comments.is_empty() || !owner.place.comments {
+        let can = owner.place.comments
+            && (comments.kind == TableKind::Table || owner.place.dialect.comments_on_views());
+        if comments.is_empty() || !can {
             return None;
         }
         Some(

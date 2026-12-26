@@ -18,7 +18,9 @@ pub(crate) fn chunks(dialect: Dialect, text: &str) -> Vec<Range<usize>> {
     // How many of the body's opening keywords have just been read.
     let mut matched = 0_usize;
     // Whether the statement so far allows a body (`CREATE TRIGGER` for SQLite).
-    let mut armed = body.after.is_none();
+    let mut armed = body.after.is_empty();
+    // Whether the last word was an `END` inside a body.
+    let mut ended = false;
     for token in tokens(dialect, text) {
         let word = text.get(token.range.clone()).unwrap_or("");
         let keyword = |w: &str| token.kind == TokenKind::Keyword && word.eq_ignore_ascii_case(w);
@@ -28,19 +30,32 @@ pub(crate) fn chunks(dialect: Dialect, text: &str) -> Vec<Range<usize>> {
                 out.push(start..token.range.start);
                 start = token.range.end;
                 matched = 0;
-                armed = body.after.is_none();
+                armed = body.after.is_empty();
+                ended = false;
             }
             // Only keywords open or close a body.
-            kind if kind != TokenKind::Keyword => matched = 0,
+            kind if kind != TokenKind::Keyword => {
+                matched = 0;
+                ended = false;
+            }
+            // `END IF` closes what opened nothing here, and `END CASE` is
+            // over already.
+            _ if ended && body.blocks.iter().any(|w| keyword(w)) => {
+                depth += 1;
+                ended = false;
+            }
+            _ if ended && !body.blocks.is_empty() && keyword("case") => ended = false,
             _ if depth > 0 => {
-                if keyword("case") {
+                let nests = !body.blocks.is_empty() && keyword("begin");
+                ended = keyword("end");
+                if keyword("case") || nests {
                     depth += 1;
-                } else if keyword("end") {
+                } else if ended {
                     depth -= 1;
                 }
             }
             _ => {
-                armed = armed || body.after.is_some_and(keyword);
+                armed = armed || body.after.iter().any(|w| keyword(w));
                 let opens = |n: usize| body.open.get(n).is_some_and(|w| keyword(w));
                 matched = if !armed {
                     0
@@ -146,7 +161,7 @@ pub fn changes_structure(dialect: Dialect, statement: &str) -> bool {
 }
 
 /// Whether `statement` looks like it changes rows: it starts with INSERT,
-/// UPDATE, DELETE or MERGE, or is a WITH holding one. Comments and strings
+/// UPDATE, DELETE, MERGE or REPLACE, or is a WITH holding one. Comments and strings
 /// are skipped. A hint for what to offer, never a safety check: the server
 /// decides what a statement is before anything runs.
 #[must_use]
@@ -159,7 +174,11 @@ pub fn changes_rows(dialect: Dialect, statement: &str) -> bool {
         Some(first) if first.eq_ignore_ascii_case("with") => {
             keywords.any(|word| VERBS.iter().any(|verb| word.eq_ignore_ascii_case(verb)))
         }
-        Some(first) => VERBS.iter().any(|verb| first.eq_ignore_ascii_case(verb)),
+        // `REPLACE INTO`; past the first word it is a function's name.
+        Some(first) => {
+            let mut verbs = VERBS.iter().chain(&["replace"]);
+            verbs.any(|verb| first.eq_ignore_ascii_case(verb))
+        }
         None => false,
     }
 }

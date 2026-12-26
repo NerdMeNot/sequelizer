@@ -11,6 +11,7 @@ use sequelizer_engine::optimise::{Finding, What, span_said, time_said};
 use super::finding::sql_block;
 use super::{Counts, ForQuery, Found, Got, Optimise, OptimiseEvent, Page};
 use crate::assets::Icon;
+use crate::db::{Counting, counting};
 use crate::motion::Refresh;
 use crate::shell::flat::{card, nothing};
 use crate::theme::Palette;
@@ -18,14 +19,6 @@ use crate::theme::size::{HAIR, ICON, PAGE, RADIUS_SMALL, S1, S2, S3, S4, S6, TIG
 use crate::theme::ty::Type as _;
 use crate::ui::{Button, Kind, icon, tip};
 use crate::{sql_text, units};
-
-/// What turns the statistics on, in two steps.
-const SETUP: &str = "-- 1. In the settings of the server, then restart it:\n\
-                     --    shared_preload_libraries = 'pg_stat_statements'\n\
-                     -- 2. In this database:\n\
-                     CREATE EXTENSION pg_stat_statements;";
-const CREATE: &str = "-- The server is ready to count them: this turns it on here.\n\
-                      CREATE EXTENSION pg_stat_statements;";
 
 /// The queries named on the bar, and the least of it one is named for.
 const NAMED: usize = 4;
@@ -147,7 +140,7 @@ impl Optimise {
             }
         };
         if found.counts != Counts::Yes && !self.without {
-            return Self::set_up(found.counts, palette, cx);
+            return self.set_up(found.counts, palette, cx);
         }
         let said = match (found.counts, &self.reading) {
             (_, Some(_)) => "Reading again\u{2026}".to_owned(),
@@ -182,8 +175,7 @@ impl Optimise {
             let (title, said) = if self.aside.is_empty() {
                 (
                     "Nothing worth changing",
-                    "Its queries go straight to the rows they need, its indexes are read, and no \
-                     table is full of dead rows.",
+                    "Its queries go straight to the rows they need, and its indexes are read.",
                 )
             } else {
                 (
@@ -432,13 +424,23 @@ impl Optimise {
     }
 
     /// The server doesn't count its queries: how to have it do so.
-    fn set_up(counts: Counts, palette: &Palette, cx: &Context<Self>) -> AnyElement {
-        let sql = if counts == Counts::NotCreated {
-            CREATE
-        } else {
-            SETUP
-        };
-        let dialect = sequelizer_sql::Dialect::Postgres;
+    fn set_up(&self, counts: Counts, palette: &Palette, cx: &Context<Self>) -> AnyElement {
+        let dialect = self.dialect();
+        let login = self.place.as_ref().map(|place| place.connection.user());
+        let Counting {
+            why,
+            sql,
+            note,
+            without,
+        } = counting(
+            dialect,
+            counts == Counts::NotCreated,
+            login.unwrap_or_default(),
+        );
+        let lines = sql_text::lines(&sql, dialect, 8, palette);
+        // Each button's own.
+        let sql = SharedString::from(sql);
+        let copied = sql.clone();
         div()
             .size_full()
             .flex()
@@ -455,15 +457,8 @@ impl Optimise {
                             .heading()
                             .child("This server doesn\u{2019}t keep query statistics"),
                     )
-                    .child(div().text_color(rgb(palette.muted)).child(
-                        "PostgreSQL can count how often each query runs and how long it takes. \
-                         Optimise needs that to find the slow ones.",
-                    ))
-                    .child(
-                        card(palette)
-                            .p(px(S4))
-                            .children(sql_text::lines(sql, dialect, 8, palette)),
-                    )
+                    .child(div().text_color(rgb(palette.muted)).child(why))
+                    .child(card(palette).p(px(S4)).children(lines))
                     .child(
                         div()
                             .flex()
@@ -475,11 +470,9 @@ impl Optimise {
                                     .render(palette)
                                     .on_click(cx.listener(move |_, _, _, cx| {
                                         cx.emit(OptimiseEvent::Open(Box::new(ForQuery {
-                                            sql: sql.to_owned(),
+                                            sql: sql.to_string(),
                                             title: "Query statistics".into(),
-                                            note: "A superuser runs this. Come back to Optimise \
-                                                   once the server has counted for a while."
-                                                .into(),
+                                            note: note.into(),
                                             table: None,
                                             makes: None,
                                             rewrites: None,
@@ -495,7 +488,7 @@ impl Optimise {
                                 .render(palette)
                                 .on_click(move |_, _, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(
-                                        sql.to_owned(),
+                                        copied.to_string(),
                                     ));
                                 }),
                             ),
@@ -508,7 +501,7 @@ impl Optimise {
                             .flex()
                             .gap(px(S1))
                             .text_color(rgb(palette.muted))
-                            .child("Unused indexes and tables to vacuum are found without it.")
+                            .child(without)
                             .child(
                                 div()
                                     .id("optimise-without")
@@ -603,7 +596,7 @@ impl Optimise {
         };
         // An entity handle is a cheap reference.
         let check = self.answer_check.clone().into_any_element();
-        let sql = card(palette).child(sql_block(&answer.slow.sql, palette));
+        let sql = card(palette).child(sql_block(self.dialect(), &answer.slow.sql, palette));
         page(
             "optimise-answer",
             // A cheap shared string.

@@ -8,7 +8,8 @@ server is touched.
 
     python3 scripts/eval/ask.py --store <base.db> [--runs 3] [--only 5,7]
         [--model anthropic/claude-sonnet-5-5] [--jobs 2] [--unasked]
-        [--flights <saved connection>] [--lake | --sqlite | --turso] [--log <file>]
+        [--flights <saved connection>] [--log <file>]
+        [--lake | --sqlite | --turso | --mysql | --mariadb]
         [--app <another build, to compare with>]
 
 For each question and run, the app starts in the background on a copy of
@@ -28,6 +29,9 @@ With --sqlite, of a SQLite file of them (target/eval/sqz_demo.sqlite), which
 has no comments and no second schema (audit.events is audit_events).
 With --turso, of that file's rows on a libSQL server of its own, in Docker on
 5531 while it runs; it asks for no token, so none is kept anywhere.
+With --mysql or --mariadb, of a database sqz_demo holding them, made once on
+the MySQL 8.4 or MariaDB 11.8 test server (scripts/test-mysql.sh); it has no
+second schema either, and its times are DATETIMEs in UTC.
 """
 
 import argparse
@@ -149,6 +153,73 @@ def ready_sqlite():
     db.commit()
     db.close()
     making.rename(LITE)
+
+
+# The test servers' containers and ports, and how each is connected to: MySQL
+# takes a password only over TLS.
+MYSQLS = {"mysql": ("sequelizer-mysql-8.4", "mysql", 5584, "require"),
+          "mariadb": ("sequelizer-mariadb-11.8", "mariadb", 5618, "off")}
+MYSQL_TYPES = {"bigint": "BIGINT", "integer": "INT", "timestamp with time zone": "DATETIME", "text": "VARCHAR(200)"}
+
+
+def mysql(engine, sql, database=None):
+    """Runs `sql` with the server's own client, rows as tab-separated text."""
+    container, client, _, _ = MYSQLS[engine]
+    return subprocess.run(
+        ["docker", "exec", "-i", "-e", "MYSQL_PWD=" + os.environ.get("SQZ_EVAL_PASSWORD", "sqz"), container, client,
+         "-uroot", "--batch", "--skip-column-names", "--default-character-set=utf8mb4",
+         "--init-command=SET time_zone = '+00:00'"] + ([database] if database else []),
+        input=sql, capture_output=True, text=True, timeout=120)
+
+
+def ready_mysql(engine):
+    """Makes the demo database on that server, unless it is there."""
+    there = mysql(engine, "SHOW DATABASES LIKE 'sqz_demo'")
+    if there.returncode != 0:
+        sys.exit(f"the {engine} test server doesn't answer: {there.stderr.strip()}")
+    if there.stdout.strip():
+        return
+    script = ["CREATE DATABASE sqz_demo;", "USE sqz_demo;"]
+    for theirs, ours in LITE_TABLES.items():
+        columns = [line.split("\t") for line in psql(
+            "SELECT attname, format_type(atttypid, atttypmod), attnotnull, col_description(attrelid, attnum) "
+            f"FROM pg_attribute WHERE attrelid = '{theirs}'::regclass AND attnum > 0 AND NOT attisdropped "
+            "ORDER BY attnum").splitlines()]
+        rules = psql("SELECT pg_get_constraintdef(oid) FROM pg_constraint "
+                     f"WHERE conrelid = '{theirs}'::regclass AND contype IN ('p', 'f') ORDER BY contype DESC")
+        # MySQL wants the key a foreign key points at written out.
+        rules = [re.sub(r"REFERENCES (?:public\.)?(\w+)(?:\(\w+\))?", r"REFERENCES \1 (id)", rule)
+                 for rule in rules.splitlines()]
+        lines = [f'`{name}` {MYSQL_TYPES.get(kind, kind.replace("character", "CHAR"))}'
+                 + (" NOT NULL" if needed == "t" else "") + (f" COMMENT {text_of(said)}" if said else "")
+                 for name, kind, needed, said in columns] + rules
+        script.append(f"CREATE TABLE {ours} ({', '.join(lines)});")
+        shown = [f'to_char("{name}" AT TIME ZONE \'UTC\', \'YYYY-MM-DD HH24:MI:SS\')'
+                 if kind.startswith("timestamp") else f'"{name}"' for name, kind, _, _ in columns]
+        rows = [["NULL" if cell == "\\N" else text_of(cell) for cell in row] for row in csv.reader(io.StringIO(psql(
+            f"COPY (SELECT {', '.join(shown)} FROM {theirs}) TO STDOUT (FORMAT csv, NULL '\\N')")))]
+        for at in range(0, len(rows), 1000):
+            values = ", ".join(f"({', '.join(row)})" for row in rows[at:at + 1000])
+            script.append(f"INSERT INTO {ours} VALUES {values};")
+        script.append(f"ANALYZE TABLE {ours};")
+    made = mysql(engine, "\n".join(script))
+    if made.returncode != 0:
+        # One cut short is never asked of.
+        mysql(engine, "DROP DATABASE IF EXISTS sqz_demo")
+        sys.exit(f"the demo couldn't be made: {made.stderr.strip()}")
+
+
+def text_of(said):
+    """A text as SQL says it."""
+    return "'" + said.replace("\\", "\\\\").replace("'", "''") + "'"
+
+
+def mysql_rows_of(engine, sql):
+    """The rows `sql` returns on that server, or the error."""
+    done = mysql(engine, sql, "sqz_demo")
+    if done.returncode != 0:
+        return None, done.stderr.strip()
+    return [["" if cell == "NULL" else cell for cell in line.split("\t")] for line in done.stdout.splitlines()], None
 
 
 def ready_turso():
@@ -324,8 +395,12 @@ def ask(q, base, model, timeout, app, unasked, saved, on):
                SEQUELIZER_DEV_PG="127.0.0.1:5517:postgres:sqz_demo:off",
                SEQUELIZER_DEV_PASSWORD=os.environ.get("SQZ_EVAL_PASSWORD", "sqz"),
                SEQUELIZER_DEV_ENV="staging", SEQUELIZER_DEV_AI_ACCESS="read",
-               SEQUELIZER_DEV_ASSIST="1", SEQUELIZER_DEV_ASK=q["question"],
+               SEQUELIZER_DEV_CONVERSE="1", SEQUELIZER_DEV_ASK=q["question"],
                SEQUELIZER_DEV_ASK_RUN="1")
+    if on in MYSQLS:
+        _, _, port, tls = MYSQLS[on]
+        env["SEQUELIZER_DEV_ENGINE"] = on
+        env["SEQUELIZER_DEV_PG"] = f"127.0.0.1:{port}:root:sqz_demo:{tls}"
     if saved:
         # As its owner has it: their login, what is known, what the AI may do.
         for name in ("PG", "PASSWORD", "ENV", "AI_ACCESS"):
@@ -400,7 +475,9 @@ def score(q, seen, database, on):
     golden, error = rows_of(q["golden"], database)
     if error:
         return False, f"the golden failed: {error}"
-    reads = {"lake": lake_rows_of, "sqlite": sqlite_rows_of, "turso": sqlite_rows_of}.get(on, lambda sql: rows_of(sql, database))
+    reads = {"lake": lake_rows_of, "sqlite": sqlite_rows_of, "turso": sqlite_rows_of,
+             "mysql": lambda sql: mysql_rows_of("mysql", sql),
+             "mariadb": lambda sql: mysql_rows_of("mariadb", sql)}.get(on, lambda sql: rows_of(sql, database))
     actual, error = reads(ran)
     if error:
         return False, f"its query failed here: {error}"
@@ -427,11 +504,16 @@ def main():
                         help="ask questions.tsv of a SQLite file holding the demo database's rows")
     parser.add_argument("--turso", action="store_true",
                         help="ask questions.tsv of a libSQL server holding the demo database's rows")
+    parser.add_argument("--mysql", action="store_true",
+                        help="ask questions.tsv of the MySQL 8.4 test server holding the demo database's rows")
+    parser.add_argument("--mariadb", action="store_true",
+                        help="ask questions.tsv of the MariaDB 11.8 test server holding the demo database's rows")
     parser.add_argument("--log", help="write each question's query and answer to this file")
     args = parser.parse_args()
-    if sum(map(bool, (args.lake, args.sqlite, args.turso, args.flights))) > 1:
-        parser.error("--lake, --sqlite, --turso and --flights are asked one at a time")
-    on = "lake" if args.lake else "sqlite" if args.sqlite else "turso" if args.turso else None
+    others = [name for name in ("lake", "sqlite", "turso", "mysql", "mariadb") if getattr(args, name)]
+    if len(others) + bool(args.flights) > 1:
+        parser.error("--lake, --sqlite, --turso, --mysql, --mariadb and --flights are asked one at a time")
+    on = others[0] if others else None
     only = {int(n) for n in args.only.split(",") if n.strip()}
     asked = questions(only, Path(__file__).with_name("flights.tsv") if args.flights else QUESTIONS)
     database = "flights" if args.flights else "sqz_demo"
@@ -441,6 +523,8 @@ def main():
         ready_lake()
     if args.sqlite or args.turso:
         ready_sqlite()
+    if on in MYSQLS:
+        ready_mysql(on)
     if args.turso:
         atexit.register(stop_turso)
         ready_turso()

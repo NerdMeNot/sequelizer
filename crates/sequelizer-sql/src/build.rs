@@ -5,6 +5,7 @@ use sequelizer_engine::filter::{Family, Test};
 use sequelizer_engine::question::{Against, Built, Col, Holds, Joined, Measure, Only, Sum};
 
 use crate::blanks::numbered;
+use crate::complete::is_left_out;
 use crate::dialect::{Rules, rules};
 use crate::{Dialect, quote_name_in};
 
@@ -145,7 +146,7 @@ fn apart<'n>(names: impl Iterator<Item = &'n str>) -> Vec<String> {
 
 fn path(dialect: Dialect, schema: &str, table: &str) -> String {
     let table = quote_name_in(dialect, table);
-    if schema.is_empty() {
+    if schema.is_empty() || is_left_out(dialect, schema) {
         table.into_owned()
     } else {
         format!("{}.{table}", quote_name_in(dialect, schema))
@@ -222,7 +223,7 @@ pub fn condition(dialect: Dialect, column: &str, only: &Only) -> Option<String> 
             Test::Equals(v) => format!("{column} = {}", value(v)),
             // An empty one isn't it either: `<>` would lose those rows
             // without a word.
-            Test::NotEquals(v) => format!("{column} IS DISTINCT FROM {}", value(v)),
+            Test::NotEquals(v) => (rules.writes.differs)(column, &value(v)),
             Test::Above(v) => format!("{column} > {}", value(v)),
             Test::Below(v) => format!("{column} < {}", value(v)),
             Test::AtLeast(v) => format!("{column} >= {}", value(v)),

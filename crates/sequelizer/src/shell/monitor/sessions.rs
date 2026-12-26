@@ -7,7 +7,6 @@ use gpui::{
 };
 use sequelizer_engine::monitor::{Now, Which};
 use sequelizer_engine::sessions::{Session, State};
-use sequelizer_sql::Dialect;
 
 use super::now::why;
 use super::{Monitor, MonitorEvent, one_line, waiting_on};
@@ -265,14 +264,14 @@ impl Monitor {
             .as_deref()
             .filter(|sql| session.state != State::Hidden && !sql.trim().is_empty())
             .map(|sql| {
-                let laid = sequelizer_sql::lay_out(Dialect::Postgres, sql);
+                let laid = sequelizer_sql::lay_out(self.dialect(), sql);
                 div()
                     .p(px(S3))
                     .rounded(px(RADIUS))
                     .bg(rgb(palette.stripe))
                     .overflow_hidden()
                     .children(
-                        sql_text::lines(&laid, Dialect::Postgres, LINES, palette)
+                        sql_text::lines(&laid, self.dialect(), LINES, palette)
                             .into_iter()
                             .map(Styled::whitespace_normal),
                     )

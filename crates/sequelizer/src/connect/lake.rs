@@ -153,11 +153,14 @@ impl Form {
 
     /// The engine, picked from its chip.
     pub(super) fn pick_engine(&mut self, engine: Engine, cx: &mut Context<Self>) {
-        self.soon = None;
         if self.engine != engine {
             self.engine = engine;
             self.url.update(cx, |field, cx| {
                 field.set_placeholder(address_hint(engine));
+                cx.notify();
+            });
+            self.port.update(cx, |field, cx| {
+                field.set_placeholder(engine.default_port().to_string());
                 cx.notify();
             });
             self.file_hint(cx);
@@ -435,6 +438,8 @@ impl Form {
 pub(super) const fn address_hint(engine: Engine) -> &'static str {
     match engine {
         Engine::DuckLake => "ducklake:postgres:host=… dbname=…",
+        Engine::MySql => "mysql://user@host:3306/database",
+        Engine::MariaDb => "mariadb://user@host:3306/database",
         _ => "postgres://user@host:5432/database",
     }
 }

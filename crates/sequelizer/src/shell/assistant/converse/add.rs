@@ -253,11 +253,12 @@ impl ConverseView {
         let finding = self.finding.as_ref()?;
         let found = self.found(cx);
         let none = found.is_empty();
+        let dialect = self.assistant.read(cx).dialect();
         let mut group = "";
         let rows = found.into_iter().enumerate().flat_map(|(at, one)| {
             let heading = (one.group() != group).then(|| list_heading(one.group(), palette));
             group = one.group();
-            let row = row(at, &one, at == finding.at, palette)
+            let row = row(at, &one, at == finding.at, dialect, palette)
                 .on_click(cx.listener(move |view, _, window, cx| view.add(&one, window, cx)));
             heading
                 .map(IntoElement::into_any_element)
@@ -310,12 +311,18 @@ impl ConverseView {
     }
 }
 
-fn row(at: usize, found: &Found, on: bool, palette: &Palette) -> Stateful<gpui::Div> {
+fn row(
+    at: usize,
+    found: &Found,
+    on: bool,
+    dialect: sequelizer_sql::Dialect,
+    palette: &Palette,
+) -> Stateful<gpui::Div> {
     let (mark, ink, name) = match found {
         Found::Table(name) => (
             Icon::Table,
             palette.kinds.table,
-            SharedString::from(name.to_string()),
+            SharedString::from(dialect.said(name).to_owned()),
         ),
         // Cheap shared strings.
         Found::Question(_, name) => (Icon::Question, palette.muted, name.clone()),

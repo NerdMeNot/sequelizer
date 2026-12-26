@@ -2713,6 +2713,74 @@ async fn listing_never_ends_a_transaction_while_functions_come_and_go() {
         .unwrap();
 }
 
+/// Published tables coming and going meanwhile don't end it either; and
+/// how many are published is still counted, those of a whole schema too.
+#[tokio::test]
+async fn listing_never_ends_a_transaction_while_published_tables_come_and_go() {
+    use sequelizer_engine::ObjectKind;
+
+    let db = admin().await;
+    let gone = "DROP PUBLICATION IF EXISTS churned; DROP PUBLICATION IF EXISTS churned_whole;
+                DROP SCHEMA IF EXISTS sqz_published CASCADE;";
+    db.batch_execute(gone).await.unwrap();
+    db.batch_execute("CREATE SCHEMA sqz_published; CREATE PUBLICATION churned;")
+        .await
+        .unwrap();
+    let churning = (0..4).map(|n| {
+        tokio::spawn(async move {
+            let db = admin().await;
+            loop {
+                db.batch_execute(&format!(
+                    "CREATE TABLE sqz_published.t{n} (id int PRIMARY KEY);
+                     ALTER PUBLICATION churned ADD TABLE sqz_published.t{n};"
+                ))
+                .await
+                .unwrap();
+                db.batch_execute(&format!("DROP TABLE sqz_published.t{n}"))
+                    .await
+                    .unwrap();
+            }
+        })
+    });
+    let churning: Vec<_> = churning.collect();
+    let mut server = server().await;
+    server.run("BEGIN", 10).await.unwrap();
+    for read in 0..150 {
+        if let Err(error) = server.objects().await {
+            panic!("read {read}: {error:?}");
+        }
+    }
+    server.run("ROLLBACK", 10).await.unwrap();
+    for churn in churning {
+        churn.abort();
+        // Stopped on purpose: how it ended says nothing.
+        churn.await.ok();
+    }
+    db.batch_execute(
+        "CREATE TABLE sqz_published.a (id int PRIMARY KEY);
+         CREATE TABLE sqz_published.b (id int PRIMARY KEY);",
+    )
+    .await
+    .unwrap();
+    let whole = server.version() >= Version::new(15, 0);
+    if whole {
+        db.batch_execute("CREATE PUBLICATION churned_whole FOR TABLES IN SCHEMA sqz_published")
+            .await
+            .unwrap();
+    }
+    let listing = server.objects().await.unwrap();
+    db.batch_execute(gone).await.unwrap();
+    let said = |name: &str| {
+        let all = listing.in_database(ObjectKind::Publication);
+        let found = all.iter().find(|o| &*o.name == name);
+        found.and_then(|o| o.detail.as_deref())
+    };
+    // The last tables made may or may not have been dropped again.
+    assert!(said("churned").is_some_and(|said| said.contains(" table")));
+    let in_schema = said("churned_whole").and_then(|said| said.split(' ').next()?.parse().ok());
+    assert_eq!(in_schema.is_some_and(|n: u32| n >= 2), whole);
+}
+
 /// A table read while its index, constraint and trigger are dropped
 /// doesn't fail on what went, as the listing doesn't.
 #[tokio::test]
@@ -3209,7 +3277,7 @@ async fn a_materialized_view_says_whether_it_can_refresh_concurrently(server: &S
 // A part of `other_kinds_details_come_back_in_one_go`, which runs it.
 #[cfg(test)]
 async fn a_functions_details_say_who_may_run_it_and_how(server: &Server) {
-    use sequelizer_engine::{Calls, ObjectDetails, ObjectKind, Volatility};
+    use sequelizer_engine::{Calls, ObjectDetails, ObjectKind, SearchPath, Volatility};
 
     let read = async |name: &str| {
         let Some(ObjectDetails::Function(f)) = server
@@ -3227,7 +3295,7 @@ async fn a_functions_details_say_who_may_run_it_and_how(server: &Server) {
     assert_eq!(refund.volatility, Volatility::Volatile);
     assert!(refund.security_definer && refund.owner_superuser && refund.public_execute);
     assert_eq!(refund.returns.as_deref(), Some("void"));
-    assert_eq!(refund.search_path, None);
+    assert_eq!(refund.search_path, SearchPath::Callers);
     assert!(
         refund
             .source
@@ -3241,8 +3309,8 @@ async fn a_functions_details_say_who_may_run_it_and_how(server: &Server) {
     let twice = read("twice(n integer)").await;
     assert_eq!(twice.volatility, Volatility::Immutable);
     assert!(!twice.security_definer && !twice.public_execute);
-    assert_eq!(&*twice.executable_by, ["sqz_kinds_agent".into()]);
-    assert_eq!(twice.search_path.as_deref(), Some("pg_catalog"));
+    assert_eq!(twice.executable_by, Some(vec!["sqz_kinds_agent".into()]));
+    assert_eq!(twice.search_path, SearchPath::Fixed("pg_catalog".into()));
     assert_eq!(
         server
             .object("sqz_kinds", "twice(bigint)", ObjectKind::Function)

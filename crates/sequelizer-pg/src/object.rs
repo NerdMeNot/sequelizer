@@ -9,8 +9,8 @@
 
 use sequelizer_engine::{
     Calls, Exposure, FunctionDetails, IndexDetails, MatviewDetails, ObjectDetails, ObjectKind,
-    SequenceInfo, Similar, TriggerDetails, TypeDetails, TypeShape, ViewColumn, ViewDetails,
-    Volatility,
+    SearchPath, SequenceInfo, Similar, TriggerDetails, TypeDetails, TypeShape, ViewColumn,
+    ViewDetails, Volatility,
 };
 use tokio_postgres::Row;
 use tokio_postgres::types::{ToSql, Type};
@@ -566,8 +566,10 @@ fn read_function(row: &Row) -> Result<ObjectDetails> {
         comment: row.try_get::<_, Option<&str>>(8)?.map(Into::into),
         source: row.try_get::<_, Option<&str>>(9)?.map(Into::into),
         public_execute: row.try_get(10)?,
-        executable_by: executable_by.into_iter().map(Into::into).collect(),
-        search_path: row.try_get::<_, Option<&str>>(12)?.map(Into::into),
+        executable_by: Some(executable_by.into_iter().map(Into::into).collect()),
+        search_path: row
+            .try_get::<_, Option<&str>>(12)?
+            .map_or(SearchPath::Callers, |path| SearchPath::Fixed(path.into())),
         calls,
     }))
 }

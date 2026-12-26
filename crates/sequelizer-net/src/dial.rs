@@ -36,6 +36,17 @@ pub enum DialError {
     Ssh(SshFailure),
 }
 
+impl std::fmt::Display for DialError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Network(error) => error.fmt(f),
+            Self::Ssh(failure) => f.write_str(&failure.message),
+        }
+    }
+}
+
+impl std::error::Error for DialError {}
+
 impl Dialer {
     /// Built from a copy of the dialer (an address, or a channel handle and
     /// an `Arc`), so the future borrows nothing: a cancel outlives its handle.
@@ -113,6 +124,6 @@ async fn within<T>(timeout: Duration, work: impl Future<Output = io::Result<T>>)
         .unwrap_or_else(|_| Err(timed_out()))
 }
 
-fn timed_out() -> io::Error {
+pub(crate) fn timed_out() -> io::Error {
     io::Error::new(io::ErrorKind::TimedOut, "connection timed out")
 }

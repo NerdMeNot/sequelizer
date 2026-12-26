@@ -31,7 +31,6 @@ use sequelizer_engine::{
     AiAccess, Capabilities, Checked, DdlOptions, Dialect, Engine, Listing, ObjectDetails,
     ObjectKind, Route, Script, SshKey, TableDetails, Transaction, TriggerDetails, Version,
 };
-pub use sequelizer_pg::ParsedUrl;
 pub use sequelizer_pg::edit::script;
 pub use sequelizer_pg::owner::Owner;
 
@@ -39,6 +38,7 @@ pub(crate) mod embedded;
 mod error;
 mod inside;
 pub(crate) mod lake;
+mod mysql;
 pub(crate) mod storage;
 
 pub use error::Error;
@@ -117,6 +117,7 @@ pub struct ImportPlan {
     pub create: bool,
     pub key: Vec<Box<str>>,
 }
+use sequelizer_engine::address::ServerAddress;
 use sequelizer_engine::result::{Origin, Outcome, Page};
 pub use sequelizer_engine::rows::{
     CommonValues, Export, Fields, Member, Part, RowKey, RowValue, RowsPlan, TableQuery, TableRows,
@@ -278,6 +279,8 @@ impl Credentials {
 /// travels separately and is dropped once the connection is open.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target {
+    /// The engine of the server there. A lake or a file says its own.
+    pub server: Engine,
     pub host: Box<str>,
     pub port: u16,
     pub user: Box<str>,
@@ -337,6 +340,7 @@ pub enum WholeRows {
     Pg(sequelizer_pg::whole::WholeRows),
     Lake(sequelizer_lake::WholeRows),
     Sqlite(sequelizer_sqlite::WholeRows),
+    MySql(sequelizer_mysql::WholeRows),
 }
 
 impl From<sequelizer_pg::whole::WholeRows> for WholeRows {
@@ -357,24 +361,33 @@ impl From<sequelizer_sqlite::WholeRows> for WholeRows {
     }
 }
 
+impl From<sequelizer_mysql::WholeRows> for WholeRows {
+    fn from(rows: sequelizer_mysql::WholeRows) -> Self {
+        Self::MySql(rows)
+    }
+}
+
 impl WholeRows {
     pub fn len(&self) -> usize {
         match self {
             Self::Pg(rows) => rows.len(),
             Self::Lake(rows) => rows.len(),
             Self::Sqlite(rows) => rows.len(),
+            Self::MySql(rows) => rows.len(),
         }
     }
 
     /// Each row's values in order; `None` is NULL.
     pub fn rows(&self) -> impl Iterator<Item = Vec<Option<&str>>> {
-        let (pg, lake, sqlite) = match self {
-            Self::Pg(rows) => (Some(rows.rows()), None, None),
-            Self::Lake(rows) => (None, Some(rows.rows()), None),
-            Self::Sqlite(rows) => (None, None, Some(rows.rows())),
+        let (pg, mysql, lake, sqlite) = match self {
+            Self::Pg(rows) => (Some(rows.rows()), None, None, None),
+            Self::MySql(rows) => (None, Some(rows.rows()), None, None),
+            Self::Lake(rows) => (None, None, Some(rows.rows()), None),
+            Self::Sqlite(rows) => (None, None, None, Some(rows.rows())),
         };
         let inside = lake.into_iter().flatten();
         let inside = inside.chain(sqlite.into_iter().flatten());
+        let inside = inside.chain(mysql.into_iter().flatten());
         pg.into_iter().flatten().chain(inside)
     }
 }
@@ -599,6 +612,11 @@ pub struct ObjectRead {
 }
 
 impl ObjectRead {
+    /// Whose words its statements are written in.
+    pub const fn dialect(&self) -> Dialect {
+        self.dialect
+    }
+
     pub const fn details(&self) -> &ObjectDetails {
         &self.details
     }
@@ -615,6 +633,9 @@ impl ObjectRead {
             Dialect::Postgres => {
                 sequelizer_pg::ddl::replace_view(&self.schema, &self.name, definition)
             }
+            Dialect::MySql | Dialect::MariaDb => {
+                sequelizer_mysql::table::replace_view(&self.schema, &self.name, definition)
+            }
         }
     }
 
@@ -626,7 +647,14 @@ impl ObjectRead {
                 &found.trigger.name,
                 &found.trigger.statement,
             ),
-            _ => sequelizer_pg::ddl::replace_trigger(&self.schema, found),
+            Dialect::MySql | Dialect::MariaDb => sequelizer_mysql::table::replace_trigger(
+                &self.schema,
+                &found.trigger.name,
+                &found.trigger.statement,
+            ),
+            Dialect::Postgres | Dialect::DuckDb => {
+                sequelizer_pg::ddl::replace_trigger(&self.schema, found)
+            }
         }
     }
 
@@ -689,6 +717,7 @@ pub fn json_path(dialect: Dialect, column: &str, path: &[sequelizer_engine::json
         Dialect::DuckDb => sequelizer_lake::table::json_path(column, path),
         Dialect::Sqlite => sequelizer_sqlite::table::json_path(column, path),
         Dialect::Postgres => sequelizer_pg::keyset::json_path(column, path),
+        Dialect::MySql | Dialect::MariaDb => sequelizer_mysql::table::json_path(column, path),
     }
 }
 
@@ -699,6 +728,7 @@ pub fn json_at(dialect: Dialect, value: &str, path: &[sequelizer_engine::json::S
         Dialect::DuckDb => sequelizer_lake::table::json_at(value, path),
         Dialect::Sqlite => sequelizer_sqlite::table::json_at(value, path),
         Dialect::Postgres => sequelizer_pg::keyset::json_at(value, path),
+        Dialect::MySql | Dialect::MariaDb => sequelizer_mysql::table::json_at(value, path),
     }
 }
 
@@ -716,6 +746,7 @@ pub const fn type_for(dialect: Dialect, kind: import::Kind) -> &'static str {
         Dialect::DuckDb => sequelizer_lake::import::type_for(kind),
         Dialect::Sqlite => sequelizer_sqlite::import::type_for(kind),
         Dialect::Postgres => sequelizer_pg::import::type_for(kind),
+        Dialect::MySql | Dialect::MariaDb => sequelizer_mysql::import::type_for(kind),
     }
 }
 
@@ -725,6 +756,168 @@ pub fn may_hold(dialect: Dialect, type_name: &str, kind: import::Kind) -> bool {
         Dialect::DuckDb => sequelizer_lake::import::may_hold(type_name, kind),
         Dialect::Sqlite => sequelizer_sqlite::import::may_hold(type_name, kind),
         Dialect::Postgres => sequelizer_pg::import::may_hold(type_name, kind),
+        Dialect::MySql | Dialect::MariaDb => sequelizer_mysql::import::may_hold(type_name, kind),
+    }
+}
+
+/// The first table of an empty database, for the person to change and run.
+pub const fn first_table_sql(dialect: Dialect) -> &'static str {
+    match dialect {
+        Dialect::Postgres => {
+            "CREATE TABLE public.new_table (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    name text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+"
+        }
+        Dialect::Sqlite => {
+            "CREATE TABLE new_table (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+"
+        }
+        // With what a lake can keep too: it has no keys, nor defaults that
+        // are worked out.
+        Dialect::DuckDb => {
+            "CREATE TABLE new_table (
+    id BIGINT NOT NULL,
+    name VARCHAR NOT NULL,
+    created_at TIMESTAMPTZ
+);
+"
+        }
+        Dialect::MySql | Dialect::MariaDb => {
+            "CREATE TABLE new_table (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    name VARCHAR(255) NOT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+"
+        }
+    }
+}
+
+/// The SQL that makes an index a finding asks for, as it is tried: with
+/// nothing about not holding up others, as nobody else sees it.
+pub fn trial_index_sql(
+    dialect: Dialect,
+    schema: &str,
+    table: &str,
+    index: &sequelizer_engine::optimise::NewIndex,
+) -> String {
+    if dialect.is_mysql() {
+        sequelizer_mysql::optimise::create_index_sql(schema, table, index)
+    } else {
+        sequelizer_pg::optimise::create_index_sql(schema, table, index).replace(" CONCURRENTLY", "")
+    }
+}
+
+/// The SQL that makes a finding's change, and what takes it back.
+pub fn change_sql(
+    dialect: Dialect,
+    finding: &sequelizer_engine::optimise::Finding,
+) -> Option<(String, Option<String>)> {
+    if dialect.is_mysql() {
+        use sequelizer_mysql::optimise::{change_sql, undo_sql};
+        Some((change_sql(finding)?, undo_sql(finding)))
+    } else {
+        use sequelizer_pg::optimise::{change_sql, undo_sql};
+        Some((change_sql(finding)?, undo_sql(finding)))
+    }
+}
+
+/// What ends a session, and its transaction with it.
+pub fn end_session_sql(dialect: Dialect, id: i32) -> String {
+    if dialect.is_mysql() {
+        format!("KILL {id}")
+    } else {
+        format!("SELECT pg_terminate_backend({id})")
+    }
+}
+
+/// What an admin runs to let `login` see everything Monitor shows.
+pub fn monitor_grant(dialect: Dialect, login: &str) -> String {
+    if dialect.is_mysql() {
+        sequelizer_mysql::monitor::monitor_grant(login)
+    } else {
+        sequelizer_pg::monitor::monitor_grant(login)
+    }
+}
+
+/// What has a server keep statistics of its queries.
+pub struct Counting {
+    pub why: &'static str,
+    pub sql: String,
+    /// Who runs it, and what then.
+    pub note: &'static str,
+    /// What is found without them.
+    pub without: &'static str,
+}
+
+/// How `login` gets those statistics: `loaded` where the server has what
+/// counts them already.
+pub fn counting(dialect: Dialect, loaded: bool, login: &str) -> Counting {
+    let extension = "CREATE EXTENSION pg_stat_statements;";
+    match (dialect.is_mysql(), loaded) {
+        (true, true) => Counting {
+            why: "The server counts how often each query runs and how long it takes, but this \
+                  login may not read it. Optimise needs that to find the slow ones.",
+            sql: format!(
+                "-- An administrator runs this:\n{}",
+                sequelizer_mysql::monitor::monitor_grant(login)
+            ),
+            note: "An administrator runs this. Come back to Optimise after it.",
+            without: "Repeated and unused indexes are found without it.",
+        },
+        (true, false) => Counting {
+            why: "Its Performance Schema counts how often each query runs and how long it takes, \
+                  and it is off. Optimise needs that to find the slow ones.",
+            sql: "-- In the server's configuration, then restart it:\n\
+                  --    [mysqld]\n\
+                  --    performance_schema = ON\n\
+                  -- Afterwards this says ON:\n\
+                  SHOW GLOBAL VARIABLES LIKE 'performance_schema';"
+                .to_owned(),
+            note: "Whoever runs the server changes its configuration. Come back to Optimise once \
+                   it has counted for a while.",
+            without: "Repeated indexes are found without it.",
+        },
+        (false, loaded) => Counting {
+            why: "PostgreSQL can count how often each query runs and how long it takes. Optimise \
+                  needs that to find the slow ones.",
+            sql: if loaded {
+                format!("-- The server is ready to count them: this turns it on here.\n{extension}")
+            } else {
+                format!(
+                    "-- 1. In the settings of the server, then restart it:\n\
+                     --    shared_preload_libraries = 'pg_stat_statements'\n\
+                     -- 2. In this database:\n{extension}"
+                )
+            },
+            note: "A superuser runs this. Come back to Optimise once the server has counted for a \
+                   while.",
+            without: "Unused indexes and tables to vacuum are found without it.",
+        },
+    }
+}
+
+/// Rows as an `INSERT`, their columns given by name, type and whether
+/// they hold numbers.
+pub fn insert_rows(
+    dialect: Dialect,
+    (schema, table): (&str, &str),
+    columns: &[&sequelizer_engine::result::ResultColumn],
+    rows: &[Vec<Option<&str>>],
+) -> String {
+    if dialect.is_mysql() {
+        let columns: Vec<_> = columns.iter().map(|c| (&*c.name, &*c.type_name)).collect();
+        sequelizer_mysql::table::rows_as_insert(schema, table, &columns, rows)
+    } else {
+        let columns: Vec<_> = columns.iter().map(|c| (&*c.name, c.numeric)).collect();
+        sequelizer_pg::edit::insert_rows(schema, table, &columns, rows)
     }
 }
 
@@ -732,6 +925,7 @@ pub fn may_hold(dialect: Dialect, type_name: &str, kind: import::Kind) -> bool {
 /// pass, and which of its columns are read.
 #[derive(Debug, Clone)]
 pub struct TableSource {
+    pub dialect: Dialect,
     pub schema: Box<str>,
     pub name: Box<str>,
     pub key: RowKey,
@@ -783,6 +977,8 @@ pub enum Shape {
     Pg(Box<sequelizer_pg::table::Table>),
     Lake(Box<sequelizer_lake::table::Table>),
     Sqlite(Box<sequelizer_sqlite::table::Table>),
+    /// And in which of the two dialects.
+    MySql(Dialect, Box<sequelizer_mysql::table::Table>),
 }
 
 impl TableRead {
@@ -792,6 +988,22 @@ impl TableRead {
             Shape::Pg(_) => Dialect::Postgres,
             Shape::Lake(_) => Dialect::DuckDb,
             Shape::Sqlite(_) => Dialect::Sqlite,
+            Shape::MySql(dialect, _) => dialect,
+        }
+    }
+
+    /// The SQL that writes comments of the table and its columns.
+    pub fn comment_on(&self, about: Option<&str>, columns: &[(Box<str>, String)]) -> String {
+        match &self.table {
+            Shape::MySql(_, table) => {
+                sequelizer_mysql::table::comment_on(&self.name, &table.sql, about, columns)
+            }
+            _ => sequelizer_pg::ddl::comment_on(
+                (&self.schema, &self.name),
+                sequelizer_context::TableKind::Table,
+                about,
+                columns,
+            ),
         }
     }
 
@@ -800,6 +1012,7 @@ impl TableRead {
             Shape::Pg(table) => &table.details,
             Shape::Lake(table) => &table.details,
             Shape::Sqlite(table) => &table.details,
+            Shape::MySql(_, table) => &table.details,
         }
     }
 
@@ -813,6 +1026,7 @@ impl TableRead {
                 sequelizer_lake::table::table_ddl(&self.schema, &self.name, table, options)
             }
             Shape::Sqlite(table) => sequelizer_sqlite::table::table_ddl(table, options),
+            Shape::MySql(_, table) => sequelizer_mysql::table::table_ddl(table, options),
         }
     }
 
@@ -856,6 +1070,15 @@ impl TableRead {
                 };
                 sequelizer_sqlite::table::statements(&target, edits).map_err(Error::from)
             }
+            Shape::MySql(_, table) => {
+                let target = sequelizer_mysql::table::Target {
+                    key: table.key.as_ref()?,
+                    schema: &self.schema,
+                    table: &self.name,
+                    types: &types,
+                };
+                sequelizer_mysql::table::statements(&target, edits).map_err(Error::from)
+            }
         })
     }
 
@@ -874,6 +1097,9 @@ impl TableRead {
         match self.table {
             Shape::Sqlite(_) => sequelizer_sqlite::table::drop_index(&self.schema, index),
             Shape::Pg(_) | Shape::Lake(_) => sequelizer_pg::ddl::drop_index(&self.schema, index),
+            Shape::MySql(..) => {
+                sequelizer_mysql::table::drop_index(&self.schema, &self.name, index)
+            }
         }
     }
 
@@ -931,9 +1157,11 @@ impl TableRead {
             // A lake's or a file's: its driver says how rows are found.
             Shape::Lake(table) => table.key.clone()?,
             Shape::Sqlite(table) => table.key.clone()?,
+            Shape::MySql(_, table) => table.key.clone()?,
         };
         // The source's own copies: it outlives this read, page after page.
         Some(TableSource {
+            dialect: self.dialect(),
             schema: self.schema.clone(),
             name: self.name.clone(),
             key,
@@ -947,7 +1175,10 @@ impl TableRead {
 
     /// How the engine is asked what `login` may read, to show the person.
     pub fn privilege_check(&self, login: &str) -> String {
-        sequelizer_pg::column_privilege_check(login, &self.schema, &self.name)
+        match self.table {
+            Shape::MySql(..) => sequelizer_mysql::table::privilege_check(),
+            _ => sequelizer_pg::column_privilege_check(login, &self.schema, &self.name),
+        }
     }
 
     /// The statement that reads only the columns this login may read.
@@ -960,6 +1191,9 @@ impl TableRead {
             }
             Shape::Sqlite(_) => {
                 sequelizer_sqlite::table::columns_sql(&self.schema, &self.name, &columns)
+            }
+            Shape::MySql(..) => {
+                sequelizer_mysql::table::columns_sql(&self.schema, &self.name, &columns)
             }
         }
     }
@@ -1022,7 +1256,7 @@ pub fn test(
         let mut say = move |step| {
             steps.send(step).ok();
         };
-        if target.is_embedded() {
+        if target.has_a_thread() {
             let started = std::time::Instant::now();
             let io = tokio::runtime::Handle::current();
             let testing =
@@ -1042,8 +1276,11 @@ pub fn test(
 }
 
 /// Reads what is typed as an address: a URL, key=value, or an address.
-pub fn read_address(text: &str) -> Result<ParsedUrl, Error> {
-    Ok(sequelizer_pg::read_address(text)?)
+pub fn read_address(text: &str) -> Result<ServerAddress, Error> {
+    match sequelizer_mysql::read_url(text) {
+        Some(read) => Ok(read?),
+        None => Ok(sequelizer_pg::read_address(text)?),
+    }
 }
 
 /// Where older builds kept a second login's password for saved connection
@@ -1214,13 +1451,14 @@ impl Target {
         match (&self.file, &self.lake) {
             (Some(file), _) => file.engine,
             (None, Some(_)) => Engine::DuckLake,
-            (None, None) => Engine::Postgres,
+            (None, None) => self.server,
         }
     }
 
-    /// Whether this program reads it itself, with no server to ask.
-    pub(crate) const fn is_embedded(&self) -> bool {
-        self.file.is_some() || self.lake.is_some()
+    /// Whether it is asked from a thread of its own (`inside`): this
+    /// program reads it itself, or its driver waits for each answer.
+    pub(crate) const fn has_a_thread(&self) -> bool {
+        self.file.is_some() || self.lake.is_some() || self.server.is_mysql()
     }
 
     /// Where it is, in words: its server, or the file it is, or a lake is
@@ -1334,6 +1572,23 @@ impl Read {
         }
     }
 
+    pub(crate) fn mysql_options<'a>(
+        &'a self,
+        target: &'a Target,
+    ) -> sequelizer_mysql::ConnectOptions<'a> {
+        sequelizer_mysql::ConnectOptions {
+            port: target.port,
+            password: self.password.as_deref(),
+            tls: target.tls,
+            tls_files: self.tls.as_ref(),
+            route: target.route.as_ref(),
+            trusted_hosts: &target.trusted_hosts,
+            ssh_passphrase: self.passphrase.as_deref(),
+            ssh_key: self.key_file.as_deref(),
+            ..sequelizer_mysql::ConnectOptions::new(&target.host, &target.user, &target.database)
+        }
+    }
+
     fn options<'a>(&'a self, target: &'a Target) -> ConnectOptions<'a> {
         let options = options(target, self.password.as_deref(), self.passphrase.as_deref());
         let options = match self.key_file.as_deref() {
@@ -1444,8 +1699,8 @@ impl Connection {
         let task = io.spawn(async move {
             // A few queued requests at most: a view waits for each reply.
             let (requests, queue) = mpsc::channel(8);
-            if target.is_embedded() {
-                let engine = target.engine();
+            if target.has_a_thread() {
+                let picked = target.engine();
                 let mut read = Read::of(&target, credentials).await?;
                 let accepted = std::mem::take(&mut read.remember);
                 // The lake's thread has the target; the window keeps the
@@ -1457,7 +1712,11 @@ impl Connection {
                     requests,
                     database,
                     user,
-                    canceller: Stop::Inside(opened.canceller, engine, opened.alias),
+                    canceller: Stop::Inside(
+                        opened.canceller,
+                        opened.engine.unwrap_or(picked),
+                        opened.alias,
+                    ),
                     capabilities: opened.capabilities,
                     served: opened.served,
                     token_changes: opened.token_changes,
@@ -1553,11 +1812,16 @@ impl Connection {
     /// The engine and its version, as people say them: "PostgreSQL 16.4",
     /// `DuckLake 1.1` (the version of the lake's format).
     pub fn engine_said(&self) -> String {
-        let engine = match &self.canceller {
+        format!("{} {}", self.engine().display_name(), self.version)
+    }
+
+    /// The engine that answered: a server says itself whether it is
+    /// `MySQL` or `MariaDB`.
+    pub const fn engine(&self) -> Engine {
+        match &self.canceller {
             Stop::Pg(_) => Engine::Postgres,
             Stop::Inside(_, engine, _) => *engine,
-        };
-        format!("{} {}", engine.display_name(), self.version)
+        }
     }
 
     pub const fn version(&self) -> Version {
@@ -2132,6 +2396,9 @@ impl Connection {
             Dialect::Sqlite => kind
                 .has_rows()
                 .then(|| sequelizer_sqlite::table::open_sql(schema, name)),
+            Dialect::MySql | Dialect::MariaDb => kind
+                .has_rows()
+                .then(|| sequelizer_mysql::table::open_sql(schema, name)),
         }
     }
 
@@ -2403,6 +2670,21 @@ impl Request {
         )
     }
 
+    /// Those only a server has an answer to.
+    const fn is_a_servers(&self) -> bool {
+        matches!(
+            self,
+            Self::Databases { .. }
+                | Self::OwnerOf { .. }
+                | Self::Held { .. }
+                | Self::Now { .. }
+                | Self::Health { .. }
+                | Self::Optimise { .. }
+                | Self::TryIndex { .. }
+                | Self::CompareRewrite { .. }
+        )
+    }
+
     /// Those `answer_statistics` answers.
     const fn is_statistics(&self) -> bool {
         matches!(
@@ -2559,6 +2841,7 @@ pub(crate) mod server_tests {
             .parse()
             .expect("a port number");
         Target {
+            server: super::Engine::Postgres,
             host: "127.0.0.1".into(),
             port,
             user: "postgres".into(),
@@ -2740,6 +3023,7 @@ mod tests {
 
     fn target(route: Option<Route>) -> Target {
         Target {
+            server: sequelizer_engine::Engine::Postgres,
             host: "db".into(),
             port: 5432,
             user: "me".into(),

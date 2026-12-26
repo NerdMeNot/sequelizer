@@ -395,8 +395,8 @@ fn found(plan: &Plan) -> String {
         // Only the whole of it is known.
         PlanKind::Analyzed if !plan.is_weighed() => {
             let took = plan.execution_ms.map_or_else(|| "—".to_owned(), ms);
-            let rows = plan.steps.first().and_then(|top| top.actual);
-            let rows = rows.map_or(0, |top| whole(top.all_rows()));
+            let top = plan.steps.first().and_then(|top| top.actual);
+            let rows = top.and_then(|top| top.all_rows()).map_or(0, whole);
             let done = if plan.writes { "changed" } else { "found" };
             let rows = units::count(rows, "row", "rows");
             format!("Timed as a whole: {took}, {rows} {done}.{undone}")
@@ -498,17 +498,24 @@ fn step_row(shown: &Shown, at: usize, narrow: bool, palette: &Palette) -> Option
     };
     let actual = step.actual.filter(|a| a.loops > 0.0);
     let rows = match (ran, actual) {
-        (true, Some(actual)) => units::count(whole(actual.all_rows()), "row", "rows"),
-        (true, None) => "never ran".to_owned(),
-        (false, _) => format!(
+        (true, Some(actual)) => actual
+            .all_rows()
+            .map(|rows| units::count(whole(rows), "row", "rows")),
+        (true, None) if step.actual.is_some() => Some("never ran".to_owned()),
+        // The engine says nothing of it.
+        (true, None) => None,
+        (false, _) => Some(format!(
             "about {}",
             units::count(whole(step.estimated_rows), "row", "rows")
-        ),
+        )),
     };
     let how = match step.plain.how.as_deref() {
         how if !weighed => how.unwrap_or_default().to_owned(),
-        Some(how) => format!("{how}, {rows}"),
-        None => rows,
+        how => {
+            // Drawn text owns its words.
+            let said: Vec<String> = how.map(str::to_owned).into_iter().chain(rows).collect();
+            said.join(", ")
+        }
     };
     // Rows the planner got badly wrong are why most bad plans are chosen.
     let expected = actual.filter(|_| plan.misjudged(at)).map(|actual| {
@@ -593,9 +600,12 @@ fn as_text(plan: &Plan) -> String {
         };
         let actual = step.actual.map_or_else(String::new, |actual| {
             if actual.loops > 0.0 {
+                let rows = actual
+                    .rows
+                    .map_or_else(String::new, |rows| format!(" rows={rows}"));
                 format!(
-                    " (time={:.3} rows={} loops={})",
-                    actual.total_ms, actual.rows, actual.loops
+                    " (time={:.3}{rows} loops={})",
+                    actual.total_ms, actual.loops
                 )
             } else {
                 " (never executed)".to_owned()
@@ -733,7 +743,7 @@ mod tests {
                 cost: 0.0,
                 estimated_rows: 1.0,
                 actual: Some(Actual {
-                    rows: 1.0,
+                    rows: Some(1.0),
                     loops: 1.0,
                     total_ms: own,
                     processes: 1.0,

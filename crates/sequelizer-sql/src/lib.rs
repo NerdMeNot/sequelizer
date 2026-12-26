@@ -3,7 +3,7 @@
 //! splitting, and ranked completions from a database's
 //! [`sequelizer_context::Catalog`].
 //!
-//! Each dialect (PostgreSQL, SQLite) is data: one set of rules read by the
+//! Each dialect (PostgreSQL's, MySQL's, SQLite's…) is data: one set of rules read by the
 //! one lexer, splitter and completer.
 
 pub mod begin;
@@ -30,7 +30,9 @@ mod whole;
 pub mod why;
 mod word;
 
-pub use complete::{Completion, CompletionKind, Completions, complete, quote_name, quote_name_in};
+pub use complete::{
+    Completion, CompletionKind, Completions, complete, path_in, quote_name, quote_name_in,
+};
 pub use lay_out::lay_out;
 pub use learn::{Learned, LearnedFilter, LearnedJoin, learn};
 pub use lex::{

@@ -24,8 +24,19 @@ use crate::windows::{self, Opening};
 
 /// A saved connection to the file, or the address, at `path`.
 fn saved_file(local: &Local, engine: Engine, path: &str) -> SavedConnection {
+    saved(local, engine, Some(path), ("", 0, "shop", ""))
+}
+
+/// A saved connection to a file, or to a server: its host, port, database
+/// and login.
+pub(super) fn saved(
+    local: &Local,
+    engine: Engine,
+    path: Option<&str>,
+    (host, port, database, user): (&'static str, u16, &'static str, &'static str),
+) -> SavedConnection {
     // Owned: it goes to the store's thread.
-    let path = path.to_owned();
+    let path = path.map(ToOwned::to_owned);
     wait(local.ask(move |store| {
         let environment = store.environments().unwrap().first().unwrap().id;
         store
@@ -34,10 +45,10 @@ fn saved_file(local: &Local, engine: Engine, path: &str) -> SavedConnection {
                 &ConnectionSettings {
                     name: "shop",
                     engine,
-                    host: "",
-                    port: 0,
-                    database: "shop",
-                    user: "",
+                    host,
+                    port,
+                    database,
+                    user,
                     tls: TlsMode::Off,
                     environment,
                     ai_access: AiAccess::Read,
@@ -47,7 +58,7 @@ fn saved_file(local: &Local, engine: Engine, path: &str) -> SavedConnection {
                     password: &PasswordFrom::System,
                     lake: None,
                     keys: None,
-                    file: Some(&path),
+                    file: path.as_deref(),
                 },
             )
             .unwrap();
@@ -103,7 +114,7 @@ fn a_file_is_worked_in(engine: Engine, tables: &[&str], cx: &mut TestAppContext)
     std::fs::remove_dir_all(&folder).ok();
 }
 
-fn is_worked_in(
+pub(super) fn is_worked_in(
     (io, local): (Io, Local),
     (saved, target): (SavedConnection, Target),
     signed_in: fn() -> Credentials,
@@ -111,6 +122,8 @@ fn is_worked_in(
     cx: &mut TestAppContext,
 ) {
     let engine = saved.engine;
+    // A server has screens a file has no use for.
+    let server = engine.is_mysql();
     let made = wait(Connection::open(&io, target.clone(), signed_in())).unwrap();
     for sql in tables {
         wait(made.run(sql, 1)).unwrap();
@@ -121,6 +134,10 @@ fn is_worked_in(
     ))
     .unwrap();
     assert!(made.engine_said().starts_with(engine.display_name()));
+    // The table an empty database offers to start with is one it can make.
+    let first = crate::db::first_table_sql(made.capabilities().dialect);
+    wait(made.run(first.trim_end().trim_end_matches(';'), 1)).unwrap();
+    wait(made.run("DROP TABLE new_table", 1)).unwrap();
 
     // Its rows are changed by their key, as the page read it.
     let table = wait(made.table("main", "orders")).unwrap().unwrap();
@@ -143,7 +160,9 @@ fn is_worked_in(
     // A table with no key is told from others by an id no file has.
     wait(made.run("CREATE TABLE notes (words TEXT)", 1)).unwrap();
     let notes = wait(made.table("main", "notes")).unwrap().unwrap();
-    assert!(notes.source().is_some() && notes.own_key().is_empty());
+    assert_eq!(notes.own_key(), Vec::<Box<str>>::new());
+    // `MySQL` gives a row without a key no id at all.
+    assert_eq!(notes.source().is_some(), !server);
     wait(made.run("DROP TABLE notes", 1)).unwrap();
 
     // The AI's own session sees that at once, and changes nothing.
@@ -183,13 +202,17 @@ fn is_worked_in(
     shell.read_with(cx, |s, cx| {
         assert_eq!(
             s.explorer.read(cx).shown(),
-            ["main.customers", "main.orders"]
+            if server {
+                ["customers", "orders"]
+            } else {
+                ["main.customers", "main.orders"]
+            }
         );
     });
     for (rail, there) in [
         ("rail-questions", true),
-        ("rail-optimise", false),
-        ("rail-monitor", false),
+        ("rail-optimise", server),
+        ("rail-monitor", server),
         ("rail-lake", false),
     ] {
         assert_eq!(cx.debug_bounds(rail).is_some(), there, "{rail}");

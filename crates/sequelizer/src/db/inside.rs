@@ -32,6 +32,7 @@ use sequelizer_engine::{
     Transaction, Version,
 };
 use sequelizer_lake::{Keys, Lake};
+use sequelizer_mysql::MySql;
 use sequelizer_pg::trouble_sql;
 use sequelizer_sqlite::Sqlite;
 use sequelizer_turso::{Address, Turso};
@@ -40,6 +41,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use super::embedded::{Canceller, Session};
 use super::lake::{self, LakeRequest, opened_at};
+use super::mysql;
 use super::storage::SignedIn;
 use super::{
     Drafted, Error, ImportPlan, Kept, Mention, Named, Read, Request, Rows, Shape, Target,
@@ -80,6 +82,10 @@ trait Inside {
     fn trouble(&self) -> Result<Trouble, Error>;
     /// What only a lake is asked.
     fn answer_own(&self, request: LakeRequest);
+    /// What only a server is asked.
+    fn answer_server(&self, request: Request) {
+        no_server(self.name(), request);
+    }
     /// Signs in again to the store its files are in.
     fn renew(&self, keys: &Keys<'_>) -> Result<(), Error>;
 
@@ -377,17 +383,23 @@ browsed!(
 // Between two pages it holds nothing of the connection's.
 browsed!(sequelizer_sqlite::OpenRows<'_>, |_| ());
 browsed!(sequelizer_turso::Rows<'_>, |_| ());
+browsed!(
+    sequelizer_mysql::OpenRows<'_>,
+    sequelizer_mysql::OpenRows::pause
+);
 
 impl Inside for Lake {
     type Rows<'c> = sequelizer_lake::OpenRows<'c>;
 
     fn opened(&self) -> Opened {
         Opened {
+            engine: None,
             alias: self.alias().into(),
             canceller: Canceller::Lake(self.canceller()),
             capabilities: self.capabilities(),
             served: self.is_on_server(),
             token_changes: None,
+            ended: None,
             version: self.version(),
         }
     }
@@ -436,11 +448,13 @@ impl Inside for Sqlite {
 
     fn opened(&self) -> Opened {
         Opened {
+            engine: None,
             alias: self.name().into(),
             canceller: Canceller::Sqlite(self.canceller()),
             capabilities: self.capabilities(),
             served: false,
             token_changes: None,
+            ended: None,
             version: self.version(),
         }
     }
@@ -487,12 +501,14 @@ impl Inside for Turso {
 
     fn opened(&self) -> Opened {
         Opened {
+            engine: None,
             alias: self.name().into(),
             canceller: Canceller::Turso(self.canceller()),
             capabilities: self.capabilities(),
             // It says nothing of who waits on it.
             served: false,
             token_changes: Some(self.can_write()),
+            ended: None,
             version: self.version(),
         }
     }
@@ -537,6 +553,64 @@ impl Inside for Turso {
     );
 }
 
+impl Inside for MySql {
+    type Rows<'c> = sequelizer_mysql::OpenRows<'c>;
+
+    fn opened(&self) -> Opened {
+        Opened {
+            engine: Some(self.engine()),
+            alias: self.name().into(),
+            canceller: Canceller::MySql(self.canceller()),
+            capabilities: self.capabilities(),
+            served: true,
+            token_changes: None,
+            ended: Some(self.ended()),
+            version: self.version(),
+        }
+    }
+
+    fn name(&self) -> &str {
+        Self::name(self)
+    }
+
+    fn run(&self, sql: &str) -> Result<Ran<Self::Rows<'_>>, Error> {
+        Ok(match Self::run(self, sql)? {
+            sequelizer_mysql::Ran::Rows(rows) => Ran::Rows(*rows),
+            sequelizer_mysql::Ran::Done { rows } => Ran::Done { rows },
+        })
+    }
+
+    fn shape(&self, schema: &str, table: &str) -> Result<Option<Shape>, Error> {
+        let table = self.whole_table(schema, table)?;
+        let dialect = self.capabilities().dialect;
+        Ok(table.map(|table| Shape::MySql(dialect, Box::new(table))))
+    }
+
+    fn origins(&self, origins: &[Origin]) -> Result<Vec<Named>, Error> {
+        Ok(Self::origins(self, origins)?)
+    }
+
+    fn trouble(&self) -> Result<Trouble, Error> {
+        Ok(Self::trouble(self, super::WAITED)?)
+    }
+
+    fn answer_own(&self, request: LakeRequest) {
+        request.refuse();
+    }
+
+    fn answer_server(&self, request: Request) {
+        mysql::answer(self, request);
+    }
+
+    /// Its files are the server's own.
+    fn renew(&self, _: &Keys<'_>) -> Result<(), Error> {
+        Ok(())
+    }
+
+    same_by_name!();
+    tables_by_name!(Self, identity);
+}
+
 /// The database on a server that `target` says, over `io`.
 fn on_server(io: &Handle, target: &Target, read: &Read) -> Result<Turso, Error> {
     let file = target.file.as_ref().ok_or_else(super::gone)?;
@@ -546,6 +620,8 @@ fn on_server(io: &Handle, target: &Target, read: &Read) -> Result<Turso, Error> 
 
 /// What a window keeps of a lake or a file that opened.
 pub(super) struct Opened {
+    /// Which engine answered, where the one picked may be another.
+    pub engine: Option<Engine>,
     /// What its own SQL calls it.
     pub alias: Box<str>,
     pub canceller: Canceller,
@@ -554,11 +630,13 @@ pub(super) struct Opened {
     pub served: bool,
     /// Whether the token it signed in with may change data.
     pub token_changes: Option<bool>,
+    /// Becomes true once its socket ends, where it has one.
+    pub ended: Option<watch::Receiver<bool>>,
     pub version: Version,
 }
 
-/// Whoever opens one is told so here, with what says it ended: never true,
-/// as there is no socket to end.
+/// Whoever opens one is told so here, with what says it ended: never true
+/// where there is no socket to end.
 type Told = oneshot::Sender<Result<(Opened, watch::Receiver<bool>), Error>>;
 
 /// Opens the lake or file at `target` on a thread of its own, which then
@@ -583,6 +661,15 @@ pub(super) async fn open(
                 ),
                 Some(file) if file.engine == Engine::Sqlite => {
                     let open = Sqlite::open(&file.path, file.make);
+                    hold(
+                        open.map_err(Error::from),
+                        reply,
+                        Desk::new(read, queue, &session),
+                    );
+                }
+                None if target.lake.is_none() => {
+                    let options = read.mysql_options(&target);
+                    let open = MySql::connect(&io, &options, &mut |_| ());
                     hold(
                         open.map_err(Error::from),
                         reply,
@@ -645,11 +732,12 @@ fn hold<E: Inside>(open: Result<E, Error>, reply: Told, desk: Desk<'_>) {
             return;
         }
     };
-    let opened = held.opened();
+    let mut opened = held.opened();
     // The session keeps a handle of its own to stop it by.
     desk.session.stopped_by(opened.canceller.clone());
     // Held by this thread: dropped with it, it says the connection ended.
-    let (_open, ended) = watch::channel(false);
+    let (_open, never) = watch::channel(false);
+    let ended = opened.ended.take().unwrap_or(never);
     if reply.send(Ok((opened, ended))).is_ok() {
         serve(&held, desk);
     }
@@ -660,8 +748,12 @@ pub(super) fn test(
     io: &Handle,
     target: &Target,
     read: &Read,
-    report: &mut dyn FnMut(Checked),
+    report: &mut (dyn FnMut(Checked) + Send),
 ) -> Result<Version, Error> {
+    if target.engine().is_mysql() {
+        let tested = sequelizer_mysql::test(io, &read.mysql_options(target), report)?;
+        return Ok(tested.version);
+    }
     let _session = Session::new();
     let mut take = |step, work: &mut dyn FnMut() -> Result<(), Error>| {
         let started = Instant::now();
@@ -798,6 +890,28 @@ fn browse<'c, E: Inside>(
     None
 }
 
+/// Answers what only a server is asked, where there is none.
+fn no_server(name: &str, request: Request) {
+    match request {
+        // A lake or a file is one database; others are other connections.
+        Request::Databases { reply } => {
+            reply.send(Ok(vec![name.into()])).ok();
+        }
+        // Nobody waits for a table there: readers see a snapshot.
+        Request::Held { reply, .. } => {
+            reply.send(Ok(None)).ok();
+        }
+        Request::OwnerOf { reply, .. } => not_a_servers(reply),
+        Request::Now { reply } => not_a_servers(reply),
+        Request::Health { reply } => not_a_servers(reply),
+        Request::Optimise { reply, .. } => not_a_servers(reply),
+        Request::TryIndex { reply, .. } => not_a_servers(reply),
+        Request::CompareRewrite { reply, .. } => not_a_servers(reply),
+        // `answer` sends no other here.
+        _ => {}
+    }
+}
+
 /// What only a server could answer.
 fn not_a_servers<T>(reply: oneshot::Sender<Result<T, Error>>) {
     reply
@@ -860,6 +974,7 @@ fn answer<E: Inside>(held: &E, kept: &Kept, request: Request) {
                 .ok();
         }
         Request::Lake(request) => held.answer_own(request),
+        request if request.is_a_servers() => held.answer_server(request),
         request if request.is_statistics() => answer_statistics(held, request),
         request if request.is_of_rows() => answer_table(held, request),
         request => answer_catalog(held, request),
@@ -881,10 +996,6 @@ fn answer_catalog<E: Inside>(held: &E, request: Request) {
         }
         Request::Objects { reply } => {
             tell(reply, held.objects());
-        }
-        // A lake is one database; others are other connections.
-        Request::Databases { reply } => {
-            reply.send(Ok(vec![held.name().into()])).ok();
         }
         Request::Columns {
             schema,
@@ -914,7 +1025,6 @@ fn answer_catalog<E: Inside>(held: &E, request: Request) {
         Request::Origins { origins, reply } => {
             tell(reply, held.origins(&origins));
         }
-        Request::OwnerOf { reply, .. } => not_a_servers(reply),
         // Its catalog's server's, where it is on one.
         Request::Trouble { reply } => {
             tell(reply, held.trouble());
@@ -936,15 +1046,6 @@ fn answer_statistics<E: Inside>(held: &E, request: Request) {
         } => {
             tell(reply, held.profile(&schema, &table));
         }
-        // Nobody waits for a table in a lake: readers see a snapshot.
-        Request::Held { reply, .. } => {
-            reply.send(Ok(None)).ok();
-        }
-        Request::Now { reply } => not_a_servers(reply),
-        Request::Health { reply } => not_a_servers(reply),
-        Request::Optimise { reply, .. } => not_a_servers(reply),
-        Request::TryIndex { reply, .. } => not_a_servers(reply),
-        Request::CompareRewrite { reply, .. } => not_a_servers(reply),
         // `answer` sends no other here.
         _ => {}
     }

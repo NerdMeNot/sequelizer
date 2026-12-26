@@ -1,0 +1,304 @@
+//! Signing in, sessions, statements and their rows.
+
+use std::time::{Duration, Instant};
+
+use crate::common::{Shop, connected, options, port};
+use sequelizer_engine::{ConnectProblem, Engine, Transaction};
+use sequelizer_mysql::{ConnectOptions, Ran};
+use sequelizer_net::tls::{Tls, TlsFiles};
+
+#[test]
+fn it_signs_in_each_way_and_says_why_not() {
+    let shop = Shop::with(
+        "CREATE TABLE t (id INT PRIMARY KEY);
+         CREATE USER IF NOT EXISTS 'sqz_native'@'%' IDENTIFIED BY 'p''w';
+         GRANT ALL ON *.* TO 'sqz_native'@'%'",
+    );
+    let is_maria = shop.server.engine() == Engine::MariaDb;
+    assert!(port() < 5600 || is_maria);
+    let of = |options: ConnectOptions<'_>| connected(&shop.io, &options).map(|s| s.version());
+    let base = options(&shop.name);
+    // The password is checked in full the first time, and only over TLS.
+    let native = ConnectOptions {
+        user: "sqz_native",
+        password: Some("p'w"),
+        ..base
+    };
+    of(ConnectOptions {
+        tls: Tls::Require,
+        ..native
+    })
+    .unwrap();
+    of(native).unwrap();
+    let problem = |options| of(options).unwrap_err().connect_problem();
+    assert_eq!(
+        problem(ConnectOptions {
+            password: Some("no"),
+            tls: Tls::Require,
+            ..native
+        }),
+        ConnectProblem::PasswordRefused
+    );
+    assert_eq!(
+        problem(ConnectOptions {
+            password: None,
+            tls: Tls::Require,
+            ..native
+        }),
+        ConnectProblem::PasswordNeeded
+    );
+    assert_eq!(
+        problem(ConnectOptions {
+            database: "nope",
+            ..base
+        }),
+        ConnectProblem::NoSuchDatabase
+    );
+    let none = of(ConnectOptions {
+        database: "",
+        ..base
+    })
+    .unwrap_err();
+    assert_eq!(none.connect_problem(), ConnectProblem::NoSuchDatabase);
+    assert!(none.to_string().contains(&shop.name), "{none}");
+    // Its certificate is of a CA this Mac doesn't know, until it is given.
+    let ca = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../target/test-mysql-tls/ca.crt"
+    );
+    let files = TlsFiles {
+        ca: Some(std::fs::read(ca).unwrap().into()),
+        client: None,
+    };
+    let sure = ConnectOptions {
+        tls: Tls::VerifyFull,
+        tls_files: Some(&files),
+        ..base
+    };
+    of(ConnectOptions {
+        host: "localhost",
+        ..sure
+    })
+    .unwrap();
+    assert_eq!(
+        problem(ConnectOptions {
+            tls: Tls::VerifyFull,
+            ..base
+        }),
+        ConnectProblem::Tls
+    );
+    assert_eq!(
+        problem(ConnectOptions { port: 1, ..base }),
+        ConnectProblem::Unreachable
+    );
+}
+
+#[test]
+fn every_type_is_read_as_it_is_kept() {
+    let shop = Shop::with(
+        "CREATE TABLE t (id BIGINT UNSIGNED PRIMARY KEY, name VARCHAR(20), doc JSON, \
+           raw VARBINARY(9), flags BIT(9), price DECIMAL(10,2), ratio DOUBLE, small TINYINT(1), \
+           at DATETIME(3), day DATE, kind ENUM('a','b'), y YEAR, t TIME);
+         INSERT INTO t VALUES (18446744073709551615, 'é''\\\\', '{\"a\": 1}', x'00FF', 257, 12.50, \
+           0.1, 1, '2026-01-31 08:00:00.250', '2026-01-31', 'b', 2026, '-12:00:01');
+         INSERT INTO t (id) VALUES (1)",
+    );
+    let rows = shop.rows("SELECT * FROM t ORDER BY id DESC");
+    let row: Vec<&str> = rows[0].iter().flatten().map(String::as_str).collect();
+    assert_eq!(
+        row,
+        [
+            "18446744073709551615",
+            "é'\\",
+            "{\"a\": 1}",
+            "x'00ff'",
+            "257",
+            "12.50",
+            "0.1",
+            "1",
+            "2026-01-31 08:00:00.250",
+            "2026-01-31",
+            "b",
+            "2026",
+            "-12:00:01"
+        ]
+    );
+    assert!(rows[1].iter().skip(1).all(Option::is_none));
+    let Ran::Rows(open) = shop.server.run("SELECT *, id + 1 AS more FROM t").unwrap() else {
+        panic!("rows")
+    };
+    let types: Vec<&str> = open.columns().iter().map(|c| &*c.type_name).collect();
+    assert_eq!(
+        types[..13],
+        [
+            "bigint unsigned",
+            "varchar",
+            "json",
+            "varbinary",
+            "bit",
+            "decimal",
+            "double",
+            "tinyint(1)",
+            "datetime",
+            "date",
+            "enum",
+            "year",
+            "time"
+        ]
+    );
+    let origins: Vec<_> = open.columns().iter().filter_map(|c| c.from).collect();
+    assert_eq!(origins.len(), 13, "the last is worked out");
+    let named = shop.server.origins(&origins[..2]).unwrap();
+    assert_eq!(named.len(), 2);
+    assert!(
+        named
+            .iter()
+            .any(|(_, t, c)| &*t.table == "t" && &**c == "name")
+    );
+}
+
+/// A million rows, made by the server from a few.
+const MANY: &str = "CREATE TABLE d (n INT PRIMARY KEY);
+     INSERT INTO d VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9);
+     CREATE TABLE big (id INT PRIMARY KEY, words VARCHAR(100));
+     INSERT INTO big SELECT a.n + 10*b.n + 100*c.n + 1000*e.n + 10000*f.n, repeat('w', 100) \
+       FROM d a, d b, d c, d e, d f";
+
+#[test]
+fn a_large_result_waits_and_can_be_left() {
+    let shop = Shop::with(MANY);
+    // The first page comes as soon as the server has it. In no order: a
+    // server that sorts first is slow by itself.
+    let started = Instant::now();
+    let Ran::Rows(mut rows) = shop
+        .server
+        .run("SELECT words FROM big CROSS JOIN d")
+        .unwrap()
+    else {
+        panic!("rows")
+    };
+    rows.fetch(0, 256).unwrap();
+    assert!(started.elapsed() < Duration::from_secs(3));
+    drop(rows);
+    let million = "SELECT big.id, d.n, words FROM big CROSS JOIN d ORDER BY big.id, d.n";
+    let Ran::Rows(mut rows) = shop.server.run(million).unwrap() else {
+        panic!("rows")
+    };
+    let first = rows.fetch(0, 256).unwrap();
+    assert_eq!((first.rows(), rows.known_len()), (256, None));
+    let on = rows.fetch(256, 256).unwrap();
+    assert_eq!(cell(&on, 0, 0), "25");
+    // Counted elsewhere, and the rows still open.
+    assert_eq!(rows.count().unwrap(), 1_000_000);
+    rows.pause();
+    let far = rows.fetch(100_000, 10).unwrap();
+    assert_eq!(cell(&far, 0, 0), "10000");
+    let back = rows.fetch(0, 1).unwrap();
+    assert_eq!(cell(&back, 0, 0), "0");
+    drop(rows);
+    // The connection answers the next thing, and as itself.
+    let started = Instant::now();
+    assert_eq!(shop.rows("SELECT 1")[0][0].as_deref(), Some("1"));
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        started.elapsed()
+    );
+    // Two columns of one name are counted too.
+    let Ran::Rows(mut rows) = shop
+        .server
+        .run("SELECT a.n, b.n FROM big, d a, d b")
+        .unwrap()
+    else {
+        panic!("rows")
+    };
+    rows.fetch(0, 1).unwrap();
+    assert_eq!(rows.count().unwrap(), 10_000_000);
+}
+
+fn cell(page: &sequelizer_engine::result::Page, row: usize, column: usize) -> &str {
+    match page.cell(row, column) {
+        Some(sequelizer_engine::result::Cell::Text { text, .. }) => text,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_statement_is_stopped_and_the_transaction_stays() {
+    let shop = Shop::with("CREATE TABLE t (id INT PRIMARY KEY)");
+    shop.run("BEGIN");
+    assert_eq!(shop.server.transaction(), Transaction::Open);
+    assert_eq!(shop.run("INSERT INTO t VALUES (1), (2)"), Some(2));
+    let canceller = shop.server.canceller();
+    let stopped =
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(300));
+                canceller.cancel();
+            });
+            let started = Instant::now();
+            let error = shop
+            .server
+            .run("SELECT count(*) FROM information_schema.COLUMNS a, information_schema.COLUMNS b, \
+                  information_schema.COLUMNS c")
+            .unwrap_err();
+            assert!(started.elapsed() < Duration::from_secs(5));
+            error
+        });
+    assert!(stopped.interrupted(), "{stopped}");
+    assert_eq!(shop.server.transaction(), Transaction::Open);
+    assert_eq!(
+        shop.rows("SELECT count(*) FROM t")[0][0].as_deref(),
+        Some("2")
+    );
+    shop.run("ROLLBACK");
+    assert_eq!(shop.server.transaction(), Transaction::Idle);
+    assert_eq!(
+        shop.rows("SELECT count(*) FROM t")[0][0].as_deref(),
+        Some("0")
+    );
+}
+
+#[test]
+fn a_procedure_and_other_statements_answer() {
+    let shop = Shop::with(
+        "CREATE TABLE t (id INT PRIMARY KEY);
+         CREATE PROCEDURE p() BEGIN SELECT 1 AS a; SELECT 2 AS b UNION SELECT 3; END;
+         INSERT INTO t VALUES (1)",
+    );
+    assert_eq!(shop.rows("CALL p()"), [[Some("1".to_owned())]]);
+    assert_eq!(shop.rows("SHOW TABLES").len(), 1);
+    assert_eq!(shop.run("SET @a = 1"), None);
+    assert_eq!(shop.run(&format!("USE {}", shop.name)), None);
+    let error = shop.server.run("USE mysql").unwrap_err();
+    assert!(
+        error.to_string().contains("connection of its own"),
+        "{error}"
+    );
+    let error = shop.server.run("SELECT *\nFROM t WHER id").unwrap_err();
+    assert_eq!(error.at(), Some(21), "{error}");
+    let error = shop.server.run("SELECT nope FROM t").unwrap_err();
+    assert_eq!(error.at(), Some(7), "{error}");
+    let (columns, page) = shop.server.read_only_rows("SELECT id FROM t", 10).unwrap();
+    assert_eq!((columns.len(), page.rows()), (1, 1));
+    for sql in ["DELETE FROM t", "SELECT 1; SELECT 2", "SELECT 1 INTO @a"] {
+        assert!(shop.server.read_only_rows(sql, 1).is_err(), "{sql}");
+    }
+}
+
+#[test]
+fn an_ended_connection_is_told() {
+    let shop = Shop::with("");
+    let mut ended = shop.server.ended();
+    let id = shop.rows("SELECT CONNECTION_ID()")[0][0].clone().unwrap();
+    let other = connected(&shop.io, &options(&shop.name)).unwrap();
+    other.run(&format!("KILL {id}")).unwrap();
+    let told = shop.io.block_on(async {
+        tokio::time::timeout(Duration::from_secs(5), ended.wait_for(|e| *e))
+            .await
+            .is_ok()
+    });
+    assert!(told);
+    assert!(shop.server.run("SELECT 1").unwrap_err().lost());
+    other.run(&format!("DROP DATABASE {}", shop.name)).unwrap();
+}

@@ -6,8 +6,9 @@ use gpui::{
     AnyElement, ClipboardItem, Context, Div, IntoElement, ParentElement, SharedString, Styled,
     Task, WeakEntity, div, prelude::*, px, rgb,
 };
+use sequelizer_engine::Dialect;
 use sequelizer_engine::optimise::{
-    Comparison, Facts, Finding, Helped, Hidden, Same, What, median, time_said,
+    Comparison, Facts, Finding, Helped, Hidden, Same, Scan, What, median, time_said,
 };
 
 use super::finding::{bar, figure, sql_block};
@@ -205,7 +206,7 @@ impl Optimise {
         by_ai: bool,
         cx: &mut Context<Self>,
     ) {
-        let sql = super::laid_out(sql);
+        let sql = super::laid_out(self.dialect(), sql);
         let query = self.case(key).and_then(|(finding, facts)| {
             facts.query(finding.helps()?.query).cloned() // the run's own
         });
@@ -304,7 +305,9 @@ impl Optimise {
             (Some(before), Some(now))
         });
         let ms = before.unwrap_or(helped.now_ms);
+        let dialect = self.dialect();
         let first = version(
+            dialect,
             "Now",
             (ms > 0.).then_some(ms),
             palette.danger,
@@ -316,23 +319,8 @@ impl Optimise {
         let kept = query.scans.iter().find(|scan| !scan.hidden.is_empty());
         let versions = match written {
             None => {
-                let bars = table.zip(kept).map(|(table, scan)| {
-                    div()
-                        .p(px(S4))
-                        .border_t_1()
-                        .border_color(rgb(palette.line))
-                        .flex()
-                        .flex_col()
-                        .gap(px(S2))
-                        .child(bar("Reads", table.rows, table.rows, palette.red, palette))
-                        .child(bar(
-                            "Needs",
-                            whole(scan.kept),
-                            table.rows,
-                            palette.ok,
-                            palette,
-                        ))
-                });
+                let bars = table.zip(kept);
+                let bars = bars.map(|(table, scan)| reads_and_needs(table.rows, scan, palette));
                 first.children(bars).into_any_element()
             }
             Some(written) => {
@@ -342,7 +330,15 @@ impl Optimise {
                     "Your version"
                 };
                 let tint = (&*query.sql, palette.added);
-                let second = version(by, now, palette.ok, &written.sql, Some(tint), palette);
+                let second = version(
+                    dialect,
+                    by,
+                    now,
+                    palette.ok,
+                    &written.sql,
+                    Some(tint),
+                    palette,
+                );
                 div()
                     .flex()
                     .gap(px(S3))
@@ -526,9 +522,23 @@ impl Optimise {
     }
 }
 
+/// How many of a table's rows are read, over how many are needed.
+fn reads_and_needs(rows: u64, scan: &Scan, palette: &Palette) -> Div {
+    div()
+        .p(px(S4))
+        .border_t_1()
+        .border_color(rgb(palette.line))
+        .flex()
+        .flex_col()
+        .gap(px(S2))
+        .child(bar("Reads", rows, rows, palette.red, palette))
+        .child(bar("Needs", whole(scan.kept), rows, palette.ok, palette))
+}
+
 /// One version: its name, what it takes, and its SQL with the lines the
 /// `other` hasn't got tinted.
 fn version(
+    dialect: Dialect,
     name: &'static str,
     ms: Option<f64>,
     ink: u32,
@@ -537,10 +547,9 @@ fn version(
     palette: &Palette,
 ) -> Div {
     let block = match other {
-        None => sql_block(sql, palette),
+        None => sql_block(dialect, sql, palette),
         Some((other, tint)) => {
             let theirs: Vec<&str> = other.lines().map(str::trim).collect();
-            let dialect = sequelizer_sql::Dialect::Postgres;
             let lines = sql_text::lines(sql, dialect, usize::MAX, palette);
             let lines = lines.into_iter().zip(sql.lines()).map(|(drawn, line)| {
                 let new = !theirs.contains(&line.trim());

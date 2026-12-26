@@ -10,6 +10,7 @@ pub enum Error {
     Pg(sequelizer_pg::Error),
     Lake(sequelizer_lake::Error),
     Sqlite(sequelizer_sqlite::Error),
+    MySql(sequelizer_mysql::Error),
     /// Something on this side, in words for the person.
     Here(Box<str>),
 }
@@ -20,6 +21,7 @@ impl fmt::Display for Error {
             Self::Pg(error) => error.fmt(f),
             Self::Lake(error) => error.fmt(f),
             Self::Sqlite(error) => error.fmt(f),
+            Self::MySql(error) => error.fmt(f),
             Self::Here(words) => f.write_str(words),
         }
     }
@@ -31,6 +33,7 @@ impl std::error::Error for Error {
             Self::Pg(error) => error.source(),
             Self::Lake(error) => error.source(),
             Self::Sqlite(error) => error.source(),
+            Self::MySql(error) => error.source(),
             Self::Here(_) => None,
         }
     }
@@ -54,6 +57,12 @@ impl From<sequelizer_sqlite::Error> for Error {
     }
 }
 
+impl From<sequelizer_mysql::Error> for Error {
+    fn from(error: sequelizer_mysql::Error) -> Self {
+        Self::MySql(error)
+    }
+}
+
 impl Error {
     /// Something on this side went wrong: a file, the secrets, a task.
     pub fn here(words: impl fmt::Display) -> Self {
@@ -64,7 +73,11 @@ impl Error {
     /// failed. A lake or a file has none to lose: its engine is in this
     /// program, and reaches what it needs again by itself.
     pub fn lost(&self) -> bool {
-        matches!(self, Self::Pg(error) if error.lost())
+        match self {
+            Self::Pg(error) => error.lost(),
+            Self::MySql(error) => error.lost(),
+            Self::Lake(_) | Self::Sqlite(_) | Self::Here(_) => false,
+        }
     }
 
     /// The person stopped it.
@@ -73,14 +86,16 @@ impl Error {
             Self::Pg(error) => error.sql_state() == Some("57014"),
             Self::Lake(error) => error.interrupted(),
             Self::Sqlite(error) => error.interrupted(),
+            Self::MySql(error) => error.interrupted(),
             Self::Here(_) => false,
         }
     }
 
     /// The code the engine gave it, to look up.
-    pub fn code(&self) -> Option<&str> {
+    pub fn code(&self) -> Option<Box<str>> {
         match self {
-            Self::Pg(error) => error.sql_state(),
+            Self::Pg(error) => error.sql_state().map(Box::from),
+            Self::MySql(error) => error.code().map(|code| code.to_string().into()),
             Self::Lake(_) | Self::Sqlite(_) | Self::Here(_) => None,
         }
     }
@@ -89,7 +104,7 @@ impl Error {
         match self {
             Self::Pg(error) => error.hint(),
             Self::Lake(error) => error.failure()?.hint.as_deref(),
-            Self::Sqlite(_) | Self::Here(_) => None,
+            Self::Sqlite(_) | Self::MySql(_) | Self::Here(_) => None,
         }
     }
 
@@ -104,19 +119,25 @@ impl Error {
                 .nth(error.position()?),
             Self::Lake(error) => error.failure()?.at.filter(|at| sql.is_char_boundary(*at)),
             Self::Sqlite(error) => error.at().filter(|at| sql.is_char_boundary(*at)),
+            Self::MySql(error) => error.at().filter(|at| sql.is_char_boundary(*at)),
             Self::Here(_) => None,
         }
     }
 
     /// The login may not do what was asked.
     pub fn not_allowed(&self) -> bool {
-        matches!(self, Self::Pg(error) if error.not_allowed())
+        match self {
+            Self::Pg(error) => error.not_allowed(),
+            Self::MySql(error) => error.not_allowed(),
+            Self::Lake(_) | Self::Sqlite(_) | Self::Here(_) => false,
+        }
     }
 
     /// The table the login may not touch, when the server names one.
     pub fn not_allowed_on(&self) -> Option<&str> {
         match self {
             Self::Pg(error) => error.not_allowed_on(),
+            Self::MySql(error) => error.not_allowed_on(),
             Self::Lake(_) | Self::Sqlite(_) | Self::Here(_) => None,
         }
     }
@@ -127,6 +148,7 @@ impl Error {
             Self::Pg(error) => error.connect_problem(),
             Self::Lake(error) => error.connect_problem(),
             Self::Sqlite(error) => error.connect_problem(),
+            Self::MySql(error) => error.connect_problem(),
             Self::Here(_) => ConnectProblem::Other,
         }
     }
@@ -135,6 +157,7 @@ impl Error {
     pub fn unknown_host_key(&self) -> Option<&str> {
         match self {
             Self::Pg(error) => error.unknown_host_key(),
+            Self::MySql(error) => error.unknown_host_key(),
             Self::Lake(_) | Self::Sqlite(_) | Self::Here(_) => None,
         }
     }

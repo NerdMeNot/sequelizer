@@ -10,8 +10,8 @@
 //! how old they are, and never offers to run it.
 
 use gpui::{AnyElement, Div, IntoElement, ParentElement, Styled, Task, div, prelude::*, px, rgb};
-use sequelizer_engine::Capabilities;
 use sequelizer_engine::profile::{ColumnProfile, Histogram, Profile, Spread};
+use sequelizer_engine::{Capabilities, Dialect};
 use sequelizer_engine::{Distinct, Shape, TableDetails};
 
 use super::flat::{card, code, fixed, flat_table, grow, right, words};
@@ -53,7 +53,7 @@ pub(super) fn cards(
     };
     // A lake keeps few statistics: its rows are looked at instead.
     let kept = can.cheap_row_estimates && can.vacuum;
-    let facts = facts(figures(details, ready, kept, now), palette);
+    let facts = facts(figures(details, ready, (kept, can.dialect), now), palette);
     let profile = match profiled {
         Profiled::Ready(profile) => profile,
         Profiled::NotRead | Profiled::Reading { .. } => {
@@ -123,7 +123,7 @@ pub(super) fn cards(
 fn figures(
     details: &TableDetails,
     profile: Option<&Profile>,
-    kept: bool,
+    (kept, dialect): (bool, Dialect),
     now: u64,
 ) -> Vec<(&'static str, String, String)> {
     let about = &details.about;
@@ -166,15 +166,17 @@ fn figures(
             } else {
                 units::bytes(total)
             },
-            if kept {
-                format!(
-                    "table {} · indexes {} · TOAST {}",
-                    units::bytes(about.heap_bytes),
-                    units::bytes(about.index_bytes),
-                    units::bytes(about.toast_bytes)
-                )
-            } else {
-                "in files, compressed".to_owned()
+            {
+                let (heap, indexes) = (about.heap_bytes, about.index_bytes);
+                let (heap, indexes) = (units::bytes(heap), units::bytes(indexes));
+                match dialect {
+                    Dialect::DuckDb => "in files, compressed".to_owned(),
+                    Dialect::Postgres => {
+                        let toast = units::bytes(about.toast_bytes);
+                        format!("table {heap} · indexes {indexes} · TOAST {toast}")
+                    }
+                    _ => format!("table {heap} · indexes {indexes}"),
+                }
             },
         ),
         ("Dead rows", dead, vacuumed),
@@ -185,10 +187,10 @@ fn figures(
             } else {
                 format!("{width} B")
             },
-            if kept {
-                "average, from pg_stats"
-            } else {
-                "average, not compressed"
+            match dialect {
+                Dialect::Postgres => "average, from pg_stats",
+                Dialect::DuckDb => "average, not compressed",
+                _ => "average",
             }
             .to_owned(),
         ),

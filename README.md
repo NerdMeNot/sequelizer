@@ -6,10 +6,10 @@ A native database client, built with [GPUI](https://www.gpui.rs). The goal:
 fast to start, light on memory, and honest about what every number means.
 macOS first.
 
-PostgreSQL (14 and newer) is the first engine; DuckLake, DuckDB and
-SQLite files open too. MySQL, MariaDB, Turso,
-Snowflake, ClickHouse and others may follow, possibly engines that are not
-SQL. Screens ask an engine what it can do (`sequelizer-engine`'s `Capabilities`),
+PostgreSQL (14 and newer) is the first engine; MySQL (8.0 and
+newer), MariaDB (10.6 and newer), DuckLake, DuckDB and SQLite files, and Turso
+open too. Snowflake, ClickHouse and others may follow, possibly engines that
+are not SQL. Screens ask an engine what it can do (`sequelizer-engine`'s `Capabilities`),
 never which engine it is, so a new engine is a driver, not a rewrite.
 
 Everything a login may do is done as that login. Roles, grants, server
@@ -60,7 +60,11 @@ ANTHROPIC_API_KEY=... cargo run -p sequelizer-ai --example ask -- anthropic/clau
 | `crates/sequelizer-engine` | Engines, supported versions, capabilities, AI access levels. |
 | `crates/sequelizer-context` | The assistant's context: catalog facts, choosing tables for a question. |
 | `crates/sequelizer-pg` | PostgreSQL: connecting, reading the catalog, the AI's read-only session. |
+| `crates/sequelizer-mysql` | MySQL and MariaDB. |
+| `crates/sequelizer-net` | Reaching a server: its address, TLS, an SSH bastion on the way. |
+| `crates/sequelizer-lake` | DuckLake and DuckDB files. |
 | `crates/sequelizer-sqlite` | SQLite files. |
+| `crates/sequelizer-turso` | Turso and libSQL servers. |
 | `crates/sequelizer-store` | Sequelizer's own SQLite file: history, audit log, table memory, cached catalogs. |
 | `crates/sequelizer-editor` | The editor's text model: cursors, undo, input methods. |
 | `crates/sequelizer-sql` | SQL lexing, statement splitting and completion. |

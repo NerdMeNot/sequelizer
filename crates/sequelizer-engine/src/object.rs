@@ -18,6 +18,7 @@ pub enum ObjectDetails {
     Type(TypeDetails),
     Trigger(TriggerDetails),
     Index(IndexDetails),
+    Event(EventDetails),
 }
 
 /// An index, on its own.
@@ -41,6 +42,23 @@ pub struct TriggerDetails {
     /// The statement that makes the function it calls; `None` where the
     /// trigger holds its own, or the function has no text to show.
     pub runs: Option<Box<str>>,
+}
+
+/// Something the server runs by itself at a time (`MySQL`'s events).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EventDetails {
+    pub owner: Box<str>,
+    pub comment: Option<Box<str>>,
+    /// `every 1 day, from 2026-01-31 02:00:00`.
+    pub schedule: Box<str>,
+    /// It is on. The server may still have all of them turned off.
+    pub enabled: bool,
+    /// The server's scheduler is on, which runs them.
+    pub scheduler: bool,
+    /// When it last ran, in the server's words.
+    pub last_run: Option<Box<str>>,
+    /// The whole statement that makes it.
+    pub statement: Box<str>,
 }
 
 /// A view's column: what it is called and holds, and what the database's
@@ -107,10 +125,23 @@ pub enum Volatility {
 /// How often a function ran, where the server counts it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Calls {
+    /// The engine doesn't count them, or says so nowhere it can be read.
+    Unknown,
     /// The server isn't counting (`track_functions` is off for its kind).
     NotTracked,
     /// Counted since statistics began or were reset; none yet if absent.
     Counted { calls: u64, total_ms: f64 },
+}
+
+/// Where a function looks for the names it uses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SearchPath {
+    /// In its own database: nobody can put another in its way.
+    Own,
+    /// Along a path fixed on the function itself.
+    Fixed(Box<str>),
+    /// Along whichever its caller has.
+    Callers,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -132,10 +163,9 @@ pub struct FunctionDetails {
     pub source: Option<Box<str>>,
     /// Anyone may run it: granted to PUBLIC, as it is by default.
     pub public_execute: bool,
-    /// The roles granted EXECUTE by name.
-    pub executable_by: Vec<Box<str>>,
-    /// A `search_path` fixed on the function itself.
-    pub search_path: Option<Box<str>>,
+    /// The roles granted EXECUTE by name; `None` where that isn't read.
+    pub executable_by: Option<Vec<Box<str>>>,
+    pub search_path: SearchPath,
     pub calls: Calls,
 }
 

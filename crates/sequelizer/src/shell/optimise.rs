@@ -29,6 +29,7 @@ use gpui::{
     prelude::*, px, rgb,
 };
 use sequelizer_context::Catalog;
+use sequelizer_engine::Dialect;
 use sequelizer_engine::health::Statement;
 use sequelizer_engine::health::{Statements, baseline, keep_now, stale};
 use sequelizer_engine::optimise::{Day, Facts, Finding, Made, by_day, findings, time_said};
@@ -300,6 +301,13 @@ impl Optimise {
     }
 
     // ---- What the window tells it ----
+
+    /// Whose SQL the server speaks.
+    fn dialect(&self) -> Dialect {
+        self.place.as_ref().map_or(Dialect::Postgres, |place| {
+            place.connection.capabilities().dialect
+        })
+    }
 
     /// The window is on this database: what was found on another goes.
     pub(super) fn set_place(&mut self, place: Place, server: Box<str>, cx: &mut Context<Self>) {
@@ -708,14 +716,15 @@ async fn facts_of(
     busy_ms: f64,
 ) -> Result<Facts, crate::db::Error> {
     let mut facts = connection.optimise(statements, span, busy_ms).await?;
+    let dialect = connection.capabilities().dialect;
     for query in &mut facts.queries {
-        query.sql = laid_out(&query.sql);
+        query.sql = laid_out(dialect, &query.sql);
     }
     Ok(facts)
 }
 
-fn laid_out(sql: &str) -> Box<str> {
-    sequelizer_sql::lay_out(sequelizer_sql::Dialect::Postgres, sql).into()
+fn laid_out(dialect: Dialect, sql: &str) -> Box<str> {
+    sequelizer_sql::lay_out(dialect, sql).into()
 }
 
 /// Now, in seconds since 1970.

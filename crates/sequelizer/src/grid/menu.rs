@@ -98,7 +98,7 @@ fn written(rows: &Rows, selection: Selection, how: CopyAs) -> Result<(String, u6
             };
             let kept: Vec<bool> = columns.iter().map(is_own).collect();
             let own = columns.iter().filter(|c| is_own(c));
-            let names: Vec<_> = own.map(|c| (&*c.name, c.numeric)).collect();
+            let names: Vec<_> = own.copied().collect();
             let values: Vec<Vec<_>> = values
                 .iter()
                 .map(|row| {
@@ -106,9 +106,9 @@ fn written(rows: &Rows, selection: Selection, how: CopyAs) -> Result<(String, u6
                     kept.map(|(value, _)| *value).collect()
                 })
                 .collect();
-            sequelizer_pg::edit::insert_rows(
-                &keyset.table.schema,
-                &keyset.table.name,
+            crate::db::insert_rows(
+                keyset.table.dialect,
+                (&keyset.table.schema, &keyset.table.name),
                 &names,
                 &values,
             )

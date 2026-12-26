@@ -192,8 +192,8 @@ fn plan_of(read: Nodes, how: Explain) -> Plan {
                 // handle stand for it.
                 cost: under().map(estimate).sum(),
                 estimated_rows: estimated,
-                actual: (how == Explain::Run).then(|| Actual {
-                    rows: node.rows.unwrap_or(0.0),
+                actual: (how == Explain::Run).then_some(Actual {
+                    rows: node.rows,
                     loops: 1.0,
                     total_ms: ms,
                     processes: 1.0,

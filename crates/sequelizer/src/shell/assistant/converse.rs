@@ -432,17 +432,29 @@ impl ConverseView {
             .into_any_element()
     }
 
+    /// The tables that go with what is asked, each taken off when pressed.
+    fn attached_tables(&self, palette: &Palette, cx: &Context<Self>) -> Vec<Stateful<Div>> {
+        let dialect = self.assistant.read(cx).dialect();
+        let chips = self.attached.iter().map(|table| {
+            let gone = table.clone();
+            attached(
+                Icon::Table,
+                palette.kinds.table,
+                dialect.said(table).to_owned(),
+                palette,
+            )
+            .on_click(cx.listener(move |view, _, _, cx| view.detach(&gone, cx)))
+        });
+        chips.collect()
+    }
+
     /// The question box, and what goes with it.
     fn composer(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let palette = theme::palette(cx);
         let above = self
             .assistant
             .update(cx, |assistant, cx| assistant.over_composer(palette, cx));
-        let tables = self.attached.iter().map(|table| {
-            let gone = table.clone();
-            attached(Icon::Table, palette.kinds.table, table.to_string(), palette)
-                .on_click(cx.listener(move |view, _, _, cx| view.detach(&gone, cx)))
-        });
+        let tables = self.attached_tables(palette, cx);
         let assistant = self.assistant.read(cx);
         let about = assistant.about_next().map(|about| {
             let said = add::said(about).to_string();
@@ -815,7 +827,7 @@ fn answer_made(assistant: &Assistant, at: usize, turn: &Turn) -> Option<Made> {
     assistant.points_at(turn).map(|table| Made {
         turn: at,
         mark: Icon::Table,
-        name: table.name.to_string(),
+        name: assistant.name_of(table),
         said: "A table".to_owned(),
     })
 }

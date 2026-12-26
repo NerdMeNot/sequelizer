@@ -1050,7 +1050,7 @@ impl Assistant {
     /// Questions to start a conversation from: about the tables added to
     /// it, or this database's busiest table and its tables together.
     pub(super) fn first_questions(&self) -> Vec<SharedString> {
-        let general = starters(&self.tray);
+        let general = starters(&self.tray, self.dialect());
         // An overview reads the table: offered only where the AI may.
         let reads = self.rules.as_ref().is_some_and(Rules::runs);
         let busiest = self
@@ -1725,6 +1725,8 @@ pub(super) fn behind(can: Capabilities) -> Behind {
         Dialect::DuckDb => Behind::DuckDbFile,
         Dialect::Sqlite => Behind::SqliteFile,
         Dialect::Postgres => Behind::Server,
+        Dialect::MySql => Behind::MySql,
+        Dialect::MariaDb => Behind::MariaDb,
     }
 }
 
@@ -2784,16 +2786,17 @@ async fn open_reader(this: &WeakEntity<Assistant>, cx: &mut AsyncApp) -> Result<
 
 /// The questions offered before anything is asked, from what the person
 /// is looking at.
-fn starters(tray: &[Chip]) -> Vec<SharedString> {
+fn starters(tray: &[Chip], dialect: Dialect) -> Vec<SharedString> {
     let has = |label: &str| tray.iter().find(|chip| chip.label == label);
     if has("Error").is_some() {
         return vec!["Explain this error".into(), "How do I fix it?".into()];
     }
     if let Some(table) = has("Table") {
+        let table = dialect.said(&table.text);
         return vec![
-            format!("What is in {}?", table.text).into(),
-            format!("Which tables refer to {}?", table.text).into(),
-            format!("Show a few typical rows of {}", table.text).into(),
+            format!("What is in {table}?").into(),
+            format!("Which tables refer to {table}?").into(),
+            format!("Show a few typical rows of {table}").into(),
         ];
     }
     if has("SQL").is_some() {
@@ -2931,6 +2934,7 @@ mod tests {
             text: text.into(),
             sql: false,
         };
+        let starters = |tray: &[Chip]| starters(tray, Dialect::Postgres);
         assert_eq!(starters(&[chip("Error", "x")])[0], "Explain this error");
         assert!(starters(&[chip("Table", "sales.orders")])[0].contains("sales.orders"));
         assert_eq!(

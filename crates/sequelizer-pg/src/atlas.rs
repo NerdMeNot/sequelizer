@@ -8,7 +8,7 @@ use sequelizer_context::atlas::{Probe, Seen};
 
 use sequelizer_engine::Dialect;
 
-use crate::quote::{as_text, quote_ident, quote_literal};
+use crate::quote::{as_text, ident_in, literal_in, table_in};
 
 /// Rows a range or values probe looks at, at most.
 const LOOKED_AT: u32 = 10_000;
@@ -20,36 +20,45 @@ const COUNTED: u32 = 100_000;
 /// Values listed, at most.
 const VALUES: u32 = 50;
 
-fn table_sql(name: &Name) -> String {
-    format!("{}.{}", quote_ident(&name.schema), quote_ident(&name.table))
+/// How many of the rows meet `test`.
+fn count_where(test: &str) -> String {
+    format!("count(CASE WHEN {test} THEN 1 END)")
 }
 
 /// The statement that reads what `probe` checks on `table`.
 #[must_use]
 pub fn probe_sql(table: &Name, probe: &Probe, dialect: Dialect) -> String {
-    let from = table_sql(table);
+    let ident = |name: &str| ident_in(name, dialect);
+    let from = table_in(&table.schema, &table.table, dialect);
     match probe {
         // Text among the numbers is neither the least nor the most.
         Probe::Range { column } if dialect == Dialect::Sqlite => format!(
-            "SELECT count(*) AS rows, count(*) FILTER (WHERE c <> CAST(c AS INTEGER)) AS fractional, \
+            "SELECT count(*) AS n_rows, count(CASE WHEN c <> CAST(c AS INTEGER) THEN 1 END) AS fractional, \
              CAST(min(c) AS REAL) AS least, CAST(max(c) AS REAL) AS most \
              FROM (SELECT {} AS c FROM {from} LIMIT {LOOKED_AT}) s \
              WHERE typeof(c) <> 'text'",
-            quote_ident(column)
+            ident(column)
+        ),
+        // `least` is a function's name there, and so is no column's.
+        Probe::Range { column } if dialect.is_mysql() => format!(
+            "SELECT count(*) AS n_rows, count(CASE WHEN c <> truncate(c, 0) THEN 1 END) AS fractional, \
+             min(c) AS lowest, max(c) AS highest \
+             FROM (SELECT {} AS c FROM {from} LIMIT {LOOKED_AT}) s",
+            ident(column)
         ),
         Probe::Range { column } => format!(
-            "SELECT count(*) AS rows, count(*) FILTER (WHERE c <> trunc(c)) AS fractional, \
+            "SELECT count(*) AS n_rows, count(CASE WHEN c <> trunc(c) THEN 1 END) AS fractional, \
              min(c)::float8 AS least, max(c)::float8 AS most \
              FROM (SELECT {} AS c FROM {from} LIMIT {LOOKED_AT}) s",
-            quote_ident(column)
+            ident(column)
         ),
         Probe::Values { column } => format!(
-            "SELECT {} AS value, count(*) AS rows \
+            "SELECT {} AS value, count(*) AS n_rows \
              FROM (SELECT {} AS c FROM {from} WHERE {} IS NOT NULL LIMIT {LOOKED_AT}) s \
              GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT {VALUES}",
             as_text("c", dialect),
-            quote_ident(column),
-            quote_ident(column)
+            ident(column),
+            ident(column)
         ),
         Probe::Matches {
             column,
@@ -57,12 +66,12 @@ pub fn probe_sql(table: &Name, probe: &Probe, dialect: Dialect) -> String {
             to_column,
         } => format!(
             "SELECT count(*) AS checked, \
-             count(*) FILTER (WHERE NOT EXISTS (SELECT 1 FROM {} r WHERE r.{} = s.c)) AS missing \
+             count(CASE WHEN NOT EXISTS (SELECT 1 FROM {} r WHERE r.{} = s.c) THEN 1 END) AS missing \
              FROM (SELECT {} AS c FROM {from} WHERE {} IS NOT NULL LIMIT {FOLLOWED}) s",
-            table_sql(to),
-            quote_ident(to_column),
-            quote_ident(column),
-            quote_ident(column)
+            table_in(&to.schema, &to.table, dialect),
+            ident(to_column),
+            ident(column),
+            ident(column)
         ),
         Probe::LeftOut {
             column,
@@ -72,18 +81,19 @@ pub fn probe_sql(table: &Name, probe: &Probe, dialect: Dialect) -> String {
         } => {
             let sample = sample.map_or_else(String::new, |p| dialect.sample(p));
             // Quoted either way: PostgreSQL reads each as the column's type.
-            let values: Vec<String> = values.iter().map(|v| quote_literal(v)).collect();
+            let values: Vec<String> = values.iter().map(|v| literal_in(v, dialect)).collect();
             format!(
-                "SELECT count(*) AS rows, \
-                 count(*) FILTER (WHERE ({}{} IN ({})) IS NOT TRUE) AS dropped \
-                 FROM {from}{sample}",
-                quote_ident(column),
-                if *leaves_out { " NOT" } else { "" },
-                values.join(", ")
+                "SELECT count(*) AS n_rows, {} AS dropped FROM {from}{sample}",
+                count_where(&format!(
+                    "({}{} IN ({})) IS NOT TRUE",
+                    ident(column),
+                    if *leaves_out { " NOT" } else { "" },
+                    values.join(", ")
+                ))
             )
         }
         Probe::Repeats { columns } => {
-            let columns: Vec<String> = columns.iter().map(|c| quote_ident(c)).collect();
+            let columns: Vec<String> = columns.iter().map(|c| ident(c)).collect();
             let columns = columns.join(", ");
             let looked_at = format!("SELECT {columns} FROM {from} LIMIT {COUNTED}");
             if dialect == Dialect::Sqlite {
@@ -93,8 +103,15 @@ pub fn probe_sql(table: &Name, probe: &Probe, dialect: Dialect) -> String {
                      (SELECT count(*) FROM (SELECT DISTINCT * FROM ({looked_at}))) AS different"
                 );
             }
+            if dialect.is_mysql() {
+                // One with an empty value is left out of a DISTINCT count.
+                return format!(
+                    "SELECT (SELECT count(*) FROM ({looked_at}) s) AS n_rows, \
+                     (SELECT count(*) FROM (SELECT DISTINCT * FROM ({looked_at}) s) d) AS different"
+                );
+            }
             format!(
-                "SELECT count(*) AS rows, count(DISTINCT ROW({columns})) AS different \
+                "SELECT count(*) AS n_rows, count(DISTINCT ROW({columns})) AS different \
                  FROM ({looked_at}) s"
             )
         }
@@ -103,15 +120,15 @@ pub fn probe_sql(table: &Name, probe: &Probe, dialect: Dialect) -> String {
             value,
             times,
         } => {
-            let times: Vec<String> = times.iter().map(|c| quote_ident(c)).collect();
+            let times: Vec<String> = times.iter().map(|c| ident(c)).collect();
             let filled: Vec<String> = times.iter().map(|c| format!("count({c})")).collect();
             format!(
-                "SELECT count(*) AS rows, {} \
+                "SELECT count(*) AS n_rows, {} \
                  FROM (SELECT {} FROM {from} WHERE {} = {} LIMIT {COUNTED}) s",
                 filled.join(", "),
                 times.join(", "),
-                quote_ident(column),
-                quote_literal(value)
+                ident(column),
+                literal_in(value, dialect)
             )
         }
     }
@@ -201,8 +218,8 @@ mod tests {
         };
         assert_eq!(
             probe_sql(&table, &left_out(true, None)),
-            "SELECT count(*) AS rows, \
-             count(*) FILTER (WHERE (\"status\" NOT IN ('7', 'it''s')) IS NOT TRUE) AS dropped \
+            "SELECT count(*) AS n_rows, \
+             count(CASE WHEN (\"status\" NOT IN ('7', 'it''s')) IS NOT TRUE THEN 1 END) AS dropped \
              FROM \"sales\".\"refunds\""
         );
         assert!(
@@ -216,7 +233,7 @@ mod tests {
         };
         assert_eq!(
             probe_sql(&table, &filled),
-            "SELECT count(*) AS rows, count(\"paid_at\"), count(\"sent_at\") \
+            "SELECT count(*) AS n_rows, count(\"paid_at\"), count(\"sent_at\") \
              FROM (SELECT \"paid_at\", \"sent_at\" FROM \"sales\".\"refunds\" \
              WHERE \"status\" = '7' LIMIT 100000) s"
         );
@@ -241,7 +258,7 @@ mod tests {
                     column: "fee".into()
                 }
             ),
-            "SELECT count(*) AS rows, count(*) FILTER (WHERE c <> trunc(c)) AS fractional, \
+            "SELECT count(*) AS n_rows, count(CASE WHEN c <> trunc(c) THEN 1 END) AS fractional, \
              min(c)::float8 AS least, max(c)::float8 AS most \
              FROM (SELECT \"fee\" AS c FROM \"billing\".\"pay\"\"outs\" LIMIT 10000) s"
         );

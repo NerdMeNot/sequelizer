@@ -7,7 +7,7 @@ use gpui::{
     WeakEntity, Window, div, prelude::*, px, rgb,
 };
 use sequelizer_context::Part;
-use sequelizer_engine::{AiAccess, Running};
+use sequelizer_engine::{AiAccess, Dialect, Running};
 use sequelizer_store::Whose;
 
 use super::describe::view::{against_view, described_view, told_view};
@@ -278,7 +278,11 @@ impl Assistant {
                                     .when(!sent, |d| {
                                         d.line_through().text_color(rgb(palette.muted))
                                     })
-                                    .child(short(&chip.text)),
+                                    .child(short(if chip.sql {
+                                        &chip.text
+                                    } else {
+                                        self.dialect().said(&chip.text)
+                                    })),
                             )
                             .when(!sent, |d| {
                                 d.child(
@@ -321,7 +325,7 @@ impl Assistant {
                     .child("Good questions on this screen"),
             )
             .children(
-                starters(&self.tray)
+                starters(&self.tray, self.dialect())
                     .into_iter()
                     .enumerate()
                     .map(|(index, question)| {
@@ -783,7 +787,7 @@ pub(super) fn turn_view(
             )
         }))
         .when(turn.ask.is_none() && !turn.trace.is_empty(), |d| {
-            d.child(steps_view(this, index, turn, palette, wide))
+            d.child(steps_view(this, index, (turn, assistant.dialect()), palette, wide))
         })
         .children(
             assistant
@@ -919,12 +923,7 @@ fn question_row(
 
 /// The person's words; for SQL of their own, its first lines as code, and
 /// for a query they changed, what they changed.
-fn question_words(
-    bubble: Div,
-    turn: &Turn,
-    dialect: sequelizer_sql::Dialect,
-    palette: &Palette,
-) -> Div {
+fn question_words(bubble: Div, turn: &Turn, dialect: Dialect, palette: &Palette) -> Div {
     /// Past these, the card under it has the rest.
     const LINES: usize = 6;
     match turn.own.as_ref().map(|own| (own.whose, &own.sql)) {
@@ -966,7 +965,7 @@ fn said_so(this: &WeakEntity<Assistant>, turn: &Turn, palette: &Palette) -> Vec<
 fn steps_view(
     this: &WeakEntity<Assistant>,
     index: usize,
-    turn: &Turn,
+    (turn, dialect): (&Turn, Dialect),
     palette: &Palette,
     wide: bool,
 ) -> Div {
@@ -974,11 +973,11 @@ fn steps_view(
     let counted = format!("{steps} step{}", if steps == 1 { "" } else { "s" });
     // Every step as it is done: the last line under it is what goes on now.
     if matches!(turn.state, State::Working(_)) && !turn.steps_open {
-        return div()
-            .flex()
-            .flex_col()
-            .gap(px(TIGHT))
-            .children(turn.trace.iter().map(|trace| trace_row(trace, palette)));
+        return div().flex().flex_col().gap(px(TIGHT)).children(
+            turn.trace
+                .iter()
+                .map(|trace| trace_row(trace, dialect, palette)),
+        );
     }
     let said = match (&turn.state, turn.took) {
         (State::Working(_), _) => format!("Working · {counted}"),
@@ -1012,20 +1011,20 @@ fn steps_view(
         .when(open, |d| {
             d.child(super::ask::view::enter(
                 ("steps-open", index),
-                opened(palette).child(trace_view(turn, palette, wide)),
+                opened(palette).child(trace_view(turn, dialect, palette, wide)),
             ))
         })
 }
 
 /// The steps an answer took, each on a line; in the thread tab, each
 /// statement whole.
-fn trace_view(turn: &Turn, palette: &Palette, wide: bool) -> Div {
+fn trace_view(turn: &Turn, dialect: Dialect, palette: &Palette, wide: bool) -> Div {
     div()
         .flex()
         .flex_col()
         .gap(px(HAIR))
         .children(turn.trace.iter().map(|trace| {
-            let row = trace_row(trace, palette);
+            let row = trace_row(trace, dialect, palette);
             match trace {
                 // The thread tab shows each statement whole.
                 Trace::Thought { words, .. } => div()
@@ -1057,11 +1056,7 @@ fn trace_view(turn: &Turn, palette: &Palette, wide: bool) -> Div {
 /// The words of the step being answered, as they arrive: drawn as the
 /// answer will be, except that SQL is shown and offers nothing until it
 /// is whole.
-fn streaming_view(
-    streaming: &str,
-    dialect: sequelizer_sql::Dialect,
-    palette: &Palette,
-) -> Vec<gpui::AnyElement> {
+fn streaming_view(streaming: &str, dialect: Dialect, palette: &Palette) -> Vec<gpui::AnyElement> {
     // Words flow in; a query or a table is drawn only once whole, a quiet
     // line standing in for it while it is written.
     let (whole, writing) = sequelizer_context::drawable(streaming);
@@ -1171,7 +1166,7 @@ fn looked_said(tool: &str) -> &'static str {
     }
 }
 
-fn trace_row(trace: &Trace, palette: &Palette) -> Div {
+fn trace_row(trace: &Trace, dialect: Dialect, palette: &Palette) -> Div {
     let row = div()
         .flex()
         .items_center()
@@ -1193,7 +1188,12 @@ fn trace_row(trace: &Trace, palette: &Palette) -> Div {
         Trace::Remembered { table, note } => row
             .child(icon(Icon::Bookmark, ICON_SMALL, palette.accent))
             .child(div().flex_none().mono().child("knew"))
-            .child(div().min_w_0().truncate().child(format!("{table}: {note}"))),
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .child(format!("{}: {note}", dialect.said(table))),
+            ),
         Trace::Looked { tool, what } => row
             .child(icon(Icon::Database, ICON_SMALL, palette.muted))
             .child(div().flex_none().child(looked_said(tool)))
@@ -1277,7 +1277,7 @@ fn sql_block(
     this: &WeakEntity<Assistant>,
     id: (usize, usize),
     sql: &str,
-    (target, dialect): (Option<&SharedString>, sequelizer_sql::Dialect),
+    (target, dialect): (Option<&SharedString>, Dialect),
     palette: &Palette,
 ) -> Div {
     let (index, part) = id;

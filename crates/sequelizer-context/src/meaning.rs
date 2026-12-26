@@ -403,7 +403,7 @@ pub fn every_column(table: &Table, facts: &Facts, ledger: &Ledger) -> Vec<Column
                     let keys = table.references.iter();
                     let key = keys
                         .filter(|key| matches!(&*key.columns, [one] if *one == column.name))
-                        .map(|key| format!("Points to {}", key.target).into())
+                        .map(|key| format!("Points to {}", key.target.beside(&table.name)).into())
                         .next();
                     let (means, standing) = match (&column.comment, key) {
                         (Some(comment), _) => (Some(comment.clone()), Standing::Comment),
@@ -530,7 +530,7 @@ pub fn worth_showing<'a>(
             .references
             .iter()
             .find(|reference| matches!(&*reference.columns, [one] if *one == column.name))
-            .map(|reference| &reference.target);
+            .map(|reference| reference.target.beside(&table.name));
         match (said, to) {
             (Some(said), Some(to)) => Some(format!("{said}, to {to}")),
             (Some(said), None) => Some(said),
@@ -640,7 +640,7 @@ pub fn why(table: &Table, facts: &Facts, ledger: &Ledger, column: &str) -> Vec<S
         .references
         .iter()
         .filter(|reference| reference.columns.iter().any(|c| **c == *column))
-        .map(|reference| format!("It is a key to {}.", reference.target));
+        .map(|reference| format!("It is a key to {}.", reference.target.beside(&table.name)));
     let told = own
         .iter()
         .any(|field| !by_ai(ledger, name, &field.key()))
@@ -1166,6 +1166,16 @@ mod tests {
     }
 
     #[test]
+    fn a_table_is_said_with_its_schema_only_beside_another_one() {
+        let orders = Name::new("sales", "orders");
+        let beside = |schema| orders.beside(&Name::new(schema, "log"));
+        assert_eq!(
+            (&*beside("sales"), &*beside("audit")),
+            ("orders", "sales.orders")
+        );
+    }
+
+    #[test]
     fn every_column_has_a_line_and_a_comment_stands_in_for_a_fact() {
         let facts = crate::facts::read_table(
             "columns:\n  id:\n    means: \"Its number\"\n  gone:\n    means: \"The old one\"\n",
@@ -1183,12 +1193,12 @@ mod tests {
                 Standing::Nothing
             ]
         );
-        assert_eq!(lines[1].means.as_deref(), Some("Points to sales.orders"));
+        assert_eq!(lines[1].means.as_deref(), Some("Points to orders"));
         assert_eq!(lines[2].means.as_deref(), Some("What support wrote"));
         assert_eq!(not_here(&table, &facts), [("gone", "The old one")]);
         assert_eq!(
             why(&table, &facts, &Ledger::default(), "order_id"),
-            ["It is a key to sales.orders."]
+            ["It is a key to orders."]
         );
 
         let at = SystemTime::UNIX_EPOCH;
@@ -1298,7 +1308,7 @@ mod tests {
         assert_eq!(shown(None, "Here.", 3), ["id", "order_id", "carrier"]);
         let all = worth_showing(&table, Some(&facts), None, "", 5);
         let means = |at: usize| all.get(at).and_then(|shown| shown.means.as_deref());
-        assert_eq!(means(1), Some("Points to sales.orders"));
+        assert_eq!(means(1), Some("Points to orders"));
         assert_eq!(means(3), Some("Who delivers"));
         assert_eq!(means(4), None);
     }

@@ -11,7 +11,7 @@ use sequelizer_engine::filter::Family;
 use sequelizer_engine::profile::{ColumnProfile, Profile, Spread};
 use sequelizer_engine::{About, ColumnDefault, ColumnDetail, Shape, TableDetails, Writes};
 use sequelizer_engine::{
-    Calls, FunctionDetails, ObjectDetails, ViewColumn, ViewDetails, Volatility,
+    Calls, FunctionDetails, ObjectDetails, SearchPath, ViewColumn, ViewDetails, Volatility,
 };
 use sequelizer_engine::{Distinct, ObjectKind};
 use sequelizer_engine::{Listing, Object, Schema};
@@ -652,9 +652,9 @@ fn macro_of(signature: &str, row: &Row) -> FunctionDetails {
         comment: owned(row, 2),
         source: owned(row, 1),
         public_execute: false,
-        executable_by: Vec::new(),
-        search_path: None,
-        calls: Calls::NotTracked,
+        executable_by: None,
+        search_path: SearchPath::Own,
+        calls: Calls::Unknown,
     }
 }
 

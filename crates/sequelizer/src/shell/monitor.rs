@@ -20,6 +20,7 @@ use gpui::{
     KeyBinding, ParentElement, Render, SharedString, Styled, Task, WeakEntity, Window, actions,
     div, prelude::*, px, rgb,
 };
+use sequelizer_engine::Dialect;
 use sequelizer_engine::monitor::{Now, Which};
 use sequelizer_engine::sessions::Session;
 
@@ -173,6 +174,13 @@ impl Monitor {
             after: None,
             dev: dev::steps(),
         }
+    }
+
+    /// Whose SQL the server speaks.
+    fn dialect(&self) -> Dialect {
+        self.place.as_ref().map_or(Dialect::Postgres, |place| {
+            place.connection.capabilities().dialect
+        })
     }
 
     // ---- What the window tells it ----

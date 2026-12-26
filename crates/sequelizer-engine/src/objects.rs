@@ -257,6 +257,7 @@ impl ObjectKind {
             Self::ForeignServer => 12,
             Self::Trigger => 13,
             Self::Index => 14,
+            Self::Event => 15,
         }
     }
 
@@ -289,6 +290,7 @@ impl ObjectKind {
             Self::ForeignServer => "foreign_server",
             Self::Trigger => "trigger",
             Self::Index => "index",
+            Self::Event => "event",
         }
     }
 
@@ -311,6 +313,7 @@ impl ObjectKind {
             Self::ForeignServer,
             Self::Trigger,
             Self::Index,
+            Self::Event,
         ]
         .into_iter()
         .find(|kind| kind.key() == key)
@@ -335,6 +338,7 @@ impl ObjectKind {
             Self::ForeignServer => "foreign server",
             Self::Trigger => "trigger",
             Self::Index => "index",
+            Self::Event => "event",
         }
     }
 }

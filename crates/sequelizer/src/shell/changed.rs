@@ -16,7 +16,7 @@ use gpui::{
 };
 use sequelizer_context::fits::UnknownCode;
 use sequelizer_context::{Catalog, Name, Shift, Table, Told, What};
-use sequelizer_engine::ObjectKind;
+use sequelizer_engine::{Dialect, ObjectKind};
 use sequelizer_store::{Scope, Unseen};
 
 use super::meaning::Meaning;
@@ -269,7 +269,12 @@ struct Drawn {
     action: Option<(&'static str, ChangedEvent)>,
 }
 
-fn drawn(line: &Line, empty: &BTreeMap<(Name, Box<str>), f64>, palette: &Palette) -> Drawn {
+fn drawn(
+    line: &Line,
+    empty: &BTreeMap<(Name, Box<str>), f64>,
+    dialect: Dialect,
+    palette: &Palette,
+) -> Drawn {
     let new = (Icon::Plus, palette.ok);
     let gone = (Icon::Close, palette.danger);
     let open = |table: &Name| Some(("Open", ChangedEvent::Open(table.clone())));
@@ -281,55 +286,59 @@ fn drawn(line: &Line, empty: &BTreeMap<(Name, Box<str>), f64>, palette: &Palette
             beside,
             action: Some(("Open", ChangedEvent::OpenSchema(name.clone()))),
         },
-        Told::Shift(Shift { table, what }) => match what {
-            What::TableAdded => Drawn {
-                mark: new,
-                title: format!("{table}, a new table"),
-                beside,
-                action: open(table),
-            },
-            What::ColumnAdded(column) => {
-                // The key owns its names: a copy to look it up by.
-                let share = empty.get(&(table.clone(), column.clone()));
-                let words = share.and_then(|share| emptiness(*share));
-                Drawn {
+        Told::Shift(Shift { table, what }) => {
+            let called = dialect.called(&table.schema, &table.table);
+            match what {
+                What::TableAdded => Drawn {
                     mark: new,
-                    title: format!("{table}.{column}, a new column"),
-                    beside: words
-                        .map_or_else(|| line.beside.to_string(), |w| format!("{beside}, {w}")),
+                    title: format!("{called}, a new table"),
+                    beside,
                     action: open(table),
+                },
+                What::ColumnAdded(column) => {
+                    // The key owns its names: a copy to look it up by.
+                    let share = empty.get(&(table.clone(), column.clone()));
+                    let words = share.and_then(|share| emptiness(*share));
+                    Drawn {
+                        mark: new,
+                        title: format!("{called}.{column}, a new column"),
+                        beside: words
+                            .map_or_else(|| line.beside.to_string(), |w| format!("{beside}, {w}")),
+                        action: open(table),
+                    }
                 }
+                What::Retyped(column, _, now) => Drawn {
+                    mark: (Icon::Alert, palette.warning),
+                    title: format!("{called}.{column} is {now} now"),
+                    beside,
+                    action: open(table),
+                },
+                What::ColumnGone(column) => Drawn {
+                    mark: gone,
+                    title: format!("{called}.{column} is gone"),
+                    beside,
+                    action: open(table),
+                },
+                What::TableGone => Drawn {
+                    mark: gone,
+                    title: format!("{called} is gone"),
+                    beside,
+                    action: None,
+                },
             }
-            What::Retyped(column, _, now) => Drawn {
-                mark: (Icon::Alert, palette.warning),
-                title: format!("{table}.{column} is {now} now"),
-                beside,
-                action: open(table),
-            },
-            What::ColumnGone(column) => Drawn {
-                mark: gone,
-                title: format!("{table}.{column} is gone"),
-                beside,
-                action: open(table),
-            },
-            What::TableGone => Drawn {
-                mark: gone,
-                title: format!("{table} is gone"),
-                beside,
-                action: None,
-            },
-        },
+        }
     }
 }
 
 /// A value nobody has said the meaning of.
-fn drawn_code(table: &Name, code: UnknownCode, palette: &Palette) -> Drawn {
+fn drawn_code(table: &Name, code: UnknownCode, dialect: Dialect, palette: &Palette) -> Drawn {
+    let called = dialect.called(&table.schema, &table.table);
     let rows = code
         .rows
         .map(|rows| format!("About {}. ", units::count(rows, "row", "rows")));
     Drawn {
         mark: (Icon::Alert, palette.warning),
-        title: format!("{table}.{} has a new value, {}", code.column, code.value),
+        title: format!("{called}.{} has a new value, {}", code.column, code.value),
         beside: format!(
             "{}Its meaning doesn’t know about it",
             rows.unwrap_or_default()
@@ -371,6 +380,8 @@ pub(super) struct ChangedView {
     meaning: Option<(Entity<Meaning>, Subscription)>,
     /// The saved connection: what the switch is kept for.
     connection: Option<i64>,
+    /// How its tables are called.
+    dialect: Dialect,
 }
 
 impl EventEmitter<ChangedEvent> for ChangedView {}
@@ -383,13 +394,18 @@ impl Focusable for ChangedView {
 }
 
 impl ChangedView {
-    fn new(changed: Entity<Changed>, connection: Option<i64>, cx: &mut Context<Self>) -> Self {
+    fn new(
+        changed: Entity<Changed>,
+        (connection, dialect): (Option<i64>, Dialect),
+        cx: &mut Context<Self>,
+    ) -> Self {
         Self {
             focus: cx.focus_handle(),
             _changed: cx.observe(&changed, |_, _, cx| cx.notify()),
             changed,
             meaning: None,
             connection,
+            dialect,
         }
     }
 
@@ -557,11 +573,11 @@ impl Render for ChangedView {
             .as_ref()
             .map_or_else(Vec::new, |(meaning, _)| meaning.read(cx).unknown_codes());
         let lines: Vec<Div> = lines
-            .map(|line| drawn(line, &changed.empty, palette))
+            .map(|line| drawn(line, &changed.empty, self.dialect, palette))
             .chain(
                 codes
                     .into_iter()
-                    .map(|(table, code)| drawn_code(&table, code, palette)),
+                    .map(|(table, code)| drawn_code(&table, code, self.dialect, palette)),
             )
             .enumerate()
             .map(|(at, drawn)| Self::line(at, drawn, palette, cx))
@@ -805,7 +821,8 @@ impl Shell {
         // The page reads the window's own state.
         let changed = Entity::clone(&self.changed);
         let connection = self.saved.as_ref().map(|saved| saved.id);
-        let view = cx.new(|cx| ChangedView::new(changed, connection, cx));
+        let dialect = self.can().dialect;
+        let view = cx.new(|cx| ChangedView::new(changed, (connection, dialect), cx));
         let events = cx.subscribe_in(&view, window, |shell, _, event, window, cx| {
             shell.changed_pressed(event, window, cx);
         });
@@ -930,7 +947,7 @@ mod tests {
         let words: Vec<(String, String, bool)> = said
             .lines
             .iter()
-            .map(|line| drawn(line, &empty, &theme::SLATE_LIGHT))
+            .map(|line| drawn(line, &empty, Dialect::Postgres, &theme::SLATE_LIGHT))
             .map(|d| (d.title, d.beside, d.action.is_some()))
             .collect();
         let line = |title: &str, beside: &str, act| (title.to_owned(), beside.to_owned(), act);

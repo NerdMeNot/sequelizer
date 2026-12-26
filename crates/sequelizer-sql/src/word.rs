@@ -7,7 +7,7 @@ use sequelizer_context::{Catalog, Table};
 
 use crate::Dialect;
 use crate::blanks::{next_clause, with_blanks};
-use crate::complete::quote_name_in;
+use crate::complete::path_in;
 use crate::lex::TokenKind;
 use crate::scope::Sig;
 
@@ -61,11 +61,7 @@ pub fn trial(dialect: Dialect, word: &str, catalog: &Catalog) -> Option<Trial> {
         });
     }
     let table = table_of(&sigs, catalog)?;
-    let from = format!(
-        "{}.{}",
-        quote_name_in(dialect, &table.name.schema),
-        quote_name_in(dialect, &table.name.table)
-    );
+    let from = path_in(dialect, &table.name);
     let clause = next_clause(&sigs, 0, &["where"]).and_then(|at| sigs.get(at));
     let shown = clause.map_or(Some(word), |clause| word.get(..clause.range.start))?;
     let kept = clause.and_then(|clause| word.get(clause.range.end..));

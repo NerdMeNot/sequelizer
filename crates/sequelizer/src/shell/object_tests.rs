@@ -4,9 +4,9 @@
 
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, prelude::*};
 use sequelizer_engine::{
-    Calls, Dependency, Exposure, Fires, FunctionDetails, Index, IndexDetails, IndexKind,
-    MatviewDetails, ObjectDetails, ObjectKind, SequenceInfo, Similar, Trigger, TriggerDetails,
-    TriggerState, TypeDetails, TypeShape, ViewColumn, ViewDetails, Volatility,
+    Calls, Dependency, Dialect, Exposure, Fires, FunctionDetails, Index, IndexDetails, IndexKind,
+    MatviewDetails, ObjectDetails, ObjectKind, SearchPath, SequenceInfo, Similar, Trigger,
+    TriggerDetails, TriggerState, TypeDetails, TypeShape, ViewColumn, ViewDetails, Volatility,
 };
 
 use super::{
@@ -23,6 +23,7 @@ fn dependency(kind: &str, name: &str) -> Dependency {
 }
 
 const ASKED: Asked<'static> = Asked {
+    dialect: Dialect::Postgres,
     schema: "shop",
     name: "paid_orders",
     has_rows: true,
@@ -208,14 +209,31 @@ fn function(security_definer: bool, search_path: Option<&str>, source: Option<&s
             comment: None,
             source: source.map(Into::into),
             public_execute: true,
-            executable_by: Vec::new(),
-            search_path: search_path.map(Into::into),
+            executable_by: Some(Vec::new()),
+            search_path: search_path
+                .map_or(SearchPath::Callers, |path| SearchPath::Fixed(path.into())),
             calls: Calls::Counted {
                 calls: 1_204,
                 total_ms: 2_500.0,
             },
         }),
     )
+}
+
+#[test]
+fn a_functions_ways_are_said_in_its_engines_words() {
+    let read = function(true, None, None);
+    let ObjectDetails::Function(details) = read.details() else {
+        panic!("a function")
+    };
+    assert_eq!(
+        super::function_subtitle(details, Dialect::MySql),
+        "plpgsql · NOT DETERMINISTIC · SQL SECURITY DEFINER · returns void"
+    );
+    assert_eq!(
+        super::function_subtitle(details, Dialect::Postgres),
+        "plpgsql · VOLATILE · SECURITY DEFINER · returns void"
+    );
 }
 
 #[test]

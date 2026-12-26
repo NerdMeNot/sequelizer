@@ -232,6 +232,40 @@ pub fn compared(before_ms: f64, expected_ms: f64, now_ms: f64, calls: u64) -> Ch
     }
 }
 
+/// Why a change can't be tried.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum CantTry {
+    /// The query is given something no column says the values of: these
+    /// parameters.
+    #[error("only you know what {} stands for in it", named(.0))]
+    NoValues(Box<[u32]>),
+    #[error("the query changes rows, so it isn\u{2019}t run to be timed")]
+    Writes,
+    #[error("the query calls {0}, which acts on the server")]
+    Acts(Box<str>),
+    /// Rows changed since the oldest transaction still open keep the
+    /// server from using a new index in the transaction that made it.
+    #[error(
+        "{0} has rows that changed a moment ago, and the server won\u{2019}t use a new index \
+         for them yet: vacuum it there, then try again"
+    )]
+    TooFresh(Box<str>),
+    /// Where an index is tried on a copy of the table.
+    #[error(
+        "{0} is too large to copy for a try: try it on an environment that holds fewer of its rows"
+    )]
+    TooLarge(Box<str>),
+    /// The copy can be read once in a query, and no more.
+    #[error("the query reads {0} more than once, which a copy to try on can\u{2019}t be")]
+    ReadTwice(Box<str>),
+}
+
+/// `$1 and $3`.
+fn named(parameters: &[u32]) -> String {
+    let named: Vec<String> = parameters.iter().map(|n| format!("${n}")).collect();
+    named.join(" and ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

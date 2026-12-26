@@ -4,40 +4,14 @@
 use std::fmt::Write as _;
 use std::str::FromStr;
 
-use sequelizer_engine::TlsMode;
+use sequelizer_engine::address::ServerAddress;
+use sequelizer_engine::{Engine, TlsMode};
 use tokio_postgres::config::Host;
 
 use crate::Error;
 
-/// What a connection URL says. Anything it leaves out is `None`, for the
-/// form to fill with its own default.
-#[derive(PartialEq, Eq)]
-pub struct ParsedUrl {
-    pub host: Option<Box<str>>,
-    pub port: Option<u16>,
-    pub user: Option<Box<str>>,
-    pub database: Option<Box<str>>,
-    /// A password written into the URL. The caller moves it to the
-    /// Keychain; it is never saved with the rest.
-    pub password: Option<Box<str>>,
-    pub tls: Option<TlsMode>,
-}
-
-impl std::fmt::Debug for ParsedUrl {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ParsedUrl")
-            .field("host", &self.host)
-            .field("port", &self.port)
-            .field("user", &self.user)
-            .field("database", &self.database)
-            .field("password", &self.password.as_ref().map(|_| "…"))
-            .field("tls", &self.tls)
-            .finish()
-    }
-}
-
 /// Reads `text` as a PostgreSQL connection URL or key=value string.
-pub fn parse_url(text: &str) -> Result<ParsedUrl, Error> {
+pub fn parse_url(text: &str) -> Result<ServerAddress, Error> {
     let (rest, sslmode) = take_sslmode(text.trim());
     let tls = match sslmode {
         None => None,
@@ -55,7 +29,8 @@ pub fn parse_url(text: &str) -> Result<ParsedUrl, Error> {
         // A socket directory is not a host this form connects to.
         Host::Unix(_) => None,
     });
-    Ok(ParsedUrl {
+    Ok(ServerAddress {
+        engine: Some(Engine::Postgres),
         host,
         port: config.get_ports().first().copied(),
         user: config.get_user().map(Box::from),
@@ -103,7 +78,7 @@ pub fn url_of((host, port): (&str, u16), user: &str, database: &str, tls: TlsMod
 /// Reads what a person types or pastes in Home's one box: a URL, a
 /// key=value string, or a bare address (`host`, `host:port`,
 /// `user@host:port/database`).
-pub fn read_address(text: &str) -> Result<ParsedUrl, Error> {
+pub fn read_address(text: &str) -> Result<ServerAddress, Error> {
     let text = text.trim();
     if text.contains("://") || text.contains('=') {
         return parse_url(text);
@@ -146,9 +121,10 @@ pub fn read_address(text: &str) -> Result<ParsedUrl, Error> {
                 .filter(|port| *port > 0)
                 .ok_or_else(|| Error::Unexpected(format!("port {port:?}").into()))?,
         ),
-        None => Some(5432),
+        None => None,
     };
-    Ok(ParsedUrl {
+    Ok(ServerAddress {
+        engine: None,
         host: Some(host.into()),
         port,
         user: user.map(Box::from),
@@ -254,7 +230,8 @@ mod tests {
         assert_eq!((url.user, url.database), (None, None));
         let url = read_address(" sam@db-stg.internal/orders ").unwrap();
         assert_eq!(url.user.as_deref(), Some("sam"));
-        assert_eq!(url.port, Some(5432));
+        // Nothing says which engine's it is: the form knows its port.
+        assert_eq!((url.engine, url.port), (None, None));
         assert_eq!(url.database.as_deref(), Some("orders"));
         assert_eq!(
             read_address("[::1]:5433").unwrap().host.as_deref(),

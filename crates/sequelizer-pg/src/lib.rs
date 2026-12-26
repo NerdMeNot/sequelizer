@@ -19,7 +19,6 @@ pub mod atlas;
 mod catalog;
 mod connect;
 pub mod ddl;
-mod dial;
 pub mod drafted;
 pub mod edit;
 mod explain;
@@ -39,7 +38,6 @@ mod problem;
 mod quote;
 pub mod results;
 mod sessions;
-mod ssh;
 pub mod table;
 pub mod table_overview;
 mod tls;
@@ -62,8 +60,8 @@ pub use objects::{column_privilege_check, columns_sql, open_sql};
 pub use origins::{Named, Origin};
 pub use overview::trouble_sql;
 pub use results::{Cell, Outcome, Page, ResultColumn, RowsOpen};
-pub use tls::{ClientCert, TlsFiles};
-pub use url::{ParsedUrl, parse_url, read_address, url_of};
+pub use sequelizer_net::tls::{ClientCert, Tls, TlsFiles};
+pub use url::{parse_url, read_address, url_of};
 
 /// "must be owner of table refunds" is about `refunds`.
 fn named(message: &str) -> Option<&str> {
@@ -103,7 +101,7 @@ pub enum Error {
     Network(Box<std::io::Error>),
     /// The SSH bastion could not be used.
     #[error("{}", .0.message)]
-    Ssh(Box<ssh::SshFailure>),
+    Ssh(Box<sequelizer_net::ssh::SshFailure>),
     /// A plan was asked for a statement with parameters ($1…), which
     /// only a generic plan (PostgreSQL 16+) can take.
     #[error(
@@ -251,28 +249,6 @@ fn with_causes(error: &(dyn std::error::Error + 'static)) -> String {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// How the connection is encrypted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Tls {
-    /// Plain TCP. Only sensible for a database on this Mac.
-    Off,
-    /// Encrypted, but the certificate is not checked (libpq's `require`).
-    Require,
-    /// Encrypted, and the certificate must be valid for the host name,
-    /// checked against the macOS Keychain (libpq's `verify-full`).
-    VerifyFull,
-}
-
-impl From<sequelizer_engine::TlsMode> for Tls {
-    fn from(mode: sequelizer_engine::TlsMode) -> Self {
-        match mode {
-            sequelizer_engine::TlsMode::Off => Self::Off,
-            sequelizer_engine::TlsMode::Require => Self::Require,
-            sequelizer_engine::TlsMode::Verify => Self::VerifyFull,
-        }
-    }
-}
-
 /// Where and how to connect. The password comes from the Keychain and is
 /// only borrowed here; it is never kept.
 #[derive(Debug, Clone, Copy)]
@@ -407,7 +383,7 @@ pub struct Server {
     tls: Tls,
     tls_files: Option<TlsFiles>,
     host: Box<str>,
-    dialer: dial::Dialer,
+    dialer: sequelizer_net::dial::Dialer,
     /// The result being browsed, if any: see [`results`].
     open: Option<results::Open>,
     /// The person's session is inside a transaction block they began, as
@@ -514,7 +490,7 @@ pub struct Canceller {
     tls: Tls,
     tls_files: Option<TlsFiles>,
     host: Arc<str>,
-    dialer: dial::Dialer,
+    dialer: sequelizer_net::dial::Dialer,
 }
 
 impl fmt::Debug for Canceller {

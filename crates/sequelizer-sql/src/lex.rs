@@ -41,8 +41,11 @@ pub struct Token {
 pub enum StringKind {
     /// `'…'`, `B'…'`, `X'…'`, `N'…'`, `U&'…'`: only `''` escapes a quote.
     Standard,
-    /// `E'…'`: a backslash escapes the next character too.
+    /// `E'…'`, and any `'…'` of MySQL's: a backslash escapes the next
+    /// character too.
     Escape,
+    /// MySQL's `"…"`, the same.
+    Double,
 }
 
 /// What is still open at the start of a line.
@@ -337,7 +340,11 @@ fn scan_normal(rules: &Rules, text: &str, pos: usize) -> (TokenKind, usize, Line
     let next = at(bytes, pos + 1);
     let line_comment = |b: u8| {
         let start = rules.comments.line.as_bytes();
-        start.first() == Some(&b) && bytes.get(pos..).is_some_and(|rest| rest.starts_with(start))
+        let is_one = start.first() == Some(&b)
+            && bytes.get(pos..).is_some_and(|rest| rest.starts_with(start));
+        let after = at(bytes, pos + start.len());
+        (is_one && (!rules.comments.spaced || after.is_none_or(is_space)))
+            || (rules.comments.hash && b == b'#')
     };
     match first {
         b if is_space(b) => normal(TokenKind::Whitespace, run(bytes, pos, is_space)),
@@ -357,7 +364,8 @@ fn scan_normal(rules: &Rules, text: &str, pos: usize) -> (TokenKind, usize, Line
             let (end, state) = block_comment(rules, bytes, pos + 2, 1);
             (TokenKind::Comment, end, state)
         }
-        b'\'' => open_string(bytes, pos + 1, StringKind::Standard),
+        b'\'' => open_string(bytes, pos + 1, rules.strings.plain),
+        b'"' if rules.strings.double => open_string(bytes, pos + 1, StringKind::Double),
         b if rules.opening(b).is_some() => {
             let close = rules.opening(b).map_or(b, |q| q.close);
             open_quoted(rules, bytes, pos + 1, close)
@@ -453,11 +461,16 @@ fn open_quoted(
 /// the end and whether it closed.
 fn string_body(bytes: &[u8], pos: usize, quote: StringKind) -> (usize, bool) {
     let mut i = pos;
+    let close = if quote == StringKind::Double {
+        b'"'
+    } else {
+        b'\''
+    };
     while let Some(b) = at(bytes, i) {
         match b {
-            b'\\' if quote == StringKind::Escape => i += 2,
-            b'\'' if at(bytes, i + 1) == Some(b'\'') => i += 2,
-            b'\'' => return (i + 1, true),
+            b'\\' if quote != StringKind::Standard => i += 2,
+            b if b == close && at(bytes, i + 1) == Some(close) => i += 2,
+            b if b == close => return (i + 1, true),
             _ => i += 1,
         }
     }
@@ -548,7 +561,9 @@ fn dollar_body(text: &str, pos: usize, tag: &str) -> (usize, LineState) {
 /// `:name`, `@name` or `$name`, with `::` parts and a `(…)` suffix allowed
 /// where `::` is no cast (SQLite). With no name it is not a parameter.
 fn named_parameter(rules: &Rules, bytes: &[u8], pos: usize) -> (TokenKind, usize, LineState) {
-    let mut i = pos + 1;
+    // MySQL's own settings: `@@sql_mode`.
+    let own = at(bytes, pos) == Some(b'@') && at(bytes, pos + 1) == Some(b'@');
+    let mut i = pos + 1 + usize::from(own);
     let mut named = false;
     loop {
         match at(bytes, i) {

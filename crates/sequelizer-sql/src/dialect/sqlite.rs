@@ -29,10 +29,14 @@ pub(super) static RULES: Rules = Rules {
     ],
     comments: Comments {
         line: "--",
+        spaced: false,
+        hash: false,
         nested: false,
     },
     strings: Strings {
         prefixes: &[(b'x', StringKind::Standard)],
+        plain: StringKind::Standard,
+        double: false,
         unicode: false,
         dollar_quotes: false,
     },
@@ -92,7 +96,8 @@ pub(super) static RULES: Rules = Rules {
     quote_categories: &[Category::Reserved, Category::TypeOrFunction],
     body: Body {
         open: &["begin"],
-        after: Some("trigger"),
+        after: &["trigger"],
+        blocks: &[],
     },
     phrases: Phrases {
         start: &[
@@ -187,6 +192,10 @@ pub(super) static RULES: Rules = Rules {
     },
     writes: Writes {
         sets: false,
+        nulls_last: true,
+        home: true,
+        as_text: |sql| format!("CAST({sql} AS text)"),
+        differs: |column, value| format!("{column} IS DISTINCT FROM {value}"),
         text: |text| format!("'{}'", text.replace('\'', "''")),
         // Days are kept as text, year first, so they compare as they are.
         day: str::to_owned,

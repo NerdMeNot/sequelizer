@@ -17,6 +17,7 @@ use gpui::{
     App, AppContext as _, AsyncApp, Context, Entity, EventEmitter, FocusHandle, Focusable,
     SharedString, Subscription, Task, WeakEntity, Window,
 };
+use sequelizer_engine::address::ServerAddress;
 use sequelizer_engine::storage::StoreKeys;
 use sequelizer_engine::{
     AiAccess, ConnectProblem, Engine, Hue, Protection, Route, SshKey, TlsMode,
@@ -183,8 +184,6 @@ pub struct Form {
     pub(super) heading: Option<SharedString>,
     /// The names other saved connections have: a name is used once.
     pub(super) taken: Vec<Box<str>>,
-    /// An engine on its way, picked: the form says so instead of asking.
-    pub(super) soon: Option<&'static str>,
     /// The saved connection being edited, if any.
     pub(super) editing: Option<SavedConnection>,
     pub(super) tab: Tab,
@@ -249,6 +248,8 @@ pub struct Form {
 
 /// The settings as typed, owned so they can go to the store's thread.
 struct Typed {
+    /// The one picked.
+    engine: Engine,
     name: Box<str>,
     host: Box<str>,
     port: u16,
@@ -268,6 +269,7 @@ struct Typed {
 }
 
 impl Typed {
+    /// `engine` is the one that answered, which may not be the one picked.
     fn settings(&self, engine: Engine) -> ConnectionSettings<'_> {
         ConnectionSettings {
             name: &self.name,
@@ -300,6 +302,7 @@ impl Typed {
         // The target travels to the IO thread on its own.
         let bytes = |file: &KeptFile| Arc::from(&*file.pem);
         Target {
+            server: self.engine,
             host: self.host.clone(),
             port: self.port,
             user: self.user.clone(),
@@ -349,7 +352,11 @@ fn address_field(engine: Engine, cx: &mut App) -> Entity<TextField> {
 }
 
 /// A field for plain text.
-pub(super) fn plain(text: &str, placeholder: &'static str, cx: &mut App) -> Entity<TextField> {
+pub(super) fn plain(
+    text: &str,
+    placeholder: impl Into<SharedString>,
+    cx: &mut App,
+) -> Entity<TextField> {
     cx.new(|cx| TextField::new(text, cx).with_placeholder(placeholder))
 }
 
@@ -395,7 +402,7 @@ impl Form {
         let url = address_field(engine, cx);
         let name = plain(saved.map_or("", |s| &s.name), "", cx);
         let host = plain(saved.map_or("", |s| &s.host), "", cx);
-        let port = plain(&port, "5432", cx);
+        let port = plain(&port, engine.default_port().to_string(), cx);
         let database = plain(saved.map_or("", |s| &s.database), "", cx);
         let user = plain(saved.map_or("", |s| &s.user), "", cx);
         let password = secret(saved.is_some(), cx);
@@ -439,7 +446,6 @@ impl Form {
         let form = Self {
             engine,
             first,
-            soon: None,
             taken: Vec::new(),
             heading: None,
             tab: saved.map_or(Tab::Url, |_| Tab::Details),
@@ -701,10 +707,36 @@ impl Form {
             }
         }
         match db::read_address(&text) {
-            Ok(read) => self.fill_server(&read, cx),
+            Ok(read) => match read.engine.filter(|engine| !self.takes(*engine)) {
+                // An engine can't be changed under a saved connection.
+                Some(other) if self.is_edit() => {
+                    let (theirs, ours) = (other.display_name(), self.engine.display_name());
+                    self.url_problem = Some(
+                        format!(
+                            "This is a {theirs} address, and this connection is to {ours}: make a new one for it."
+                        )
+                        .into(),
+                    );
+                }
+                other => {
+                    if let Some(other) = other {
+                        self.pick_engine(other, cx);
+                    }
+                    self.fill_server(&read, cx);
+                }
+            },
             Err(error) => self.unreadable(&error),
         }
         self.edited(cx);
+    }
+
+    /// Whether an address of `other`'s goes with the engine picked.
+    fn takes(&self, other: Engine) -> bool {
+        self.engine == other
+            // What lists a lake's tables.
+            || (self.is_lake() && other == Engine::Postgres)
+            // Signed in to alike, and the server says which of them it is.
+            || (self.is_edit() && self.engine.is_mysql() && other.is_mysql())
     }
 
     /// Why what was pasted can't be read.
@@ -712,8 +744,8 @@ impl Form {
         self.url_problem = Some(format!("This can’t be read yet: {error}").into());
     }
 
-    /// A PostgreSQL server's address, each part in its field.
-    pub(super) fn fill_server(&mut self, read: &db::ParsedUrl, cx: &mut Context<Self>) {
+    /// A server's address, each part in its field.
+    pub(super) fn fill_server(&mut self, read: &ServerAddress, cx: &mut Context<Self>) {
         let fill = |field: &Entity<TextField>, value: &str, cx: &mut Context<Self>| {
             field.update(cx, |f, cx| f.set_text(value, cx));
         };
@@ -724,7 +756,11 @@ impl Form {
             cx,
         );
         // PostgreSQL's own default: the database named after the login.
-        let database = read.database.as_deref().or(read.user.as_deref());
+        let by_default = read
+            .user
+            .as_deref()
+            .filter(|_| self.engine.is_named_after_login());
+        let database = read.database.as_deref().or(by_default);
         fill(&self.database, database.unwrap_or_default(), cx);
         fill(&self.user, read.user.as_deref().unwrap_or_default(), cx);
         if let Some(password) = &read.password {
@@ -826,6 +862,7 @@ impl Form {
                 |saved| saved.ai_access,
             );
         Ok(Typed {
+            engine: self.engine,
             name,
             host,
             port,
@@ -1203,7 +1240,6 @@ impl Form {
             (!text.is_empty()).then(|| text.into())
         };
         Ok(Attempt {
-            engine: self.engine,
             // The attempt's own copy: the form may be edited meanwhile.
             editing: self.editing.clone(),
             password: typed_in(&self.password),
@@ -1281,7 +1317,6 @@ impl Form {
 /// One press of Connect, owned for the task that carries it out.
 struct Attempt {
     typed: Typed,
-    engine: Engine,
     editing: Option<SavedConnection>,
     /// Typed or chosen now; the rest come from where they are kept.
     password: Option<Box<str>>,
@@ -1331,7 +1366,6 @@ impl Attempt {
         };
         let Self {
             typed,
-            engine,
             editing,
             password,
             passphrase,
@@ -1342,6 +1376,8 @@ impl Attempt {
         } = self;
         let id = editing.as_ref().map(|saved| saved.id);
         let new = id.is_none();
+        // MySQL and MariaDB are signed in to alike: the server says which it is.
+        let engine = connection.engine();
         let client_certificate = typed.files.client_cert.is_some();
         let saving = cx.update(|cx| {
             cx.global::<Local>().ask(move |store| {
@@ -1411,5 +1447,72 @@ impl Attempt {
             cx.notify();
         })
         .ok();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+
+    use super::*;
+
+    #[gpui::test]
+    fn an_address_says_which_engine_it_is(cx: &mut TestAppContext) {
+        let (form, cx) =
+            cx.add_window_view(|_, cx| Form::new(None, Vec::new(), Vec::new(), true, cx));
+        for (address, engine, parts) in [
+            (
+                "mysql://ada:pw@db.example:3307/shop",
+                Engine::MySql,
+                ["db.example", "3307", "shop", "ada"],
+            ),
+            // No port or database said: nothing is made up for it.
+            (
+                "mariadb://ada@db.example",
+                Engine::MariaDb,
+                ["db.example", "", "", "ada"],
+            ),
+            // One that doesn't say goes with the engine picked.
+            (
+                "ada@db.example/shop",
+                Engine::MariaDb,
+                ["db.example", "", "shop", "ada"],
+            ),
+            // PostgreSQL's database is the login's own by default.
+            (
+                "postgres://ada@db.example",
+                Engine::Postgres,
+                ["db.example", "5432", "ada", "ada"],
+            ),
+        ] {
+            form.update(cx, |form, cx| {
+                form.url.update(cx, |url, cx| url.set_text(address, cx));
+                form.url_typed(cx);
+            });
+            cx.run_until_parked();
+            form.read_with(cx, |form, cx| {
+                assert!(form.url_problem.is_none(), "{address}");
+                assert_eq!(form.engine, engine, "{address}");
+                let fields = [&form.host, &form.port, &form.database, &form.user];
+                for (field, part) in fields.into_iter().zip(parts) {
+                    assert_eq!(field.read(cx).text(), part, "{address}");
+                }
+            });
+        }
+    }
+
+    /// What lists a lake's tables is a PostgreSQL of its own.
+    #[gpui::test]
+    fn a_lakes_postgres_stays_the_lakes(cx: &mut TestAppContext) {
+        let (form, cx) =
+            cx.add_window_view(|_, cx| Form::new(None, Vec::new(), Vec::new(), true, cx));
+        form.update(cx, |form, cx| {
+            form.pick_engine(Engine::DuckLake, cx);
+            form.url
+                .update(cx, |url, cx| url.set_text("postgres://ada@db/lake", cx));
+            form.url_typed(cx);
+        });
+        cx.run_until_parked();
+        form.read_with(cx, |form, _| assert_eq!(form.engine, Engine::DuckLake));
     }
 }

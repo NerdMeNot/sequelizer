@@ -185,7 +185,7 @@ fn refused(error: &russh::Error, verdict: Option<HostKey>) -> SshFailure {
         ),
         _ => {
             let problem = match error {
-                russh::Error::IO(io) => crate::problem::from_io(io),
+                russh::Error::IO(io) => crate::from_io(io),
                 russh::Error::ConnectionTimeout | russh::Error::Elapsed(_) => {
                     ConnectProblem::TimedOut
                 }

@@ -7037,6 +7037,7 @@ dependencies = [
  "sequelizer-editor",
  "sequelizer-engine",
  "sequelizer-lake",
+ "sequelizer-mysql",
  "sequelizer-pg",
  "sequelizer-sql",
  "sequelizer-sqlite",
@@ -7084,16 +7085,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "sequelizer-mysql"
+version = "0.1.0"
+dependencies = [
+ "sequelizer-context",
+ "sequelizer-engine",
+ "sequelizer-net",
+ "sequelizer-pg",
+ "sequelizer-sql",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "sequelizer-net"
+version = "0.1.0"
+dependencies = [
+ "russh",
+ "rustls",
+ "rustls-platform-verifier",
+ "sequelizer-engine",
+ "tokio",
+ "tokio-rustls",
+]
+
+[[package]]
 name = "sequelizer-pg"
 version = "0.1.0"
 dependencies = [
  "futures-sink",
  "postgres-protocol",
- "russh",
  "rustls",
- "rustls-platform-verifier",
  "sequelizer-context",
  "sequelizer-engine",
+ "sequelizer-net",
  "thiserror 2.0.21",
  "tokio",
  "tokio-postgres",

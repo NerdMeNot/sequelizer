@@ -14,7 +14,7 @@ use sequelizer_engine::question::{
 };
 
 use crate::listed::called_by;
-use crate::{Dialect, build, quote_name_in};
+use crate::{Dialect, build, path_in, quote_name_in};
 
 /// Tables whose rows are people: nobody is singled out unasked.
 pub(crate) const PEOPLE: &[&str] = &[
@@ -328,9 +328,8 @@ impl Begin {
             sql
         });
         Some(format!(
-            "SELECT min({time}), max({time}), count(*){kept} FROM {}.{}",
-            quote_name_in(dialect, &self.table.schema),
-            quote_name_in(dialect, &self.table.table),
+            "SELECT min({time}), max({time}), count(*){kept} FROM {}",
+            path_in(dialect, &self.table)
         ))
     }
 

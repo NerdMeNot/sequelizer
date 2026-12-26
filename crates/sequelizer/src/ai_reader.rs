@@ -12,6 +12,7 @@ use std::future::Future;
 use sequelizer_engine::result::{Limits, Rows};
 use sequelizer_engine::{AiAccess, AiScope, Engine, Marked, Personal};
 use sequelizer_lake::{AiLake, Keys};
+use sequelizer_mysql::AiMySql;
 use sequelizer_pg::Server;
 use sequelizer_sqlite::AiSqlite;
 use sequelizer_turso::{Address, AiTurso};
@@ -62,7 +63,7 @@ impl AiReader {
     ) -> impl Future<Output = Result<Self, Error>> + use<> {
         let task = io.spawn(async move {
             let (requests, queue) = mpsc::channel(2);
-            if target.is_embedded() {
+            if target.has_a_thread() {
                 open_inside(target, credentials, queue).await?;
                 return Ok(Self { requests });
             }
@@ -233,6 +234,7 @@ macro_rules! read_as {
 
 read_as!(sequelizer_lake);
 read_as!(sequelizer_sqlite);
+read_as!(sequelizer_mysql);
 
 macro_rules! inside {
     ($session:ty, $canceller:path, $is_old:expr, $renew:expr) => {
@@ -273,6 +275,9 @@ inside!(
 );
 // It reads the file itself, as it is now.
 inside!(AiSqlite, Canceller::Sqlite, |_| Ok(false), |_, _| Ok(()));
+
+// It asks the server itself, whose tables it reads before each query.
+inside!(AiMySql, Canceller::MySql, |_| Ok(false), |_, _| Ok(()));
 
 // It opens again once the tables it judges queries against have changed.
 inside!(
@@ -322,10 +327,12 @@ async fn open_inside(
                 reply,
                 queue,
             ),
-            // Whoever asked may have gone.
-            (None, None) => {
-                reply.send(Err(gone())).ok();
-            }
+            (None, None) => hold(
+                &|read| Ok(AiMySql::connect(&io, &read.mysql_options(&target))?),
+                read,
+                reply,
+                queue,
+            ),
         })
         .map_err(Error::here)?;
     opened.await.map_err(|_| gone())?

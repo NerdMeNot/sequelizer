@@ -5,11 +5,12 @@ use gpui::{
     AnyElement, Context, Div, Entity, Focusable as _, SharedString, Subscription, Window, div,
     prelude::*, px, rgb,
 };
-use sequelizer_engine::Surface;
 use sequelizer_engine::monitor::Now;
+use sequelizer_engine::{Dialect, Surface};
 
 use super::{Ending, Monitor, MonitorEvent};
 use crate::assets::Icon;
+use crate::db::end_session_sql;
 use crate::local::Local;
 use crate::shell::{QueryTab, Shell, came};
 use crate::theme::Palette;
@@ -53,7 +54,7 @@ pub(in crate::shell) struct FromMonitor {
 }
 
 /// The SQL, with what it does said over it.
-fn sql_of(ending: &Ending) -> String {
+fn sql_of(dialect: Dialect, ending: &Ending) -> String {
     let Ending { pid, open, waiting } = ending;
     let undoes = if *open {
         " Its open change rolls back"
@@ -76,11 +77,10 @@ fn sql_of(ending: &Ending) -> String {
             }
         }
     };
-    format!("-- Ends session {pid}.{undoes}{goes_on}\n{};", call(*pid))
-}
-
-fn call(pid: i32) -> String {
-    format!("SELECT pg_terminate_backend({pid})")
+    format!(
+        "-- Ends session {pid}.{undoes}{goes_on}\n{};",
+        end_session_sql(dialect, *pid)
+    )
 }
 
 impl Shell {
@@ -115,7 +115,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.new_tab(&sql_of(&ending), window, cx);
+        self.new_tab(&sql_of(self.can().dialect, &ending), window, cx);
         if let Some(tab) = self.tabs.last_mut() {
             tab.title = Some(format!("End session {}", ending.pid).into());
             tab.ends = Some(Box::new(FromMonitor {
@@ -165,11 +165,12 @@ impl Shell {
         sql: &str,
         cx: &mut Context<Self>,
     ) {
+        let dialect = self.can().dialect;
         let tab = self.tabs.iter_mut().find(|tab| tab.number == number);
         let Some(ends) = tab.and_then(|tab| tab.ends.as_mut()) else {
             return;
         };
-        ends.newest = sql.contains(&call(ends.ending.pid));
+        ends.newest = sql.contains(&end_session_sql(dialect, ends.ending.pid));
         if !ends.newest {
             return;
         }
@@ -338,11 +339,12 @@ mod tests {
     #[test]
     fn the_sql_says_what_it_does() {
         let of = |open, waiting| {
-            sql_of(&Ending {
+            let ending = Ending {
                 pid: 4121,
                 open,
                 waiting,
-            })
+            };
+            sql_of(Dialect::Postgres, &ending)
         };
         assert_eq!(
             of(true, 3),

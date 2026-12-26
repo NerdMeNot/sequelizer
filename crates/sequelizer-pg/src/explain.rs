@@ -489,7 +489,7 @@ impl Builder {
             .collect();
         let actual = match (self.rows, self.loops, self.total_ms) {
             (Some(rows), Some(loops), total) => Some(Actual {
-                rows,
+                rows: Some(rows),
                 loops,
                 total_ms: total.unwrap_or(0.0),
                 // Set for the steps under a gather once all are read.
@@ -602,7 +602,7 @@ mod tests {
         assert_eq!(plan.execution_ms, Some(2840.3));
         assert_eq!(plan.planning_ms, Some(0.42));
         let scan = &plan.steps[2];
-        assert_eq!(scan.actual.map(|a| a.rows), Some(131_022_410.0));
+        assert_eq!(scan.actual.and_then(|a| a.rows), Some(131_022_410.0));
         assert_eq!(
             scan.details.iter().map(|d| &**d).collect::<Vec<_>>(),
             ["Filter: (i.qty > 0)", "Rows Removed by Filter: 12"]
@@ -707,7 +707,7 @@ mod tests {
         let scan = plan.steps[1].actual.unwrap();
         assert!((scan.processes - 3.0).abs() < f64::EPSILON);
         assert!((scan.all_ms() - 38.0).abs() < 1e-9);
-        assert!((scan.all_rows() - 30.0).abs() < 1e-9);
+        assert!((scan.all_rows().unwrap() - 30.0).abs() < 1e-9);
         assert!((plan.self_ms(0).unwrap() - 2.0).abs() < 1e-9);
         assert!((plan.steps[0].actual.unwrap().processes - 1.0).abs() < f64::EPSILON);
     }

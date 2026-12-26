@@ -313,7 +313,8 @@ impl AiLake {
                     let took = step.actual.map_or_else(String::new, |actual| {
                         format!(
                             " actual rows={} time={:.2} ms",
-                            actual.rows, actual.total_ms
+                            actual.rows.unwrap_or_default(),
+                            actual.total_ms
                         )
                     });
                     format!(

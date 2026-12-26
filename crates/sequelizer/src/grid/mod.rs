@@ -144,7 +144,7 @@ impl Failure {
     fn new(error: &crate::db::Error, at: Option<Placed>, login: Option<&str>) -> Self {
         Self {
             message: error.to_string().into(),
-            code: error.code().map(Into::into),
+            code: error.code(),
             hint: error.hint().map(Into::into),
             at,
             // Kept with the failure, which outlives the connection.
@@ -2087,6 +2087,7 @@ mod tests {
 
         let mut keyset = super::Keyset {
             table: Arc::new(TableSource {
+                dialect: sequelizer_engine::Dialect::Postgres,
                 schema: "shop".into(),
                 name: "orders".into(),
                 key: RowKey {

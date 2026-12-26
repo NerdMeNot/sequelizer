@@ -519,7 +519,7 @@ impl Monitor {
                         .min_w_0()
                         .child(div().semibold().truncate().child(title))
                         .child(div().small().text_color(rgb(palette.muted)).child(
-                            "Slow queries, missing indexes and tables to vacuum are in Optimise.",
+                            "Slow queries, missing indexes and those never read are in Optimise.",
                         )),
                 )
                 .child(

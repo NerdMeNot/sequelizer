@@ -14,14 +14,13 @@ server-tests = []
 [dependencies]
 sequelizer-context.workspace = true
 sequelizer-engine.workspace = true
+sequelizer-net.workspace = true
 tokio-postgres.workspace = true
 postgres-protocol.workspace = true
 futures-sink.workspace = true
 rustls.workspace = true
 tokio-rustls.workspace = true
-rustls-platform-verifier.workspace = true
 thiserror.workspace = true
-russh.workspace = true
 # `rt` to drive each connection on its own task; `macros` for `try_join!`, which
 # sends pipelined statements in one round trip; `net` and `time` to dial and time
 # each step of connecting (tokio-postgres's `runtime` already compiles both).

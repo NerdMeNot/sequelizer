@@ -300,7 +300,9 @@ impl<'a> Behind<'a> {
         } else {
             format!("{by} AS {name}")
         };
-        let sql = self.written(&format!("{shown},\n       count(*) AS rows"), &[]);
+        // A word of the language in some.
+        let rows = quote_name_in(self.dialect, "rows");
+        let sql = self.written(&format!("{shown},\n       count(*) AS {rows}"), &[]);
         Some(format!("{sql}\nGROUP BY 1\nORDER BY {order}"))
     }
 
@@ -508,7 +510,7 @@ impl<'a> Behind<'a> {
         ours.or_else(|| {
             writes.also_starts.iter().find_map(|(step, written)| {
                 let (before, after) = written.split_once("{}")?;
-                cut_as(sql, *step, before, |_| after.to_owned())
+                cut_as(sql, *step, before, |of| after.replace("{}", of))
             })
         })
     }
@@ -631,7 +633,9 @@ impl Shown<'_> {
 pub fn sorted(dialect: Dialect, sql: &str, at: usize, down: bool) -> String {
     let sigs = with_blanks(dialect, sql);
     let place = at + 1;
-    let order = if down {
+    let order = if down && !rules(dialect).writes.nulls_last {
+        format!("ORDER BY {place} DESC")
+    } else if down {
         format!("ORDER BY {place} DESC NULLS LAST")
     } else {
         format!("ORDER BY {place}")

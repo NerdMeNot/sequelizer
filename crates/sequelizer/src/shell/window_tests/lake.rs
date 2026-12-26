@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use gpui::{Entity, TestAppContext};
+use gpui::{Entity, TestAppContext, VisualTestContext};
 use sequelizer_engine::lake::{LakeCatalog, LakePlace};
 use sequelizer_engine::{AiAccess, Engine, Surface, TlsMode};
 use sequelizer_store::{ConnectionSettings, Joining, PasswordFrom};
@@ -92,6 +92,8 @@ fn the_catalogs_server_is_watched_and_leads_to_monitor(cx: &mut TestAppContext) 
     });
     assert!(cx.debug_bounds("rail-trouble").is_none());
 
+    its_first_table_is_made(&shell, cx);
+
     // What the minute's read finds is said on the rail; looking at the
     // catalog reads it again, and it is over.
     shell.update(cx, Shell::show_trouble);
@@ -99,6 +101,9 @@ fn the_catalogs_server_is_watched_and_leads_to_monitor(cx: &mut TestAppContext) 
     assert!(cx.debug_bounds("rail-trouble").is_some());
     click("rail-lake", cx);
     assert_eq!(shell.read_with(cx, |s, _| s.surface), Surface::Lake);
+    until(cx, "its page", |cx| {
+        cx.debug_bounds("lake-catalog").is_some()
+    });
     click("lake-catalog", cx);
     let listed = shell.read_with(cx, |s, cx| Entity::clone(&s.lake.view.read(cx).listed));
     until(cx, "the catalog", |cx| {
@@ -120,4 +125,16 @@ fn the_catalogs_server_is_watched_and_leads_to_monitor(cx: &mut TestAppContext) 
 
     drop(shell);
     std::fs::remove_dir_all(&files).ok();
+}
+
+/// The table an empty lake offers to start with is one it can keep.
+fn its_first_table_is_made(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    until(cx, "the lake open", |cx| {
+        shell.read_with(cx, |shell, _| shell.connection().is_some())
+    });
+    shell.read_with(cx, |shell, _| {
+        let lake = shell.connection().unwrap();
+        let first = crate::db::first_table_sql(lake.capabilities().dialect);
+        wait(lake.run(first.trim_end().trim_end_matches(';'), 1)).unwrap();
+    });
 }

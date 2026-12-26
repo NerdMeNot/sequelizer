@@ -70,6 +70,16 @@ impl Name {
         }
     }
 
+    /// How it is said beside `other`: its schema only where that is another.
+    #[must_use]
+    pub fn beside(&self, other: &Self) -> String {
+        if self.schema == other.schema {
+            self.table.to_string()
+        } else {
+            self.to_string()
+        }
+    }
+
     /// The same name, qualified by a database.
     #[must_use]
     pub fn with_database(self, database: &str) -> Self {

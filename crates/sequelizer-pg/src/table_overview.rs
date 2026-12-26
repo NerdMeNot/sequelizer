@@ -9,17 +9,13 @@ use sequelizer_context::ask::overview::{GROUPS_SHOWN, MONTHS_SHOWN, Plan, VALUES
 
 use sequelizer_engine::Dialect;
 
-use crate::quote::{as_text, quote_ident};
+use crate::quote::{as_text, ident_in, table_in};
 
 /// The table, quoted, with its sample.
 fn from(plan: &Plan<'_>, dialect: Dialect) -> String {
     let name = &plan.table.name;
     let sample = plan.sample.map_or_else(String::new, |p| dialect.sample(p));
-    format!(
-        "{}.{}{sample}",
-        quote_ident(&name.schema),
-        quote_ident(&name.table)
-    )
+    format!("{}{sample}", table_in(&name.schema, &name.table, dialect))
 }
 
 /// One row: the rows, each counted column's filled rows in the plan's
@@ -30,14 +26,15 @@ pub fn counts(plan: &Plan<'_>, dialect: Dialect) -> String {
     parts.extend(
         plan.counted
             .iter()
-            .map(|c| format!("count({})", quote_ident(&c.name))),
+            .map(|c| format!("count({})", ident_in(&c.name, dialect))),
     );
     if let Some(time) = plan.time {
-        let time = quote_ident(&time.name);
+        let time = ident_in(&time.name, dialect);
         parts.extend(["min", "max"].map(|end| match dialect {
             Dialect::Postgres | Dialect::DuckDb => format!("{end}({time})::date::text"),
             // Kept as text or as seconds, either is read as a day.
             Dialect::Sqlite => format!("date({end}({time}), 'auto')"),
+            Dialect::MySql | Dialect::MariaDb => format!("date({end}({time}))"),
         }));
     }
     format!("SELECT {} FROM {}", parts.join(", "), from(plan, dialect))
@@ -46,12 +43,13 @@ pub fn counts(plan: &Plan<'_>, dialect: Dialect) -> String {
 /// Rows a month, newest first: `2026-11` and its count.
 #[must_use]
 pub fn months(plan: &Plan<'_>, dialect: Dialect) -> Option<String> {
-    let time = quote_ident(&plan.time?.name);
+    let time = ident_in(&plan.time?.name, dialect);
     let month = match dialect {
         Dialect::Postgres | Dialect::DuckDb => {
             format!("left(date_trunc('month', {time})::date::text, 7)")
         }
         Dialect::Sqlite => format!("strftime('%Y-%m', {time}, 'auto')"),
+        Dialect::MySql | Dialect::MariaDb => format!("date_format({time}, '%Y-%m')"),
     };
     Some(format!(
         "SELECT {month}, count(*) FROM {} \
@@ -68,7 +66,7 @@ pub fn groups<'t>(plan: &Plan<'t>, dialect: Dialect) -> Vec<(&'t str, String)> {
         .iter()
         .take(GROUPS_SHOWN)
         .map(|column| {
-            let quoted = quote_ident(&column.name);
+            let quoted = ident_in(&column.name, dialect);
             (
                 &*column.name,
                 format!(

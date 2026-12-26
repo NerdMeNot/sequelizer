@@ -115,6 +115,8 @@ const ENGINES: &[(&str, &str)] = &[
     icon!("engine-duckdb.svg"),
     icon!("engine-sqlite.svg"),
     icon!("engine-libsql.svg"),
+    icon!("engine-mysql.svg"),
+    icon!("engine-mariadb.svg"),
 ];
 
 /// The icons by name, so a missing one is a compile error, not a blank.

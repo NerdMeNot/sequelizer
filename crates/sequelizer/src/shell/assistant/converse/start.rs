@@ -4,6 +4,7 @@
 
 use gpui::{Context, Div, SharedString, Window, div, prelude::*, px, rgb};
 use sequelizer_context::Catalog;
+use sequelizer_engine::Dialect;
 use sequelizer_engine::filter::Family;
 use sequelizer_sql::begin::Begin;
 
@@ -45,7 +46,7 @@ struct Start {
 
 /// The busiest table, asked about as it is read most: how many a day,
 /// where its rows have a time.
-fn busiest(catalog: &Catalog) -> Option<Start> {
+fn busiest(catalog: &Catalog, dialect: Dialect) -> Option<Start> {
     let table = catalog
         .tables()
         .iter()
@@ -67,8 +68,8 @@ fn busiest(catalog: &Catalog) -> Option<Start> {
         begins: Begins::Ask(title.clone()),
         title,
         detail: format!(
-            "From {}.{}, your {most} table",
-            table.name.schema, table.name.table
+            "From {}, your {most} table",
+            dialect.called(&table.name.schema, &table.name.table)
         )
         .into(),
     })
@@ -84,9 +85,11 @@ fn on_the_tables(question: SharedString) -> Start {
 }
 
 /// What these tables are about, a card each.
-fn telling(begins: &[Begin]) -> Vec<Start> {
+fn telling(begins: &[Begin], dialect: Dialect) -> Vec<Start> {
     let cards = begins.iter().flat_map(|begin| {
-        let from = SharedString::from(format!("From {}", begin.table()));
+        let from = begin.table();
+        let from = dialect.called(&from.schema, &from.table);
+        let from = SharedString::from(format!("From {from}"));
         let asked = begin.asked().into_iter().take(TELLING);
         asked.map(move |question| Start {
             mark: Icon::Bars,
@@ -109,7 +112,10 @@ impl ConverseView {
                 detail: format!("About {}", about.name).into(),
                 ..on_the_tables(question.into())
             });
-            return telling(&begins).into_iter().chain(query).collect();
+            return telling(&begins, assistant.dialect())
+                .into_iter()
+                .chain(query)
+                .collect();
         }
         // Something is added already: what can be asked of that.
         if !self.attached.is_empty() {
@@ -149,8 +155,10 @@ impl ConverseView {
         // What the busiest table is about; one that says too little is asked
         // how many it holds.
         let begins = self.questions.read(cx).begins(1, cx);
-        let telling = telling(&begins);
-        let counted = telling.is_empty().then(|| busiest(&assistant.catalog));
+        let telling = telling(&begins, assistant.dialect());
+        let counted = telling
+            .is_empty()
+            .then(|| busiest(&assistant.catalog, assistant.dialect()));
         let own: Vec<Start> = telling
             .into_iter()
             .chain(counted.flatten())

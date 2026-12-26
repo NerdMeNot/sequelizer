@@ -236,11 +236,16 @@ pub(super) fn grants(details: &TableDetails, palette: &Palette) -> AnyElement {
     flat_table(
         &cols,
         rows,
-        Some(format!(
-            "Granted directly on the table; logins get them by being, or belonging to, the \
-             role. Owner: {}.",
-            details.about.owner
-        )),
+        Some(if details.about.owner.is_empty() {
+            // Nobody owns a table there, and one may be granted from above.
+            "On the table, on its whole database or on every one.".to_owned()
+        } else {
+            format!(
+                "Granted directly on the table; logins get them by being, or belonging to, the \
+                 role. Owner: {}.",
+                details.about.owner
+            )
+        }),
         palette,
     )
 }

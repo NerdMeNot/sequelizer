@@ -89,7 +89,7 @@ pub fn plan_of(rows: &[Row], writes: bool, ran: Option<(u32, f64)>) -> Plan {
         cost: 0.0,
         estimated_rows: 0.0,
         actual: ran.map(|(rows, ms)| Actual {
-            rows: rows.into(),
+            rows: Some(rows.into()),
             loops: 1.0,
             total_ms: ms,
             processes: 1.0,

@@ -746,7 +746,7 @@ fn plans_are_told_and_a_timed_change_is_undone() {
     let plan = file.explain(sql, Explain::Plan).unwrap();
     assert!(plan.steps.len() > 3 && !plan.writes);
     let timed = file.explain(sql, Explain::Run).unwrap();
-    assert_eq!(timed.steps[0].actual.unwrap().rows, 3.0);
+    assert_eq!(timed.steps[0].actual.unwrap().rows, Some(3.0));
     let gone = file.explain("DELETE FROM orders", Explain::Run).unwrap();
     assert!(gone.writes);
     assert_eq!(one(file, "SELECT count(*) FROM orders"), "1000");

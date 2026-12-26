@@ -557,6 +557,7 @@ pub fn open_saved(id: i64, then: Then, cx: &mut App) {
 pub fn target_of(saved: &SavedConnection) -> Target {
     // Copied: the target travels to the IO thread on its own.
     Target {
+        server: saved.engine,
         host: saved.host.clone(),
         port: saved.port,
         user: saved.user.clone(),

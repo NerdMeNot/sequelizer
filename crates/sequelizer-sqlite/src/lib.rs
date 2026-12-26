@@ -22,6 +22,7 @@ mod catalog;
 pub mod drafted;
 mod error;
 pub mod import;
+mod judge;
 mod keys;
 mod parse;
 mod plan;
@@ -34,6 +35,7 @@ mod whole;
 pub use ai::{AiSqlite, Reading};
 pub use catalog::Mention;
 pub use error::{Error, Result};
+pub use judge::{Judge, Made};
 pub use rows::{Named, OpenRows, Ran};
 pub use whole::WholeRows;
 

@@ -173,6 +173,14 @@ fn touch(context: &AuthContext<'_>, may_write: bool) -> Option<Touch> {
     }
 }
 
+/// Why nothing is read where the AI may only suggest.
+pub(crate) fn no_reads() -> crate::Error {
+    refused(
+        "this connection's AI access does not let the AI run queries; it can suggest SQL for you \
+         to run",
+    )
+}
+
 /// A file opened for the AI: it reads, and nothing else.
 #[derive(Debug)]
 pub struct AiSqlite {
@@ -186,8 +194,13 @@ const LONGEST: i32 = 64 * 1024 * 1024;
 impl AiSqlite {
     /// Opens the file at `path` to read.
     pub fn open(path: &str) -> Result<Self> {
-        let mut connection = reader(path)?;
+        let connection = reader(path)?;
         connection.busy_timeout(Limits::default().lock_timeout)?;
+        Self::over(connection)
+    }
+
+    /// A session over `connection`, which can't write.
+    pub(crate) fn over(mut connection: Connection) -> Result<Self> {
         connection.set_limit(Limit::SQLITE_LIMIT_LENGTH, LONGEST)?;
         // No other file can be attached, whatever is asked.
         connection.set_limit(Limit::SQLITE_LIMIT_ATTACHED, 0)?;
@@ -244,10 +257,7 @@ impl AiSqlite {
     /// for no longer than the limit.
     fn held<T>(&self, reading: &Reading, work: impl FnOnce() -> Result<T>) -> Result<T> {
         if reading.access.verdict(StatementKind::Read) != AiVerdict::Run {
-            return Err(refused(
-                "this connection's AI access does not let the AI run queries; it can suggest SQL \
-                 for you to run",
-            ));
+            return Err(no_reads());
         }
         self.connection.execute_batch("BEGIN")?;
         let worked = within_time(&self.connection, reading.limits.statement_timeout, || {
@@ -263,7 +273,7 @@ impl AiSqlite {
 
     /// The query prepared, or why the session may not run it. Nothing has
     /// run by then.
-    fn checked(&self, sql: &str, reading: &Reading) -> Result<Statement<'_>> {
+    pub(crate) fn checked(&self, sql: &str, reading: &Reading) -> Result<Statement<'_>> {
         // A full-text index reads its own tables the first time it is met:
         // by the second, only the statement's own reads are heard.
         drop(self.watch.during(|| only_select(&self.connection, sql))?);

@@ -8,7 +8,7 @@ server is touched.
 
     python3 scripts/eval/ask.py --store <base.db> [--runs 3] [--only 5,7]
         [--model anthropic/claude-sonnet-5-5] [--jobs 2] [--unasked]
-        [--flights <saved connection>] [--lake | --sqlite] [--log <file>]
+        [--flights <saved connection>] [--lake | --sqlite | --turso] [--log <file>]
         [--app <another build, to compare with>]
 
 For each question and run, the app starts in the background on a copy of
@@ -26,12 +26,16 @@ With --lake the same questions are asked of a DuckLake holding the same rows
 example): the golden SQL still runs on PostgreSQL, the app's on the lake.
 With --sqlite, of a SQLite file of them (target/eval/sqz_demo.sqlite), which
 has no comments and no second schema (audit.events is audit_events).
+With --turso, of that file's rows on a libSQL server of its own, in Docker on
+5531 while it runs; it asks for no token, so none is kept anywhere.
 """
 
 import argparse
+import atexit
 import concurrent.futures
 import csv
 import io
+import json
 import os
 import re
 import shutil
@@ -40,6 +44,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -47,6 +52,8 @@ QUESTIONS = Path(__file__).with_name("questions.tsv")
 PSQL = ["docker", "exec", "-i", "sequelizer-pg17", "psql", "-U", "postgres", "-X", "-q", "-AtF", "\t", "-v", "ON_ERROR_STOP=1", "-c"]
 LAKE = ROOT / "target/eval/sqz_demo.ducklake"
 LITE = ROOT / "target/eval/sqz_demo.sqlite"
+TURSO = "http://127.0.0.1:5531"
+TURSO_NAME = "sequelizer-eval-libsql"
 LAKE_TOOL = ROOT / "target/debug/examples/demo_lake"
 DEMO = Path(__file__).with_name("demo.sql")
 DATE = re.compile(r"^(\d{4})-(\d{2})(?:-(\d{2}))?(?:[ T][0-9:.]+(?:[+-]\d{2}(?::?\d{2})?)?)?$")
@@ -144,14 +151,46 @@ def ready_sqlite():
     making.rename(LITE)
 
 
-def save_sqlite(db, file, unasked):
-    """Saves the file in a run's own store; its id."""
+def ready_turso():
+    """Starts a libSQL server and puts the SQLite file's rows in it."""
+    image = re.search(r"ghcr\.io/\S+", (ROOT / "scripts/test-turso.sh").read_text()).group()
+    stop_turso()
+    subprocess.run(["docker", "run", "-d", "--name", TURSO_NAME, "-p", "127.0.0.1:5531:8080", image],
+                   check=True, stdout=subprocess.DEVNULL)
+    for _ in range(60):
+        try:
+            urllib.request.urlopen(f"{TURSO}/health", timeout=2)
+            break
+        except OSError:
+            time.sleep(0.5)
+    else:
+        sys.exit("the libSQL server didn't start")
+    db = sqlite3.connect(f"file:{LITE}?mode=ro", uri=True)
+    lines = [line for line in db.iterdump() if line not in ("BEGIN TRANSACTION;", "COMMIT;")]
+    db.close()
+    for at in range(0, len(lines), 2000):
+        some = "\n".join(["PRAGMA foreign_keys = OFF;", "BEGIN;", *lines[at:at + 2000], "COMMIT;"])
+        body = json.dumps({"baton": None, "requests": [{"type": "sequence", "sql": some}, {"type": "close"}]})
+        with urllib.request.urlopen(urllib.request.Request(f"{TURSO}/v3/pipeline", body.encode())) as answer:
+            first = json.load(answer)["results"][0]
+        if first["type"] != "ok":
+            stop_turso()
+            sys.exit(f"the rows couldn't be put on the libSQL server: {first}")
+
+
+def stop_turso():
+    subprocess.run(["docker", "rm", "-fv", TURSO_NAME], capture_output=True)
+
+
+def save_file(db, engine, file, unasked):
+    """Saves a SQLite file, or a Turso address, in a run's own store; its id."""
     (staging,) = db.execute("SELECT id FROM environment WHERE name = 'staging'").fetchone()
-    group = db.execute("INSERT INTO database_group (name, created_at) VALUES ('sqz_demo sqlite', 0)").lastrowid
+    group = db.execute("INSERT INTO database_group (name, created_at) VALUES (?, 0)",
+                       (f"sqz_demo {engine}",)).lastrowid
     saved = db.execute(
         "INSERT INTO saved_connection (name, engine, host, port, database, login, tls, ai_access, created_at, "
-        "environment_id, group_id, file) VALUES ('sqz_demo sqlite', 'sqlite', '', 0, 'sqz_demo', '', 'off', 'read', "
-        "0, ?, ?, ?)", (staging, group, str(file))).lastrowid
+        "environment_id, group_id, file) VALUES (?, ?, '', 0, 'sqz_demo', '', 'off', 'read', "
+        "0, ?, ?, ?)", (f"sqz_demo {engine}", engine, staging, group, str(file))).lastrowid
     db.execute("INSERT INTO connection_ai (connection, query_text, sample_rows, personal, unasked) "
                "VALUES (?, 1, 100, 'sent', ?)", (saved, int(unasked)))
     return saved
@@ -275,7 +314,9 @@ def ask(q, base, model, timeout, app, unasked, saved, on):
     if on == "sqlite":
         file = scratch / LITE.name
         shutil.copyfile(LITE, file)
-        saved = save_sqlite(db, file, unasked)
+        saved = save_file(db, "sqlite", file, unasked)
+    if on == "turso":
+        saved = save_file(db, "turso", TURSO, unasked)
     db.commit()
     db.close()
     env = dict(os.environ,
@@ -359,7 +400,7 @@ def score(q, seen, database, on):
     golden, error = rows_of(q["golden"], database)
     if error:
         return False, f"the golden failed: {error}"
-    reads = {"lake": lake_rows_of, "sqlite": sqlite_rows_of}.get(on, lambda sql: rows_of(sql, database))
+    reads = {"lake": lake_rows_of, "sqlite": sqlite_rows_of, "turso": sqlite_rows_of}.get(on, lambda sql: rows_of(sql, database))
     actual, error = reads(ran)
     if error:
         return False, f"its query failed here: {error}"
@@ -384,11 +425,13 @@ def main():
                         help="ask questions.tsv of a DuckLake holding the demo database's rows")
     parser.add_argument("--sqlite", action="store_true",
                         help="ask questions.tsv of a SQLite file holding the demo database's rows")
+    parser.add_argument("--turso", action="store_true",
+                        help="ask questions.tsv of a libSQL server holding the demo database's rows")
     parser.add_argument("--log", help="write each question's query and answer to this file")
     args = parser.parse_args()
-    if sum(map(bool, (args.lake, args.sqlite, args.flights))) > 1:
-        parser.error("--lake, --sqlite and --flights are asked one at a time")
-    on = "lake" if args.lake else "sqlite" if args.sqlite else None
+    if sum(map(bool, (args.lake, args.sqlite, args.turso, args.flights))) > 1:
+        parser.error("--lake, --sqlite, --turso and --flights are asked one at a time")
+    on = "lake" if args.lake else "sqlite" if args.sqlite else "turso" if args.turso else None
     only = {int(n) for n in args.only.split(",") if n.strip()}
     asked = questions(only, Path(__file__).with_name("flights.tsv") if args.flights else QUESTIONS)
     database = "flights" if args.flights else "sqz_demo"
@@ -396,8 +439,11 @@ def main():
         ready()
     if args.lake:
         ready_lake()
-    if args.sqlite:
+    if args.sqlite or args.turso:
         ready_sqlite()
+    if args.turso:
+        atexit.register(stop_turso)
+        ready_turso()
     work = [(q, run) for q in asked for run in range(args.runs)]
     results = {q["n"]: [] for q in asked}
     spent, tokens = 0.0, 0

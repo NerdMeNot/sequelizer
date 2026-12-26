@@ -293,6 +293,10 @@ fn said(message: &str) -> Error {
             None,
         );
     }
+    // Turso's cloud, of a read-only token, in an answer that is a good one.
+    if message.contains("doesn't have write permission") {
+        return Error::said("this auth token may not do that: it only reads", None);
+    }
     // Turso's cloud says this where libSQL's own server knows it no more.
     if message.contains("stream was idle for too long") {
         return is_over();
@@ -448,6 +452,12 @@ mod tests {
                 "SQLite input error: no such column: nope (at offset 7)",
                 "no such column: nope",
                 Some(7),
+            ),
+            (
+                "Operation was blocked: SQL write operations are forbidden (current session \
+                 doesn't have write permission)",
+                "this auth token may not do that: it only reads",
+                None,
             ),
             (
                 "SQL not allowed statement: VACUUM",

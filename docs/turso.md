@@ -33,6 +33,9 @@ nothing. So each query passes three checks (the person agreed, 2026-12-26):
 3. It runs in a transaction that first makes sure the tables are still those it was checked against, and
    that is always rolled back.
 
+The assistant's golden questions, asked on Turso (`scripts/eval/ask.py --turso`, 2026-12-26), come out
+as on a SQLite file; conversations with a follow-up were tried on the cloud with a read-only token.
+
 A saved connection's page says whether its token may change data. A read-only token is still the
 better one to give.
 
@@ -57,6 +60,8 @@ Tried 2026-12-26 against both. The cloud answers as another program would:
   seen with plain requests too, so it isn't Sequelizer's doing. What sets it off isn't known. A query
   of the AI's stopped at its time limit doesn't. The AI's reads, each in a transaction, then run out
   of time, and the server tests stall.
+- A read-only token's changes are turned down in an answer that is otherwise a good one, and
+  `query_only` says 0 all the same: only the token itself (`"a":"ro"`) tells that it reads.
 - A token it can't read is a 400 (`JWT error`), an address nobody has a 502 (`no route configured`).
 
 To run the crate's server tests there, name a database made for it alone, as each test empties it:

@@ -44,6 +44,7 @@ fn a_query_is_kept_as_a_question_in_place(cx: &mut TestAppContext) {
     });
     let kept =
         |cx: &VisualTestContext| shell.read_with(cx, |s, _| s.active_tab()?.question.clone());
+    click("save-menu", cx);
     click("save-question", cx);
     // Its rows named it: "Refunds by status".
     click("sheet-save", cx);

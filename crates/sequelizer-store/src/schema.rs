@@ -966,6 +966,12 @@ const MIGRATIONS: &[&str] = &[
     "
     ALTER TABLE open_tab ADD COLUMN reads TEXT;
     ",
+    // The file a query tab is, and what tells whether it was changed since
+    // it was kept, there or in the Saved list.
+    "
+    ALTER TABLE open_tab ADD COLUMN file TEXT;
+    ALTER TABLE open_tab ADD COLUMN mark INTEGER;
+    ",
 ];
 
 /// Brings `db` up to the newest schema this build knows. Each step is one

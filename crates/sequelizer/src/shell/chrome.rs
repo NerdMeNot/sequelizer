@@ -231,26 +231,10 @@ impl Shell {
                         .child(tab.name()),
                 )
                 .children(tab_beside(tab, palette, cx))
-                .child(
-                    div()
-                        .id(("close-tab", tab.number))
-                        .size(px(18.))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(RADIUS_SMALL))
-                        // Close shows on hover, so a row of tabs reads as names.
-                        .invisible()
-                        .group_hover(group, Styled::visible)
-                        .hover(|s| s.bg(rgb(palette.line)))
-                        .tooltip(tip("Close tab", Some("⌘W")))
-                        .child(icon(Icon::Close, ICON_SMALL, palette.muted))
-                        .on_click(cx.listener(move |shell, _, window, cx| {
-                            cx.stop_propagation();
-                            shell.close_tab(index, window, cx);
-                        })),
-                )
+                .child(close_slot(tab, (index, group), palette, cx))
+                .when_some(tab.file(), |d, file| {
+                    d.tooltip(tip(super::table::shown(file), None))
+                })
         });
         div()
             .h(px(TABS))
@@ -446,6 +430,52 @@ impl Shell {
                 ),
         )
     }
+}
+
+/// A tab's end: Close on hover, else a dot while it holds what isn't saved
+/// yet.
+fn close_slot(
+    tab: &QueryTab,
+    (index, group): (usize, SharedString),
+    palette: &Palette,
+    cx: &Context<Shell>,
+) -> impl IntoElement {
+    div()
+        .relative()
+        .flex_none()
+        .when(tab.is_changed(), |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .group_hover(group.clone(), Styled::invisible)
+                    .debug_selector(|| "tab-changed".to_owned())
+                    .child(div().size(px(6.)).rounded_full().bg(rgb(palette.muted))),
+            )
+        })
+        .child(
+            div()
+                .id(("close-tab", tab.number))
+                .size(px(18.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(RADIUS_SMALL))
+                // Close shows on hover, so a row of tabs reads as names.
+                .invisible()
+                .group_hover(group, Styled::visible)
+                .hover(|s| s.bg(rgb(palette.line)))
+                .tooltip(tip("Close tab", Some("⌘W")))
+                .child(icon(Icon::Close, ICON_SMALL, palette.muted))
+                .on_click(cx.listener(move |shell, _, window, cx| {
+                    cx.stop_propagation();
+                    shell.ask_close(index, window, cx);
+                })),
+        )
 }
 
 /// What a tab is, before its title: a query's icon, quiet, in the accent

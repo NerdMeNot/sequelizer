@@ -440,6 +440,7 @@ pub fn menus(open: &[Listed], ai: bool) -> Vec<Menu> {
                 MenuItem::action("New Connection…", NewConnection),
                 MenuItem::separator(),
                 MenuItem::action("New Query Tab", shell::NewTab),
+                MenuItem::action("Open File…", shell::OpenFile),
             ]
             .into_iter()
             .chain(ai.then(|| MenuItem::action("New Conversation", shell::NewConversation)))
@@ -447,6 +448,7 @@ pub fn menus(open: &[Listed], ai: bool) -> Vec<Menu> {
                 MenuItem::separator(),
                 MenuItem::action("Save", shell::SaveSql),
                 MenuItem::action("Save As…", shell::SaveSqlAs),
+                MenuItem::action("Save to a File…", shell::SaveToFile),
                 MenuItem::separator(),
                 MenuItem::action("Close Tab", shell::CloseTab),
                 MenuItem::action("Close Window", CloseWindow),

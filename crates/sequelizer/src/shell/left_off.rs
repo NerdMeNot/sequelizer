@@ -4,12 +4,14 @@
 //! once its tab is looked at. Results, comparisons and conversations'
 //! tabs aren't kept (a conversation is in Chats).
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui::{Context, SharedString, Task, Window};
 use sequelizer_engine::ObjectKind;
 use sequelizer_store::{KeptQuery, KeptTab, LeftOff};
 
+use super::kept::{Home, Kept, mark};
 use super::{QueryTab, Shell, Shown};
 use crate::local::Local;
 
@@ -124,6 +126,7 @@ impl Shell {
             .unwrap_or_default();
         self.show_tab(active, window, cx);
         self.focus_guard(window, cx);
+        self.read_files_again(cx);
     }
 
     /// A query's tab as it was, unrun.
@@ -147,7 +150,16 @@ impl Shell {
         tab.reads = query
             .reads
             .map(|reads| SharedString::from(reads.to_string()));
-        tab.saved = query.saved;
+        let home = query
+            .file
+            .map(|file| Home::File(PathBuf::from(&*file)))
+            .or_else(|| query.saved.map(Home::List));
+        let now = mark(&query.sql);
+        tab.kept = home.map(|home| Kept {
+            home,
+            mark: query.mark.unwrap_or(now),
+            changed: query.mark.is_some_and(|mark| mark != now),
+        });
         tab.editor
             .update(cx, |editor, cx| editor.go_to(query.cursor, cx));
         Some(tab.number)
@@ -304,7 +316,9 @@ impl QueryTab {
                     number: self.nth,
                     title: self.title.as_ref().map(|title| (**title).into()),
                     reads: self.reads.as_ref().map(|reads| (**reads).into()),
-                    saved: self.saved,
+                    saved: self.listed(),
+                    file: self.file().and_then(|file| file.to_str()).map(Into::into),
+                    mark: self.kept.as_ref().map(|kept| kept.mark),
                     carried: self
                         .arrived
                         .as_ref()

@@ -2129,6 +2129,8 @@ fn a_window_opens_where_it_was_left() {
                 title: None,
                 reads: Some("orders, refunds".into()),
                 saved: Some(7),
+                file: Some("/a/é.sql".into()),
+                mark: Some(i64::MIN),
                 carried: Some("staging".into()),
             }),
             KeptTab::Object {

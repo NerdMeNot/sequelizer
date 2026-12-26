@@ -13,7 +13,7 @@ use super::flat::{list_empty, list_heading, list_row, list_search};
 use crate::assets::Icon;
 use crate::field::{FieldEvent, TextField};
 use crate::local::Local;
-use crate::theme::size::{RADIUS_LARGE, S2, S4};
+use crate::theme::size::{RADIUS_LARGE, S1, S2, S4};
 use crate::theme::ty::Type as _;
 use crate::theme::{self, Palette};
 use crate::ui::{icon, icon_button, popover_shadow};
@@ -37,7 +37,11 @@ pub enum SavedEvent {
         number: u32,
         id: i64,
         name: SharedString,
+        /// The mark of the SQL saved.
+        mark: i64,
     },
+    /// Open a file, asked for at the list's foot.
+    OpenFile,
     /// Saving as `name` failed, for `reason`; the SQL is still in its tab.
     SaveFailed {
         name: SharedString,
@@ -116,6 +120,11 @@ impl SavedList {
         &self.questions
     }
 
+    /// Whether a connection's list is here to save in.
+    pub const fn is_ready(&self) -> bool {
+        self.scope.is_some()
+    }
+
     /// Saved statements, newest first.
     pub fn entries(&self) -> &[SavedSql] {
         &self.entries
@@ -175,6 +184,7 @@ impl SavedList {
         // Copied into the job: the store's thread outlives this call.
         let (name_owned, sql): (Box<str>, Box<str>) = (name.into(), sql.into());
         let name = SharedString::from(name.to_owned());
+        let mark = super::kept::mark(&sql);
         let asked = cx.global::<Local>().ask(move |store| {
             let scope = Scope {
                 connection: &connection,
@@ -194,7 +204,12 @@ impl SavedList {
                 match answer {
                     Ok((id, entries)) => {
                         list.entries = entries;
-                        cx.emit(SavedEvent::Saved { number, id, name });
+                        cx.emit(SavedEvent::Saved {
+                            number,
+                            id,
+                            name,
+                            mark,
+                        });
                     }
                     Err(reason) => cx.emit(SavedEvent::SaveFailed { name, reason }),
                 }
@@ -298,6 +313,27 @@ fn question_row(
         .on_click(cx.listener(move |_, _, _, cx| cx.emit(SavedEvent::Question(id))))
 }
 
+/// The list's foot: a query kept in a file.
+fn open_file(palette: &Palette, cx: &Context<SavedList>) -> Div {
+    div().flex_none().px(px(S2)).py(px(S1)).child(
+        list_row(palette)
+            .id("open-file")
+            .debug_selector(|| "open-file".to_owned())
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(palette.hover_side)))
+            .child(icon(Icon::File, 15., palette.muted))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child("Open a .sql file…"),
+            )
+            .child(div().caption().text_color(rgb(palette.muted)).child("⇧⌘O"))
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(SavedEvent::OpenFile))),
+    )
+}
+
 impl Render for SavedList {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = theme::palette(cx);
@@ -320,10 +356,12 @@ impl Render for SavedList {
                 (Some(_), Some(_)) => ("Reading…", ""),
                 (Some(_), None) => (
                     "Nothing saved yet",
-                    "⌘S in a query keeps its SQL here, on this Mac only.",
+                    "⌘S in a query keeps the whole tab here, on this Mac only.",
                 ),
             };
-            return base.child(list_empty(title, detail, palette));
+            return base
+                .child(list_empty(title, detail, palette))
+                .child(open_file(palette, cx));
         }
         // People save tens of these, not thousands: each is a row drawn.
         let rows: Vec<_> = self
@@ -351,15 +389,16 @@ impl Render for SavedList {
                     .overflow_y_scroll()
                     .px(px(S2))
                     // Headed only once there are both to tell apart.
+                    .when(!questions.is_empty() && !rows.is_empty(), |d| {
+                        d.child(list_heading("Queries", palette))
+                    })
+                    .children(rows)
                     .when(!questions.is_empty(), |d| {
                         d.child(list_heading("Questions", palette))
                             .children(questions)
-                            .when(!rows.is_empty(), |d| {
-                                d.child(list_heading("Snippets", palette))
-                            })
-                    })
-                    .children(rows),
+                    }),
             )
+            .child(open_file(palette, cx))
     }
 }
 
@@ -451,7 +490,7 @@ impl Render for SaveSheet {
             .shadow(popover_shadow(palette))
             .text_color(rgb(palette.work_text))
             .body()
-            .child(div().semibold().child("Save SQL"))
+            .child(div().semibold().child("Save this tab"))
             .child(self.field.clone())
             .child(
                 div()
@@ -484,7 +523,10 @@ mod tests {
             SavedEvent::Question(id) => format!("question {id}"),
             SavedEvent::Forgot(id) => format!("forgot {id}"),
             SavedEvent::SaveFailed { name, reason } => format!("failed {name}: {reason}"),
-            SavedEvent::Saved { number, id, name } => format!("saved {number} {id} {name}"),
+            SavedEvent::OpenFile => "open a file".to_owned(),
+            SavedEvent::Saved {
+                number, id, name, ..
+            } => format!("saved {number} {id} {name}"),
             SavedEvent::Listed => "listed".to_owned(),
         }
     }

@@ -62,6 +62,7 @@ impl Shell {
             shell.watch_again(cx);
             if window.is_window_active() {
                 shell.look_again(cx);
+                shell.read_files_again(cx);
             }
         })
         .detach();

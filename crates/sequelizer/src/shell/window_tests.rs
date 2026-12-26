@@ -10,6 +10,7 @@ use sequelizer_store::Scope;
 mod converse;
 mod dashboards;
 mod file;
+mod kept;
 mod lake;
 mod long_values;
 mod monitor;

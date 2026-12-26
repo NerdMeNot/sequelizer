@@ -23,7 +23,7 @@ use crate::ui::{Button, Kind, icon, keys_chip, segmented};
 const GRIP: f32 = 7.;
 /// Room for "Cancel", the widest Run gets.
 const RUN: f32 = 100.;
-/// Room for "Save as question", as wide as it gets.
+/// Room for "Update question", as wide as it gets.
 const SAVE: f32 = 152.;
 /// Where the blank query's words sit: on the first line, past the cursor.
 const BLANK_TOP: f32 = 10.;
@@ -97,19 +97,39 @@ impl Shell {
                 )
             })
             .when(connected, |bar| {
-                bar.child(
-                    // As wide either way: nothing moves once it is saved.
+                bar.children(tab.question.as_ref().map(|question| {
+                    // As wide either way: nothing moves once it is changed.
                     div().flex_none().w(px(SAVE)).flex().justify_end().child(
-                        question_button(tab.question.as_ref())
+                        question_button(question)
                             .disabled(blank)
                             .render(palette)
                             .debug_selector(|| "save-question".to_owned())
                             .on_click(cx.listener(|shell, _, window, cx| {
                                 shell.save_or_show_question(window, cx);
                             })),
-                    ),
-                )
+                    )
+                }))
             })
+            .child(
+                div()
+                    .relative()
+                    .flex_none()
+                    .child(
+                        Button::new("save-menu", "Save")
+                            .icon(Icon::Bookmark)
+                            .menu()
+                            .disabled(blank)
+                            .render(palette)
+                            .debug_selector(|| "save-menu".to_owned())
+                            .on_click(cx.listener(move |shell, _, _, cx| {
+                                shell.saving.menu = !blank;
+                                cx.notify();
+                            })),
+                    )
+                    .when(self.saving.menu, |d| {
+                        d.child(Self::save_menu(tab, palette, cx))
+                    }),
+            )
             .child(self.divider(palette, cx))
             // Over the bar, which can't run anything meanwhile, so nothing
             // around it moves.
@@ -427,12 +447,13 @@ impl Shell {
 
 /// A query tab's: the same, or, its SQL changed since, to give the question
 /// what was changed.
-fn question_button(question: Option<&AsQuestion>) -> Button {
-    match question {
-        Some(question) if question.changed => Button::new("save-question", "Update question")
+fn question_button(question: &AsQuestion) -> Button {
+    if question.changed {
+        Button::new("save-question", "Update question")
             .icon(Icon::Question)
-            .kind(Kind::Secondary),
-        _ => save_button("save-question", question.map(|question| question.id)),
+            .kind(Kind::Secondary)
+    } else {
+        save_button("save-question", Some(question.id))
     }
 }
 

@@ -41,6 +41,10 @@ pub struct KeptQuery {
     pub reads: Option<Box<str>>,
     /// The saved SQL it holds.
     pub saved: Option<i64>,
+    /// The file it is, instead.
+    pub file: Option<Box<str>>,
+    /// What tells its text as it was last kept from any other.
+    pub mark: Option<i64>,
     /// The environment it was carried from, while its first run on a
     /// protected one still waits for the database's name.
     pub carried: Option<Box<str>>,
@@ -59,8 +63,8 @@ impl Store {
             let mut add = tx.prepare(
                 "INSERT INTO open_tab
                    (connection, position, active, kind, schema, title, sql, cursor, number, saved, carried,
-                    reads)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                    reads, file, mark)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
             )?;
             let blank = KeptQuery::default();
             for (position, tab) in left.tabs.iter().enumerate() {
@@ -84,6 +88,8 @@ impl Store {
                     query.saved,
                     query.carried,
                     query.reads,
+                    query.file,
+                    query.mark,
                 ])?;
             }
         }
@@ -95,7 +101,7 @@ impl Store {
     /// window was first left. A kind this version doesn't know is left out.
     pub fn left_off(&self, connection: i64) -> Result<LeftOff> {
         let mut read = self.db.prepare(
-            "SELECT kind, schema, title, sql, cursor, number, saved, carried, active, reads
+            "SELECT kind, schema, title, sql, cursor, number, saved, carried, active, reads, file, mark
              FROM open_tab WHERE connection = ?1 ORDER BY position",
         )?;
         let mut rows = read.query([connection])?;
@@ -113,6 +119,8 @@ impl Store {
                     title,
                     reads: row.get(9)?,
                     saved: row.get(6)?,
+                    file: row.get(10)?,
+                    mark: row.get(11)?,
                     carried: row.get(7)?,
                 }),
                 other => match (ObjectKind::from_key(other), title) {

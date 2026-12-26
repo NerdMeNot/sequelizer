@@ -26,6 +26,7 @@ mod flat;
 mod grouping;
 mod history;
 mod import;
+mod kept;
 mod lake;
 mod left_off;
 mod links;
@@ -104,7 +105,7 @@ use meaning::{Meaning, MeaningEvent};
 use object::{ObjectEvent, ObjectView};
 use peek::{Body, PeekEvent, PeekView, Plan};
 use plan::{PlanEvent, PlanView};
-use saved::{SaveSheet, SavedEvent, SavedList, SheetEvent};
+use saved::{SaveSheet, SavedEvent, SavedList};
 use sections::{QueryList, Section};
 use table::{TableEvent, TableView};
 use txn::Txn;
@@ -136,6 +137,8 @@ actions!(
         Commands,
         SaveSql,
         SaveSqlAs,
+        SaveToFile,
+        OpenFile,
         ShowSaved,
         ShowDatabase,
         ShowChanged,
@@ -200,6 +203,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-k", Commands, None),
         KeyBinding::new("cmd-s", SaveSql, None),
         KeyBinding::new("cmd-shift-s", SaveSqlAs, None),
+        KeyBinding::new("cmd-shift-o", OpenFile, None),
         // The sections, as the rail lists them. Each keeps its number:
         // with AI off, ⌘3 does nothing.
         KeyBinding::new("cmd-1", ShowExplorer, None),
@@ -297,6 +301,7 @@ pub struct Shell {
     _saved_events: Subscription,
     /// Export, for a query's rows, while open.
     exporting: Option<(Entity<ExportRows>, Subscription)>,
+    saving: kept::Saving,
     /// The box naming SQL being saved, while open.
     sheet: Option<(Entity<SaveSheet>, Subscription)>,
     /// ⌘P, shown over the window while `finding`.
@@ -418,9 +423,8 @@ pub(super) struct QueryTab {
     chart: Entity<query_chart::QueryChart>,
     /// The Plan tab: the statement's plan, once asked for with ⌘E.
     plan: Entity<PlanView>,
-    /// The saved SQL the tab holds, once saved or opened from Saved: ⌘S
-    /// saves it again under its name, the tab's title.
-    saved: Option<i64>,
+    /// Where it is kept, once saved or opened from there: ⌘S writes it back.
+    kept: Option<kept::Kept>,
     /// The question it is: opened from, or kept as.
     question: Option<links::AsQuestion>,
     /// SQL carried here from another environment's window.
@@ -944,6 +948,7 @@ impl Shell {
             saved_sql,
             _saved_events: saved_events,
             exporting: None,
+            saving: kept::Saving::default(),
             sheet: None,
             finder,
             finding: false,
@@ -1203,6 +1208,7 @@ impl Shell {
                 EditorEvent::Edited => {
                     if let Some(tab) = shell.tabs.iter_mut().find(|tab| tab.number == number) {
                         tab.hold_against_question(editor.read(cx));
+                        tab.hold_against_kept(editor.read(cx).text());
                     }
                     shell.keep_if_preview(number, cx);
                     shell.refresh_tray(cx);
@@ -1237,7 +1243,7 @@ impl Shell {
             object: None,
             chart,
             plan,
-            saved: None,
+            kept: None,
             question: None,
             arrived: None,
             came: None,
@@ -3149,33 +3155,23 @@ impl Shell {
                 SavedEvent::Question(id) => shell.show_question(*id, window, cx),
                 SavedEvent::Listed => shell.dev_saved(list, window, cx),
                 SavedEvent::SaveFailed { name, reason } => {
-                    let detail = format!("{reason}\n\nThe SQL is still in its tab.");
-                    let answer = window.prompt(
-                        gpui::PromptLevel::Critical,
-                        &format!("Couldn\u{2019}t save \u{201c}{name}\u{201d}"),
-                        Some(&detail),
-                        // As the Mac writes it; GPUI's own "ok" reads "Ok".
-                        &[gpui::PromptButton::Ok("OK".into())],
-                        cx,
-                    );
-                    // Only an OK to wait for.
-                    cx.background_spawn(answer).detach();
+                    shell.not_kept(name, reason, window, cx);
                 }
+                SavedEvent::OpenFile => Self::choose_sql(window, cx),
                 SavedEvent::Forgot(id) => {
-                    for tab in shell.tabs.iter_mut().filter(|t| t.saved == Some(*id)) {
-                        tab.saved = None;
+                    for tab in shell.tabs.iter_mut().filter(|t| t.listed() == Some(*id)) {
+                        tab.kept = None;
                     }
                 }
-                SavedEvent::Saved { number, id, name } => {
-                    if let Some(tab) = shell.tabs.iter_mut().find(|t| t.number == *number) {
-                        tab.saved = Some(*id);
-                        tab.title = Some(name.clone());
-                        tab.preview = false;
-                    }
-                    // An answer's button says the new name.
-                    shell.refresh_tray(cx);
-                    shell.note_tabs(cx);
-                    cx.notify();
+                SavedEvent::Saved {
+                    number,
+                    id,
+                    name,
+                    mark,
+                } => {
+                    let home = kept::Home::List(*id);
+                    // The name is a cheap shared string.
+                    shell.is_kept(*number, home, *mark, name.clone(), window, cx);
                 }
             },
         );
@@ -3197,7 +3193,7 @@ impl Shell {
             return;
         };
         if name == "?" {
-            self.save_sql(true, window, cx);
+            self.save_tab(true, window, cx);
         } else if let Some(tab) = self.active_tab() {
             // Copied: the editor is read while the list is changed.
             let (number, sql): (u32, Box<str>) =
@@ -3214,7 +3210,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(index) = self.tabs.iter().position(|t| t.saved == Some(id)) {
+        if let Some(index) = self.tabs.iter().position(|t| t.listed() == Some(id)) {
             self.show_tab(index, window, cx);
             return;
         }
@@ -3228,65 +3224,14 @@ impl Shell {
         );
         self.new_tab(&sql, window, cx);
         if let Some(tab) = self.tabs.last_mut() {
-            tab.saved = Some(id);
+            tab.kept = Some(kept::Kept {
+                home: kept::Home::List(id),
+                mark: kept::mark(&sql),
+                changed: false,
+            });
             tab.title = Some(name);
         }
         cx.notify();
-    }
-
-    /// ⌘S: saves the active tab's SQL under its name, asking for one the
-    /// first time; ⌘⇧S (`ask`) always asks.
-    fn save_sql(&mut self, ask: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.link.connection().is_none() {
-            return;
-        }
-        let Some(tab) = self.active_tab() else {
-            return;
-        };
-        // A table's or object's tab has no SQL of its own to save.
-        if tab.object.is_some() {
-            return;
-        }
-        let number = tab.number;
-        let named = tab.saved.and_then(|_| tab.title.clone());
-        let sql: Box<str> = tab.editor.read(cx).slice(0..usize::MAX).into();
-        match named {
-            Some(name) if !ask => {
-                self.saved_sql
-                    .update(cx, |list, cx| list.save(number, &name, &sql, cx));
-            }
-            _ => {
-                let suggested = tab
-                    .title
-                    .as_ref()
-                    .map_or_else(String::new, ToString::to_string);
-                let list = self.saved_sql.downgrade();
-                let taken = move |name: &str, cx: &App| {
-                    list.upgrade()
-                        .is_some_and(|list| list.read(cx).has_name(name))
-                };
-                let sheet = cx.new(|cx| SaveSheet::new(number, &suggested, taken, window, cx));
-                let events = cx.subscribe_in(
-                    &sheet,
-                    window,
-                    |shell, _, event: &SheetEvent, window, cx| {
-                        if let SheetEvent::Save { number, name } = event
-                            && let Some(tab) = shell.tabs.iter().find(|t| t.number == *number)
-                        {
-                            let sql: Box<str> = tab.editor.read(cx).slice(0..usize::MAX).into();
-                            shell
-                                .saved_sql
-                                .update(cx, |list, cx| list.save(*number, name, &sql, cx));
-                        }
-                        shell.sheet = None;
-                        let active = shell.active;
-                        shell.show_tab(active, window, cx);
-                    },
-                );
-                self.sheet = Some((sheet, events));
-                cx.notify();
-            }
-        }
     }
 
     /// Opens the peek on a cell of tab `number`'s results: as held, read
@@ -5086,7 +5031,7 @@ impl Render for Shell {
                 if shell.off_work() {
                     shell.show_tab(shell.active, window, cx);
                 } else {
-                    shell.close_tab(shell.active, window, cx);
+                    shell.ask_close(shell.active, window, cx);
                 }
             }))
             .on_action(cx.listener(|shell, _: &NextTab, window, cx| {
@@ -5114,14 +5059,8 @@ impl Render for Shell {
             .on_action(cx.listener(|shell, _: &Commands, window, cx| {
                 shell.find("", Mode::Commands, window, cx);
             }))
-            .on_action(cx.listener(|shell, _: &SaveSql, window, cx| {
-                shell.save_sql(false, window, cx);
-            }))
             .on_action(cx.listener(|shell, what: &MarkEvent, window, cx| {
                 shell.mark_event(*what, window, cx);
-            }))
-            .on_action(cx.listener(|shell, _: &SaveSqlAs, window, cx| {
-                shell.save_sql(true, window, cx);
             }))
             .on_action(cx.listener(|shell, _: &Cancel, _, cx| {
                 if let (Some(connection), Some(tab)) = (shell.link.connection(), shell.active_tab())
@@ -5141,6 +5080,7 @@ impl Render for Shell {
                     }
                 }),
             )
+            .map(|root| self.saving_actions(root, window, cx))
             .map(|root| Self::assistant_actions(root, cx))
             .map(|root| Self::place_actions(root, cx))
             .size_full()

@@ -36,16 +36,19 @@ pub struct Object {
     /// Index into [`Listing::schemas`].
     pub schema: u32,
     /// The name as the explorer shows it: a function's carries its
-    /// argument types, `order_total(bigint)`, since names alone repeat.
+    /// argument types, `order_total(bigint)`, and a trigger's its table,
+    /// `stamp on orders`, since names alone repeat.
     pub name: Box<str>,
     pub kind: ObjectKind,
     /// A short fact shown on the right instead of a size: a function's
-    /// result type.
+    /// result type, the changes a trigger runs on.
     pub detail: Option<Box<str>>,
     /// The catalog's estimate, for kinds that hold rows; never counted.
     pub rows: Option<u64>,
     pub bytes: Option<u64>,
     pub care: Option<Care>,
+    /// The extension that brought it; `None` for one people made.
+    pub extension: Option<Box<str>>,
 }
 
 /// An object that belongs to the database rather than to a schema (an
@@ -193,13 +196,19 @@ impl Listing {
             .filter(|at| named(at, contains_ignore_case))
             .collect();
         // Stable: within each group, names stay in order.
-        here.sort_by_key(|at| !named(at, starts_with_ignore_case));
+        let is_brought = |at: &usize| self.objects.get(*at).is_some_and(|o| o.extension.is_some());
+        here.sort_by_key(|at| (is_brought(at), !named(at, starts_with_ignore_case)));
         let mut others: Vec<usize> = (0..self.objects.len())
             .filter(|at| !span.contains(at) && named(at, contains_ignore_case))
             .collect();
         others.sort_by_key(|at| {
             let same_kind = self.objects.get(*at).is_some_and(|o| o.kind == kind);
-            (!same_kind, !named(at, starts_with_ignore_case))
+            // What people made comes before what an extension brought.
+            (
+                is_brought(at),
+                !same_kind,
+                !named(at, starts_with_ignore_case),
+            )
         });
         others.truncate(elsewhere);
         Found {
@@ -221,7 +230,7 @@ impl Listing {
         self.objects
             .iter()
             .enumerate()
-            .filter(|(_, o)| o.kind.rank() < ObjectKind::Function.rank())
+            .filter(|(_, o)| o.kind.rank() < ObjectKind::Function.rank() && o.extension.is_none())
             .map(|(at, o)| (distance(bare_name(&o.name), query), at))
             .filter(|(d, _)| *d <= limit)
             .min_by_key(|(d, _)| *d)
@@ -246,6 +255,7 @@ impl ObjectKind {
             Self::Publication => 10,
             Self::Subscription => 11,
             Self::ForeignServer => 12,
+            Self::Trigger => 13,
         }
     }
 
@@ -276,6 +286,7 @@ impl ObjectKind {
             Self::Publication => "publication",
             Self::Subscription => "subscription",
             Self::ForeignServer => "foreign_server",
+            Self::Trigger => "trigger",
         }
     }
 
@@ -296,6 +307,7 @@ impl ObjectKind {
             Self::Publication,
             Self::Subscription,
             Self::ForeignServer,
+            Self::Trigger,
         ]
         .into_iter()
         .find(|kind| kind.key() == key)
@@ -318,6 +330,7 @@ impl ObjectKind {
             Self::Publication => "publication",
             Self::Subscription => "subscription",
             Self::ForeignServer => "foreign server",
+            Self::Trigger => "trigger",
         }
     }
 }

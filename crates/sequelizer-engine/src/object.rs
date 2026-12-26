@@ -3,7 +3,8 @@
 //! and who may run it, a schema's sequences and their headroom, a type's
 //! values. Facts only; what they mean is the screen's to say.
 
-use crate::table::Dependency;
+use crate::ObjectKind;
+use crate::table::{Dependency, Trigger};
 
 /// One object's details, by kind.
 #[derive(Debug, Clone, PartialEq)]
@@ -15,6 +16,20 @@ pub enum ObjectDetails {
     /// something side by side.
     Sequences(Vec<SequenceInfo>),
     Type(TypeDetails),
+    Trigger(TriggerDetails),
+}
+
+/// A trigger, on its own: where it is, and what it does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TriggerDetails {
+    pub trigger: Trigger,
+    /// The table or view it is on, in the trigger's own schema.
+    pub on: Box<str>,
+    pub on_kind: ObjectKind,
+    pub comment: Option<Box<str>>,
+    /// The statement that makes the function it calls; `None` where the
+    /// trigger holds its own, or the function has no text to show.
+    pub runs: Option<Box<str>>,
 }
 
 /// A view's column: what it is called and holds, and what the database's

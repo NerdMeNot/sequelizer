@@ -1,12 +1,12 @@
 //! What the explorer lists, read into [`sequelizer_engine::Listing`]: every
-//! schema the login may use, and the tables, views, functions, sequences
-//! and types in them, with catalog estimates of rows and size, and the
-//! database's event triggers. Five queries go out together (one round
+//! schema the login may use, and the tables, views, functions, triggers,
+//! sequences and types in them, with catalog estimates of rows and size, and the
+//! database's event triggers. Six queries go out together (one round
 //! trip); nothing is counted or
 //! scanned, so a schema of 2,000 tables costs what one of 20 does.
 //!
-//! Objects that belong to an extension are left out: they are the
-//! extension's, and would bury the database's own under hundreds of
+//! Objects that belong to an extension say which: the explorer lists them
+//! apart, or they would bury the database's own under hundreds of
 //! `pg_trgm` functions.
 
 use sequelizer_context::Column;
@@ -14,6 +14,7 @@ use sequelizer_engine::{Care, DatabaseObject, Listing, Object, ObjectKind, Schem
 use tokio_postgres::Row;
 use tokio_postgres::types::Type;
 
+use crate::table::runs_on;
 use crate::{Result, Server};
 
 /// The schemas listed: the login may use them, and they are not the
@@ -40,6 +41,23 @@ macro_rules! own {
             "'::pg_catalog.regclass AND d.objid = ",
             $oid,
             " AND d.deptype = 'e')"
+        )
+    };
+}
+
+/// The extension an object came with, null for one people made. `$class`
+/// is the object's catalog.
+macro_rules! brought_by {
+    ($oid:literal, $class:literal) => {
+        concat!(
+            "(SELECT x.extname FROM pg_catalog.pg_depend d
+               JOIN pg_catalog.pg_extension x ON x.oid = d.refobjid
+               WHERE d.classid = '",
+            $class,
+            "'::pg_catalog.regclass AND d.objid = ",
+            $oid,
+            " AND d.refclassid = 'pg_catalog.pg_extension'::pg_catalog.regclass
+               AND d.deptype = 'e' LIMIT 1)"
         )
     };
 }
@@ -86,8 +104,6 @@ const RELATIONS: &str = concat!(
         WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S') AND NOT c.relispartition
           AND ",
     visible!("n"),
-    " AND ",
-    own!("c.oid", "pg_catalog.pg_class"),
     "
     )
     SELECT s.nspname, s.relname, s.relkind::text, s.estimate, s.bytes,
@@ -105,7 +121,10 @@ const RELATIONS: &str = concat!(
                           SELECT pg_catalog.sum(pg_catalog.pg_stat_get_numscans(i.indexrelid))
                           FROM pg_catalog.pg_index i WHERE i.indrelid = t.relid), 0))::int8
                  FROM pg_catalog.pg_partition_tree(s.oid) t WHERE t.isleaf), 0) END
-           END
+           END,
+           ",
+    brought_by!("s.oid", "pg_catalog.pg_class"),
+    "
     FROM sized s
     LEFT JOIN pg_catalog.pg_stat_all_tables st ON st.relid = s.oid"
 );
@@ -126,40 +145,78 @@ const ROUTINES: &str = concat!(
             END,
             p.prokind::text,
             CASE WHEN p.prokind = 'p' THEN NULL
-                 ELSE pg_catalog.format_type(p.prorettype, NULL) END
+                 ELSE pg_catalog.format_type(p.prorettype, NULL) END,
+            ",
+    brought_by!("p.oid", "pg_catalog.pg_proc"),
+    "
      FROM pg_catalog.pg_proc p
      JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
      WHERE ",
-    visible!("n"),
-    " AND ",
-    own!("p.oid", "pg_catalog.pg_proc")
+    visible!("n")
 );
 
-/// Enums, domains, ranges and stand-alone composite types: not the row
-/// type every table has, nor arrays.
+/// Triggers people made (not those behind foreign keys), called by their
+/// name and their table's; a partition's are its table's.
+const TRIGGERS: &str = concat!(
+    "SELECT n.nspname, g.tgname || ' on ' || c.relname, g.tgtype::int4, g.tgenabled::text,
+            ",
+    brought_by!("g.oid", "pg_catalog.pg_trigger"),
+    "
+     FROM pg_catalog.pg_trigger g
+     JOIN pg_catalog.pg_class c ON c.oid = g.tgrelid
+     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+     WHERE NOT g.tgisinternal AND NOT c.relispartition AND ",
+    visible!("n")
+);
+
+/// Enums, domains, ranges, stand-alone composite types and those written
+/// in C (an extension's `geometry`): not the row type every table has,
+/// nor arrays.
 const TYPES: &str = concat!(
-    "SELECT n.nspname, t.typname, t.typtype::text
+    "SELECT n.nspname, t.typname, t.typtype::text, ",
+    brought_by!("t.oid", "pg_catalog.pg_type"),
+    "
      FROM pg_catalog.pg_type t
      JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace
      LEFT JOIN pg_catalog.pg_class c ON c.oid = t.typrelid
-     WHERE (t.typtype IN ('e', 'd', 'r') OR (t.typtype = 'c' AND c.relkind = 'c'))
+     WHERE (t.typtype IN ('e', 'd', 'r') OR (t.typtype = 'b' AND t.typcategory <> 'A')
+            OR (t.typtype = 'c' AND c.relkind = 'c'))
        AND ",
-    visible!("n"),
-    " AND ",
-    own!("t.oid", "pg_catalog.pg_type")
+    visible!("n")
 );
 
-/// The database's own objects. Its extensions, with their versions; and
-/// its event triggers, with the event each fires on and whether it is
-/// switched off, extensions' own left out. Any login may read both.
+/// The database's own objects, each with a word on it: its extensions and
+/// their versions; its event triggers, the event each fires on and whether
+/// it is off, extensions' own left out; its publications and how many
+/// tables each sends; its subscriptions; and the servers its foreign
+/// tables are on. Any login may read them all.
 const IN_DATABASE: &str = concat!(
-    "SELECT x.extname, x.extversion, false, true
+    "SELECT x.extname, x.extversion, 'extension'
      FROM pg_catalog.pg_extension x
      UNION ALL
-     SELECT e.evtname, e.evtevent::text, e.evtenabled = 'D', false
+     SELECT e.evtname, e.evtevent || CASE WHEN e.evtenabled = 'D' THEN ', off' ELSE '' END,
+            'event_trigger'
      FROM pg_catalog.pg_event_trigger e
      WHERE ",
-    own!("e.oid", "pg_catalog.pg_event_trigger")
+    own!("e.oid", "pg_catalog.pg_event_trigger"),
+    "
+     UNION ALL
+     SELECT p.pubname,
+            CASE WHEN p.puballtables THEN 'all tables' ELSE (
+                SELECT pg_catalog.count(*) || CASE WHEN pg_catalog.count(*) = 1
+                                                   THEN ' table' ELSE ' tables' END
+                FROM pg_catalog.pg_publication_tables t WHERE t.pubname = p.pubname) END,
+            'publication'
+     FROM pg_catalog.pg_publication p
+     UNION ALL
+     SELECT s.subname, CASE WHEN s.subenabled THEN 'on' ELSE 'off' END, 'subscription'
+     FROM pg_catalog.pg_subscription s
+     WHERE s.subdbid = (SELECT d.oid FROM pg_catalog.pg_database d
+                        WHERE d.datname = pg_catalog.current_database())
+     UNION ALL
+     SELECT v.srvname, w.fdwname, 'foreign_server'
+     FROM pg_catalog.pg_foreign_server v
+     JOIN pg_catalog.pg_foreign_data_wrapper w ON w.oid = v.srvfdw"
 );
 
 /// One relation's columns, by name, in their order; the kinds whose
@@ -270,10 +327,11 @@ impl Server {
 
     /// Every schema this login may use and the objects in them.
     pub async fn objects(&self) -> Result<Listing> {
-        let (schemas, relations, routines, types, in_database) = tokio::try_join!(
+        let (schemas, relations, routines, triggers, types, in_database) = tokio::try_join!(
             self.listing_query(SCHEMAS),
             self.listing_query(RELATIONS),
             self.listing_query(ROUTINES),
+            self.listing_query(TRIGGERS),
             self.listing_query(TYPES),
             self.listing_query(IN_DATABASE),
         )?;
@@ -293,27 +351,19 @@ impl Server {
             .iter()
             .map(|row| relation(&schemas, row))
             .chain(routines.iter().map(|row| routine(&schemas, row)))
+            .chain(triggers.iter().map(|row| trigger(&schemas, row)))
             .chain(types.iter().map(|row| type_(&schemas, row)))
             .filter_map(Result::transpose)
             .collect::<Result<Vec<_>>>()?;
         let in_database = in_database
             .iter()
             .map(|row| {
-                let detail: &str = row.try_get(1)?;
-                let off: bool = row.try_get(2)?;
-                let extension: bool = row.try_get(3)?;
+                // The query's own words for them.
+                let kind = ObjectKind::from_key(row.try_get(2)?).unwrap_or(ObjectKind::Extension);
                 Ok(DatabaseObject {
                     name: row.try_get::<_, &str>(0)?.into(),
-                    kind: if extension {
-                        ObjectKind::Extension
-                    } else {
-                        ObjectKind::EventTrigger
-                    },
-                    detail: Some(if off {
-                        format!("{detail}, off").into()
-                    } else {
-                        detail.into()
-                    }),
+                    kind,
+                    detail: Some(row.try_get::<_, &str>(1)?.into()),
                 })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -442,7 +492,13 @@ fn plain(schema: u32, name: &str, kind: ObjectKind) -> Object {
         rows: None,
         bytes: None,
         care: None,
+        extension: None,
     }
+}
+
+/// The extension a row's object came with, its last column.
+fn extension(row: &Row, at: usize) -> Result<Option<Box<str>>> {
+    Ok(row.try_get::<_, Option<&str>>(at)?.map(Into::into))
 }
 
 fn relation(schemas: &[Schema], row: &Row) -> Result<Option<Object>> {
@@ -474,6 +530,7 @@ fn relation(schemas: &[Schema], row: &Row) -> Result<Option<Object>> {
         rows: rows.filter(|_| sized),
         bytes: bytes.and_then(|b| u64::try_from(b).ok()).filter(|_| sized),
         care,
+        extension: extension(row, 8)?,
         ..plain(schema, row.try_get(1)?, kind)
     }))
 }
@@ -494,7 +551,23 @@ fn routine(schemas: &[Schema], row: &Row) -> Result<Option<Object>> {
     let returns: Option<&str> = row.try_get(3)?;
     Ok(Some(Object {
         detail: Some(returns.unwrap_or("procedure").into()),
+        extension: extension(row, 4)?,
         ..plain(schema, name, kind)
+    }))
+}
+
+fn trigger(schemas: &[Schema], row: &Row) -> Result<Option<Object>> {
+    let Some(schema) = schema_of(schemas, row)? else {
+        return Ok(None);
+    };
+    let detail = match row.try_get::<_, &str>(3)? {
+        "D" => "off".to_owned(),
+        _ => runs_on(row.try_get(2)?),
+    };
+    Ok(Some(Object {
+        detail: Some(detail.into()),
+        extension: extension(row, 4)?,
+        ..plain(schema, row.try_get(1)?, ObjectKind::Trigger)
     }))
 }
 
@@ -506,10 +579,12 @@ fn type_(schemas: &[Schema], row: &Row) -> Result<Option<Object>> {
         "e" => "enum",
         "d" => "domain",
         "r" => "range",
+        "b" => "base",
         _ => "composite",
     };
     Ok(Some(Object {
         detail: Some(what.into()),
+        extension: extension(row, 3)?,
         ..plain(schema, row.try_get(1)?, ObjectKind::Type)
     }))
 }

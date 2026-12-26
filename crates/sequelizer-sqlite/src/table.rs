@@ -656,6 +656,16 @@ pub fn replace_view(schema: &str, name: &str, definition: &str) -> String {
     )
 }
 
+/// The statements that put a trigger in place of the one there is, to
+/// edit.
+#[must_use]
+pub fn replace_trigger(schema: &str, trigger: &str, statement: &str) -> String {
+    format!(
+        "DROP TRIGGER IF EXISTS {};\n{statement};\n",
+        plain_table(schema, trigger)
+    )
+}
+
 /// The statement that shows an object's rows.
 #[must_use]
 pub fn open_sql(schema: &str, name: &str) -> String {

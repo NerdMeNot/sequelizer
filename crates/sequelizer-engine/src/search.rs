@@ -127,7 +127,7 @@ impl Listing {
     #[must_use]
     pub fn search(&self, query: &str, limit: usize) -> Vec<Hit> {
         let (scope, name) = split(query);
-        let mut hits: Vec<(Hit, u8, usize)> = self
+        let mut hits: Vec<(Hit, (bool, u8), usize)> = self
             .objects()
             .iter()
             .enumerate()
@@ -149,7 +149,8 @@ impl Listing {
                         at,
                         score: how_well,
                     },
-                    kind_rank(o.kind),
+                    // What people made, before what extensions brought.
+                    (o.extension.is_some(), kind_rank(o.kind)),
                     o.name.len(),
                 ))
             })
@@ -236,6 +237,7 @@ mod tests {
             rows: None,
             bytes: None,
             care: None,
+            extension: None,
         };
         Listing::new(
             vec![schema("billing"), schema("shop")],

@@ -5056,6 +5056,7 @@ const fn has_screen(kind: ObjectKind) -> bool {
             | ObjectKind::Aggregate
             | ObjectKind::Sequence
             | ObjectKind::Type
+            | ObjectKind::Trigger
     )
 }
 
@@ -5070,9 +5071,10 @@ fn kind_mark(kind: ObjectKind, palette: &Palette) -> (Icon, u32) {
         ObjectKind::Table => (Icon::Table, kinds.table),
         ObjectKind::View => (Icon::View, kinds.view),
         ObjectKind::MaterializedView => (Icon::Stack, kinds.view),
-        ObjectKind::Function | ObjectKind::Aggregate | ObjectKind::EventTrigger => {
-            (Icon::Function, kinds.function)
-        }
+        ObjectKind::Function
+        | ObjectKind::Aggregate
+        | ObjectKind::EventTrigger
+        | ObjectKind::Trigger => (Icon::Function, kinds.function),
         ObjectKind::Sequence => (Icon::Sequence, kinds.sequence),
         ObjectKind::Type => (Icon::Type, kinds.type_),
         ObjectKind::ForeignTable => (Icon::Table, kinds.foreign),

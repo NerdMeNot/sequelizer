@@ -257,6 +257,42 @@ fn what_is_in_the_file_is_listed() {
     );
     assert!(names.contains(&("broken", ObjectKind::View, None)));
     assert!(!names.iter().any(|(name, ..)| name.starts_with("sqlite_")));
+    let touched = listing
+        .objects()
+        .iter()
+        .find(|object| object.kind == ObjectKind::Trigger)
+        .unwrap();
+    assert_eq!(
+        (&*touched.name, touched.detail.as_deref()),
+        ("touched on orders", Some("update"))
+    );
+    let Some(ObjectDetails::Trigger(found)) = made
+        .file
+        .object("main", "touched on orders", ObjectKind::Trigger)
+        .unwrap()
+    else {
+        panic!("a trigger has a page");
+    };
+    assert_eq!(
+        (&*found.on, found.on_kind, &*found.trigger.when),
+        (
+            "orders",
+            ObjectKind::Table,
+            "AFTER UPDATE OF total, each row"
+        )
+    );
+    // Put back as it was, in place of the one there is.
+    let sql = sequelizer_sqlite::table::replace_trigger(
+        "main",
+        &found.trigger.name,
+        &found.trigger.statement,
+    );
+    // As Query runs it: a statement at a time, the trigger's own whole.
+    let statements = sequelizer_sql::statements(sequelizer_engine::Dialect::Sqlite, &sql);
+    assert_eq!(statements.len(), 2, "{sql}");
+    for statement in statements {
+        made.file.run(&sql[statement]).unwrap();
+    }
     let catalog = made.file.catalog().unwrap();
     let orders = catalog
         .tables()
@@ -328,7 +364,10 @@ fn a_tables_structure_says_its_keys_and_rules() {
     );
     assert!(details.points_to[0].indexed);
     assert!(details.about.heap_bytes >= 4096 && details.indexes[2].bytes >= 4096);
-    assert_eq!(details.triggers[0].when, "AFTER UPDATE, each row".into());
+    assert_eq!(
+        &*details.triggers[0].when,
+        "AFTER UPDATE OF total, each row"
+    );
     assert!(details.triggers[0].fires_on_update(&["total"]));
     let customers = made.file.whole_table("main", "customers").unwrap().unwrap();
     assert_eq!(&*customers.details.pointed_from[0].other_name, "orders");

@@ -434,6 +434,19 @@ pub fn segmented<V: 'static, T: Copy + PartialEq + 'static, S: Into<SharedString
     cx: &Context<V>,
     on_pick: impl Fn(&mut V, T, &mut Window, &mut Context<V>) + Copy + 'static,
 ) -> Stateful<Div> {
+    segmented_with(S3, palette, id, choices, picked, cx, on_pick)
+}
+
+/// The same with `room` beside each word, for a narrow place.
+pub fn segmented_with<V: 'static, T: Copy + PartialEq + 'static, S: Into<SharedString>>(
+    room: f32,
+    palette: &Palette,
+    id: impl Into<ElementId>,
+    choices: impl IntoIterator<Item = (T, S, Option<u32>)>,
+    picked: T,
+    cx: &Context<V>,
+    on_pick: impl Fn(&mut V, T, &mut Window, &mut Context<V>) + Copy + 'static,
+) -> Stateful<Div> {
     let muted = palette.muted;
     let strong = palette.work_text;
     let id = id.into();
@@ -462,7 +475,7 @@ pub fn segmented<V: 'static, T: Copy + PartialEq + 'static, S: Into<SharedString
                         .items_center()
                         .justify_center()
                         .gap(px(TIGHT))
-                        .px(px(S3))
+                        .px(px(room))
                         .rounded(px(RADIUS_SMALL))
                         .cursor_pointer()
                         .small()

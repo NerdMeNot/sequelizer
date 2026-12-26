@@ -659,7 +659,22 @@ fn firing(bits: i32, columns: &[&str]) -> String {
     format!("{timing} {}, {each}", events.join(" OR "))
 }
 
-fn read_trigger(row: &Row) -> Result<Option<Trigger>> {
+/// The changes a trigger runs on, briefly: `insert, update`.
+pub(crate) fn runs_on(bits: i32) -> String {
+    let events: Vec<&str> = [
+        (INSERT, "insert"),
+        (UPDATE, "update"),
+        (DELETE, "delete"),
+        (TRUNCATE, "truncate"),
+    ]
+    .into_iter()
+    .filter(|(bit, _)| bits & bit != 0)
+    .map(|(_, name)| name)
+    .collect();
+    events.join(", ")
+}
+
+pub(crate) fn read_trigger(row: &Row) -> Result<Option<Trigger>> {
     let Some(statement) = row.try_get::<_, Option<&str>>(5)? else {
         return Ok(None);
     };

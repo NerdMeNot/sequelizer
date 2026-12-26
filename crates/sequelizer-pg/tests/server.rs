@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use sequelizer_context::{Name, TableKind};
 use sequelizer_engine::{
-    AiAccess, AiScope, ConnectProblem, Level, Marked, MarkedColumn, ObjectKind, Personal, Step,
-    Transaction, Version,
+    AiAccess, AiScope, ConnectProblem, Level, Listing, Marked, MarkedColumn, ObjectKind, Personal,
+    Step, Transaction, Version,
 };
 use sequelizer_pg::{AiSession, Cell, Error, Limits, Outcome, Refused, Server, Tls};
 
@@ -1645,8 +1645,25 @@ async fn extensions_are_listed_with_their_versions() {
     assert_eq!(language.detail.as_deref(), Some("1.0"));
 }
 
+/// The names of a kind that an extension brought, or that people made.
+fn whose(listing: &Listing, schema: u32, kind: ObjectKind, brought: bool) -> Vec<&str> {
+    let all = listing.of(schema, kind).iter();
+    let whose = all.filter(|o| o.extension.is_some() == brought);
+    whose.map(|o| &*o.name).collect()
+}
+
+/// `pg_trgm`'s functions and types are told from the person's own.
+fn says_what_an_extension_brought(listing: &Listing, schema: u32) {
+    let brought = |kind| whose(listing, schema, kind, true);
+    assert!(brought(ObjectKind::Function).contains(&"similarity(text, text)"));
+    assert!(brought(ObjectKind::Type).contains(&"gtrgm"));
+    let theirs = listing.get("sqz_obj", "similarity(text, text)", ObjectKind::Function);
+    let extension = theirs.and_then(|o| o.extension.as_deref());
+    assert_eq!(extension, Some("pg_trgm"));
+}
+
 #[tokio::test]
-async fn lists_every_kind_with_estimates_and_leaves_extensions_out() {
+async fn lists_every_kind_with_estimates_and_whose_it_is() {
     let db = admin().await;
     db.batch_execute(
         "DROP SCHEMA IF EXISTS sqz_obj CASCADE;
@@ -1692,7 +1709,7 @@ async fn lists_every_kind_with_estimates_and_leaves_extensions_out() {
     .unwrap();
 
     let schema = listing.schema("sqz_obj").unwrap();
-    let names = |kind| -> Vec<&str> { listing.of(schema, kind).iter().map(|o| &*o.name).collect() };
+    let names = |kind| whose(&listing, schema, kind, false);
     // The partitions are inside their table, not beside it; the sequence
     // behind the primary key is not there (bigint, not serial).
     assert_eq!(names(ObjectKind::Table), ["events", "orders"]);
@@ -1712,7 +1729,7 @@ async fn lists_every_kind_with_estimates_and_leaves_extensions_out() {
     assert_eq!(names(ObjectKind::View), ["order_summary"]);
     assert_eq!(names(ObjectKind::MaterializedView), ["daily"]);
     assert_eq!(names(ObjectKind::Sequence), ["ticket_seq"]);
-    // pg_trgm's functions and types are the extension's, not listed.
+    says_what_an_extension_brought(&listing, schema);
     assert_eq!(
         names(ObjectKind::Function),
         ["order_total(bigint)", "stamp()", "tidy(IN days integer)"]
@@ -1755,6 +1772,68 @@ async fn lists_every_kind_with_estimates_and_leaves_extensions_out() {
     assert!(listing.schema("information_schema").is_none());
 }
 
+/// What a database sends, takes and reaches elsewhere is listed too, for a
+/// login with no rights over it.
+#[tokio::test]
+async fn publications_subscriptions_and_foreign_servers_are_listed() {
+    use sequelizer_engine::ObjectKind;
+
+    let db = admin().await;
+    db.batch_execute(
+        "DROP PUBLICATION IF EXISTS sqz_pub_one; DROP PUBLICATION IF EXISTS sqz_pub_all;
+         DROP SUBSCRIPTION IF EXISTS sqz_sub;
+         DROP SERVER IF EXISTS sqz_far CASCADE; DROP FOREIGN DATA WRAPPER IF EXISTS sqz_wrap;
+         DROP TABLE IF EXISTS sqz_sent; DROP ROLE IF EXISTS sqz_lists_ro;
+         CREATE ROLE sqz_lists_ro LOGIN PASSWORD 'sqz';
+         CREATE TABLE sqz_sent (id int PRIMARY KEY);
+         -- Only inserts: a table without a key could take no UPDATE meanwhile.
+         CREATE PUBLICATION sqz_pub_one FOR TABLE sqz_sent WITH (publish = 'insert');
+         CREATE PUBLICATION sqz_pub_all FOR ALL TABLES WITH (publish = 'insert');
+         CREATE FOREIGN DATA WRAPPER sqz_wrap;
+         CREATE SERVER sqz_far FOREIGN DATA WRAPPER sqz_wrap",
+    )
+    .await
+    .unwrap();
+    // Not in a transaction with the rest; it connects to nothing.
+    db.batch_execute(
+        "CREATE SUBSCRIPTION sqz_sub CONNECTION 'host=nowhere' PUBLICATION p
+         WITH (connect = false, enabled = false, slot_name = NONE, create_slot = false)",
+    )
+    .await
+    .unwrap();
+    let options = sequelizer_pg::ConnectOptions::new("127.0.0.1", "sqz_lists_ro", "postgres")
+        .with_port(setup::port())
+        .with_password("sqz")
+        .with_tls(Tls::Off);
+    let listing = Server::connect(&options).await.unwrap().objects().await;
+    db.batch_execute("DROP SUBSCRIPTION sqz_sub").await.unwrap();
+    db.batch_execute(
+        "DROP PUBLICATION sqz_pub_one; DROP PUBLICATION sqz_pub_all;
+         DROP SERVER sqz_far; DROP FOREIGN DATA WRAPPER sqz_wrap;
+         DROP TABLE sqz_sent; DROP ROLE sqz_lists_ro",
+    )
+    .await
+    .unwrap();
+    let listing = listing.unwrap();
+    let said = |kind| -> Vec<(&str, Option<&str>)> {
+        let all = listing.in_database(kind).iter();
+        let ours = all.filter(|o| o.name.starts_with("sqz_"));
+        ours.map(|o| (&*o.name, o.detail.as_deref())).collect()
+    };
+    assert_eq!(
+        said(ObjectKind::Publication),
+        [
+            ("sqz_pub_all", Some("all tables")),
+            ("sqz_pub_one", Some("1 table"))
+        ]
+    );
+    assert_eq!(said(ObjectKind::Subscription), [("sqz_sub", Some("off"))]);
+    assert_eq!(
+        said(ObjectKind::ForeignServer),
+        [("sqz_far", Some("sqz_wrap"))]
+    );
+}
+
 #[tokio::test]
 async fn lists_the_databases_this_login_may_connect_to() {
     let databases = server().await.databases().await.unwrap();
@@ -1788,7 +1867,7 @@ async fn a_schema_says_how_busy_its_busiest_table_is() {
             .unwrap();
     }
     let server = server().await;
-    let busiest = |listing: &sequelizer_engine::Listing, name: &str| {
+    let busiest = |listing: &Listing, name: &str| {
         let schema = listing.schema(name).unwrap();
         listing.schema_at(schema).unwrap().busiest
     };
@@ -4578,7 +4657,86 @@ async fn imports_keep_every_character_of_a_value() {
         .unwrap();
 }
 
-/// How many sessions wait on a lock `db`'s session holds.
+/// Triggers are listed by their name and their table's, and each has its
+/// page: what it runs on, its state, and what puts it back as it is.
+#[tokio::test]
+async fn triggers_are_listed_and_read_on_their_own() {
+    use sequelizer_engine::ObjectDetails;
+
+    let db = admin().await;
+    db.batch_execute(
+        "DROP SCHEMA IF EXISTS sqz_trig CASCADE; CREATE SCHEMA sqz_trig; SET search_path = sqz_trig;
+         CREATE TABLE orders (id int PRIMARY KEY, status text);
+         CREATE TABLE lines (id int PRIMARY KEY, \"order\" int REFERENCES orders);
+         CREATE TABLE events (id int, at date) PARTITION BY RANGE (at);
+         CREATE TABLE events_25 PARTITION OF events FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');
+         CREATE VIEW open_orders AS SELECT * FROM orders WHERE status = 'open';
+         CREATE FUNCTION touch() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN new; END';
+         CREATE TRIGGER touch BEFORE INSERT OR UPDATE ON orders FOR EACH ROW EXECUTE FUNCTION touch();
+         CREATE TRIGGER touch AFTER DELETE ON lines FOR EACH ROW EXECUTE FUNCTION touch();
+         ALTER TABLE lines DISABLE TRIGGER touch;
+         CREATE CONSTRAINT TRIGGER late AFTER INSERT ON orders DEFERRABLE
+             FOR EACH ROW EXECUTE FUNCTION touch();
+         CREATE TRIGGER stamp AFTER INSERT ON events FOR EACH ROW EXECUTE FUNCTION touch();
+         CREATE TRIGGER instead INSTEAD OF UPDATE ON open_orders FOR EACH ROW EXECUTE FUNCTION touch();
+         COMMENT ON TRIGGER touch ON orders IS 'Keeps it fresh.';",
+    )
+    .await
+    .unwrap();
+    let server = server().await;
+    let listing = server.objects().await.unwrap();
+    let schema = listing.schema("sqz_trig").unwrap();
+    let listed: Vec<_> = listing
+        .objects()
+        .iter()
+        .filter(|o| o.schema == schema && o.kind == ObjectKind::Trigger)
+        .map(|o| (&*o.name, o.detail.as_deref().unwrap()))
+        .collect();
+    // Not the ones behind the foreign key, nor the partition's copy.
+    assert_eq!(
+        listed,
+        [
+            ("instead on open_orders", "update"),
+            ("late on orders", "insert"),
+            ("stamp on events", "insert"),
+            ("touch on lines", "off"),
+            ("touch on orders", "insert, update"),
+        ]
+    );
+    for (name, _) in &listed {
+        let read = || server.object("sqz_trig", name, ObjectKind::Trigger);
+        let Some(ObjectDetails::Trigger(found)) = read().await.unwrap() else {
+            panic!("{name} has a page");
+        };
+        assert!(found.runs.as_deref().unwrap().contains("RETURN new"));
+        assert_eq!(
+            found.on_kind == ObjectKind::View,
+            &*found.on == "open_orders"
+        );
+        assert_eq!(
+            found.comment.as_deref(),
+            (*name == "touch on orders").then_some("Keeps it fresh.")
+        );
+        // What it is opened with in Query runs, and leaves it as it was.
+        let sql = sequelizer_pg::ddl::replace_trigger("sqz_trig", &found);
+        db.batch_execute(&sql).await.unwrap();
+        let Some(ObjectDetails::Trigger(again)) = read().await.unwrap() else {
+            panic!("{name} is still there");
+        };
+        assert_eq!(again.trigger, found.trigger, "{sql}");
+    }
+    let none = server
+        .object("sqz_trig", "touch", ObjectKind::Trigger)
+        .await;
+    assert_eq!(none.unwrap(), None);
+    db.batch_execute("DROP SCHEMA sqz_trig CASCADE")
+        .await
+        .unwrap();
+}
+
+/// How many sessions wait on another, as `blocked` counts them. Never
+/// asked inside a transaction: there the server keeps showing the
+/// sessions there were at the first look.
 async fn waiting(db: &tokio_postgres::Client, blocked: &str) -> Result<i64, tokio_postgres::Error> {
     Ok(db.query_one(blocked, &[]).await?.get(0))
 }
@@ -4604,11 +4762,19 @@ async fn an_import_ends_on_the_server_when_its_app_goes_away() {
     db.batch_execute("BEGIN; INSERT INTO sqz_import_gone.codes VALUES ('HELD');")
         .await
         .unwrap();
-    let blocked =
-        "SELECT count(*) FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))";
+    let holder: i32 = db
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let watcher = admin().await;
+    let blocked = &format!(
+        "SELECT count(*) FROM pg_stat_activity WHERE {holder} = ANY(pg_blocking_pids(pid))"
+    );
     // The app, on a runtime of its own: shutting that down closes its
     // connection the way a process ending does.
-    let app = std::thread::spawn(|| {
+    let (leave, left) = tokio::sync::oneshot::channel::<()>();
+    let app = std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -4629,23 +4795,29 @@ async fn an_import_ends_on_the_server_when_its_app_goes_away() {
             let mut server = server().await;
             let importing = import_file(&mut server, &plan, b"code\nHELD\n", true);
             // It never ends on its own: the row it needs is held.
-            let ended = tokio::time::timeout(Duration::from_secs(3), importing).await;
-            assert!(ended.is_err(), "{ended:?}");
+            tokio::select! {
+                ended = importing => panic!("{ended:?}"),
+                _ = left => {}
+            }
         });
         drop(runtime);
     });
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    assert_eq!(
-        waiting(&db, blocked).await.unwrap(),
-        1,
-        "the import waits on the held row"
-    );
+    // A busy machine takes a while to get there.
+    let started = std::time::Instant::now();
+    while waiting(&watcher, blocked).await.unwrap() != 1 {
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "the import waits on the held row"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    leave.send(()).unwrap();
     tokio::task::spawn_blocking(move || app.join().unwrap())
         .await
         .unwrap();
     let mut left = 1;
     for _ in 0..50 {
-        left = waiting(&db, blocked).await.unwrap();
+        left = waiting(&watcher, blocked).await.unwrap();
         if left == 0 {
             break;
         }

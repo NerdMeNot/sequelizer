@@ -457,6 +457,27 @@ fn create_table(qualified: &str, table: &Table, options: DdlOptions) -> String {
     create
 }
 
+/// The statements that put the trigger in place of the one there is, with
+/// the function it calls where that has a text, to edit.
+#[must_use]
+pub fn replace_trigger(schema: &str, found: &sequelizer_engine::TriggerDetails) -> String {
+    let on = format!("{}.{}", name(schema), name(&found.on));
+    let made = trigger(&on, &found.trigger);
+    // Only a plain one can be replaced where it stands; putting it back
+    // turns it on, so its state follows it.
+    let made = match made.strip_prefix("CREATE TRIGGER ") {
+        Some(rest) => format!("CREATE OR REPLACE TRIGGER {rest}"),
+        None => format!(
+            "DROP TRIGGER {} ON {on};\n{made}",
+            name(&found.trigger.name)
+        ),
+    };
+    match &found.runs {
+        Some(function) => format!("{made}\n{};\n", function.trim_end()),
+        None => made,
+    }
+}
+
 /// The trigger, and its state when it isn't simply enabled.
 fn trigger(qualified: &str, trigger: &sequelizer_engine::Trigger) -> String {
     let state = match trigger.state {

@@ -14,10 +14,10 @@ use sequelizer_engine::filter::Family;
 use sequelizer_engine::profile::{ColumnProfile, Profile, Spread};
 use sequelizer_engine::{
     About, ColumnDefault, ColumnDetail, Distinct, Listing, Object, ObjectDetails, ObjectKind,
-    Schema, Shape, TableDetails, Trigger, ViewColumn, ViewDetails, Writes,
+    Schema, Shape, TableDetails, Trigger, TriggerDetails, ViewColumn, ViewDetails, Writes,
 };
 
-use crate::keys::{Keys, POINTS, fills_itself, points};
+use crate::keys::{Keys, POINTS, fills_itself, points, triggers};
 use crate::source::{Database, Named, Row, Source};
 use crate::sql::{ANY, literal, name};
 use crate::{MAIN, Result, parse};
@@ -55,6 +55,22 @@ const OWN: &str = "schema = 'main' AND type IN ('table', 'view', 'virtual') \
                    AND name NOT IN (SELECT i.name || '_shadow' FROM sqlite_schema i \
                    WHERE i.type = 'index' AND i.sql LIKE '%libsql\\_vector\\_idx%' ESCAPE '\\')";
 
+/// Every trigger, called by its name and its table's, with its statement.
+const ALL_TRIGGERS: &str = "SELECT name || ' on ' || tbl_name, sql FROM sqlite_schema \
+                            WHERE type = 'trigger' ORDER BY name";
+
+/// The trigger called that, as a table's are read; then its table, and
+/// whether that is a view.
+fn trigger_sql(called: &str) -> String {
+    format!(
+        "SELECT g.name, g.sql, g.tbl_name, t.type FROM sqlite_schema g \
+         LEFT JOIN sqlite_schema t ON t.name = g.tbl_name COLLATE NOCASE \
+         AND t.type IN ('table', 'view') \
+         WHERE g.type = 'trigger' AND g.name || ' on ' || g.tbl_name = {}",
+        literal(called)
+    )
+}
+
 /// The database's tables and views, or the one called `only`.
 pub(crate) fn named_sql(only: Option<&str>) -> String {
     let only = only.map_or_else(String::new, |only| format!(" AND name = {}", literal(only)));
@@ -90,8 +106,26 @@ impl<S: Source> Database<S> {
         Ok(named(&self.source.read(&named_sql(None))?))
     }
 
-    /// Everything the explorer lists.
+    /// Everything the explorer lists: the tables and views, and what runs
+    /// by itself when they change.
     pub fn objects(&self) -> Result<Listing> {
+        let (schema, tables) = self.tables_and_views()?;
+        let triggers = self.source.read(ALL_TRIGGERS)?;
+        let triggers = triggers.iter().map(|row| Object {
+            schema: 0,
+            name: text(row, 0).into(),
+            kind: ObjectKind::Trigger,
+            detail: Some(parse::trigger(text(row, 1)).event.to_lowercase().into()),
+            rows: None,
+            bytes: None,
+            care: None,
+            extension: None,
+        });
+        let objects = tables.into_iter().chain(triggers).collect();
+        Ok(Listing::new(vec![schema], objects))
+    }
+
+    fn tables_and_views(&self) -> Result<(Schema, Vec<Object>)> {
         let named = self.named()?;
         let tables: Vec<&Named> = named.iter().filter(|one| !one.is_view).collect();
         let counts = self.source.counts(&tables)?;
@@ -109,6 +143,7 @@ impl<S: Source> Database<S> {
                 detail: None,
                 bytes: None,
                 care: None,
+                extension: None,
             })
             .collect();
         let schema = Schema {
@@ -117,7 +152,7 @@ impl<S: Source> Database<S> {
             can_create: self.source.can_write()?,
             busiest: None,
         };
-        Ok(Listing::new(vec![schema], objects))
+        Ok((schema, objects))
     }
 
     /// The columns of a table or a view; none for a view of something that
@@ -158,7 +193,7 @@ impl<S: Source> Database<S> {
     /// Tables and views with their columns, for completion, search and
     /// the assistant.
     pub fn catalog(&self) -> Result<Catalog> {
-        let listing = self.objects()?;
+        let (_, objects) = self.tables_and_views()?;
         let mut references: BTreeMap<Box<str>, Vec<Pointer>> = BTreeMap::new();
         for points in points(&self.source.read(POINTS)?) {
             let target = Name::new(MAIN, &points.to);
@@ -169,8 +204,7 @@ impl<S: Source> Database<S> {
             });
         }
         let mut all = self.all_columns();
-        let tables = listing
-            .objects()
+        let tables = objects
             .iter()
             .map(|object| {
                 let columns = match &mut all {
@@ -197,15 +231,13 @@ impl<S: Source> Database<S> {
 
     /// The file's own page: its tables, the one with most rows first.
     pub fn arrival(&self) -> Result<Arrival> {
-        let listing = self.objects()?;
-        let mut listed: Vec<Listed> = listing
-            .objects()
-            .iter()
+        let (_, objects) = self.tables_and_views()?;
+        let mut listed: Vec<Listed> = objects
+            .into_iter()
             .filter(|object| object.kind == ObjectKind::Table)
             .map(|object| Listed {
                 schema: MAIN.into(),
-                // The listing is let go of below.
-                name: object.name.clone(),
+                name: object.name,
                 rows: object.rows,
                 bytes: 0,
                 reads: 0,
@@ -335,13 +367,16 @@ impl<S: Source> Database<S> {
         })
     }
 
-    /// A view. `None` when it is gone.
+    /// A view or a trigger. `None` when it is gone.
     pub fn object(
         &self,
         schema: &str,
         object: &str,
         kind: ObjectKind,
     ) -> Result<Option<ObjectDetails>> {
+        if kind == ObjectKind::Trigger {
+            return self.trigger(object);
+        }
         if kind != ObjectKind::View {
             return Ok(None);
         }
@@ -368,6 +403,25 @@ impl<S: Source> Database<S> {
             used_by: Vec::new(),
             runs_as_owner: None,
             exposes: Vec::new(),
+        })))
+    }
+
+    fn trigger(&self, called: &str) -> Result<Option<ObjectDetails>> {
+        let rows = self.source.read(&trigger_sql(called))?;
+        let Some(trigger) = triggers(&rows).pop() else {
+            return Ok(None);
+        };
+        let row = rows.first();
+        Ok(Some(ObjectDetails::Trigger(TriggerDetails {
+            trigger,
+            on: row.and_then(|row| owned(row, 2)).unwrap_or_default(),
+            on_kind: if row.is_some_and(|row| text(row, 3) == "view") {
+                ObjectKind::View
+            } else {
+                ObjectKind::Table
+            },
+            comment: None,
+            runs: None,
         })))
     }
 

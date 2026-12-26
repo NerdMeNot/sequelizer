@@ -310,7 +310,17 @@ pub(crate) fn triggers(rows: &[Row]) -> Vec<Trigger> {
             let fired = parse::trigger(text(row, 1));
             Trigger {
                 name: text(row, 0).into(),
-                when: format!("{} {}, each row", fired.when, fired.event).into(),
+                when: if fired.of.is_empty() {
+                    format!("{} {}, each row", fired.when, fired.event)
+                } else {
+                    format!(
+                        "{} {} OF {}, each row",
+                        fired.when,
+                        fired.event,
+                        fired.of.join(", ")
+                    )
+                }
+                .into(),
                 fires: Fires {
                     insert: fired.event == "INSERT",
                     update: (fired.event == "UPDATE").then(|| fired.of.into()),

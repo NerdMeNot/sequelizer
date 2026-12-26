@@ -9,12 +9,12 @@
 
 use sequelizer_engine::{
     Calls, Exposure, FunctionDetails, MatviewDetails, ObjectDetails, ObjectKind, SequenceInfo,
-    Similar, TypeDetails, TypeShape, ViewColumn, ViewDetails, Volatility,
+    Similar, TriggerDetails, TypeDetails, TypeShape, ViewColumn, ViewDetails, Volatility,
 };
 use tokio_postgres::Row;
 use tokio_postgres::types::{ToSql, Type};
 
-use crate::table::{read_dependency, unsigned, used_by};
+use crate::table::{read_dependency, read_trigger, unsigned, used_by};
 use crate::{Error, Result, Server};
 
 /// The view or materialized view by schema ($1), name ($2) and kind ($3:
@@ -142,6 +142,25 @@ const FUNCTION: &str = "
     WHERE n.nspname = $1 AND p.proname = pg_catalog.split_part($2, '(', 1)
       AND p.proname || '(' || pg_catalog.pg_get_function_identity_arguments(p.oid) || ')' = $2";
 
+/// The trigger by schema ($1) and `name on table` ($2), its first six
+/// columns as a table's triggers are read; then where it is, its comment,
+/// and the function it calls where that has a text.
+const TRIGGER: &str = "
+    SELECT g.tgname, g.tgtype::int4, g.tgenabled::text, g.tgfoid::regproc::text,
+           ARRAY(SELECT a.attname::text FROM pg_catalog.unnest(g.tgattr) u(n)
+                 JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum = u.n),
+           pg_catalog.pg_get_triggerdef(g.oid, true),
+           c.relname, c.relkind::text, pg_catalog.obj_description(g.oid, 'pg_trigger'),
+           CASE WHEN l.lanname NOT IN ('c', 'internal')
+                THEN pg_catalog.pg_get_functiondef(p.oid) END
+    FROM pg_catalog.pg_trigger g
+    JOIN pg_catalog.pg_class c ON c.oid = g.tgrelid
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    JOIN pg_catalog.pg_proc p ON p.oid = g.tgfoid
+    JOIN pg_catalog.pg_language l ON l.oid = p.prolang
+    WHERE n.nspname = $1 AND g.tgname || ' on ' || c.relname = $2
+      AND NOT g.tgisinternal AND NOT c.relispartition";
+
 /// Every sequence in the schema ($1), with the column it fills and the
 /// limit that column's type sets. `last_value` only where the login may
 /// read it, as `pg_sequences` does.
@@ -264,7 +283,7 @@ const SIMILAR: &str = concat!(
 
 impl Server {
     /// The details of `schema.name`, a view, materialized view, function,
-    /// sequence (the schema's sequences) or type, in one round trip.
+    /// sequence (the schema's sequences), type or trigger, in one round trip.
     /// `None` when there is no such object, or for kinds with no screen.
     pub async fn object(
         &self,
@@ -278,6 +297,7 @@ impl Server {
             ObjectKind::Function | ObjectKind::Aggregate => self.function(schema, name).await,
             ObjectKind::Sequence => self.sequences(schema).await,
             ObjectKind::Type => self.of_type(schema, name).await,
+            ObjectKind::Trigger => self.trigger(schema, name).await,
             _ => Ok(None),
         }
     }
@@ -382,6 +402,31 @@ impl Server {
             .query_typed(FUNCTION, &[(&schema, Type::TEXT), (&name, Type::TEXT)])
             .await?;
         rows.first().map(read_function).transpose()
+    }
+
+    async fn trigger(&self, schema: &str, name: &str) -> Result<Option<ObjectDetails>> {
+        let rows = self
+            .client
+            .query_typed(TRIGGER, &[(&schema, Type::TEXT), (&name, Type::TEXT)])
+            .await?;
+        let Some(row) = rows.first() else {
+            return Ok(None);
+        };
+        // Dropped since the query's snapshot: it has no statement.
+        let Some(trigger) = read_trigger(row)? else {
+            return Ok(None);
+        };
+        Ok(Some(ObjectDetails::Trigger(TriggerDetails {
+            trigger,
+            on: row.try_get::<_, &str>(6)?.into(),
+            on_kind: match row.try_get::<_, &str>(7)? {
+                "v" => ObjectKind::View,
+                "f" => ObjectKind::ForeignTable,
+                _ => ObjectKind::Table,
+            },
+            comment: row.try_get::<_, Option<&str>>(8)?.map(Into::into),
+            runs: row.try_get::<_, Option<&str>>(9)?.map(Into::into),
+        })))
     }
 
     async fn sequences(&self, schema: &str) -> Result<Option<ObjectDetails>> {

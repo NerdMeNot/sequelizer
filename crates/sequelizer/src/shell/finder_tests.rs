@@ -31,6 +31,7 @@ fn listing() -> Listing {
         rows: None,
         bytes: None,
         care: None,
+        extension: None,
     };
     let tables = (0..9).map(|i| object(1, &format!("order_part_{i}"), ObjectKind::Table));
     Listing::new(

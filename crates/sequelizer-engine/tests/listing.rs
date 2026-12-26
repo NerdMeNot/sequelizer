@@ -20,6 +20,7 @@ fn object(schema: u32, name: &str, kind: ObjectKind) -> Object {
         rows: None,
         bytes: None,
         care: None,
+        extension: None,
     }
 }
 

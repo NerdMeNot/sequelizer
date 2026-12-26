@@ -17,7 +17,8 @@ use sequelizer_engine::plan::Explain;
 use sequelizer_engine::result::{Cell, Limits, Page};
 use sequelizer_engine::rows::TableQuery;
 use sequelizer_engine::{
-    AiAccess, AiScope, ConnectProblem, Dialect, Marked, MarkedColumn, Personal, Transaction,
+    AiAccess, AiScope, ConnectProblem, Dialect, Marked, MarkedColumn, ObjectDetails, ObjectKind,
+    Personal, Transaction,
 };
 use sequelizer_sqlite::Ran;
 use sequelizer_sqlite::drafted::Finish;
@@ -382,7 +383,19 @@ fn what_is_there_is_listed_and_known_in_results() {
             ("tags", Some(2)),
             ("big_orders", None),
             ("broken", None),
+            ("logged on orders", None),
         ]
+    );
+    let Some(ObjectDetails::Trigger(logged)) = turso
+        .tables()
+        .object("main", "logged on orders", ObjectKind::Trigger)
+        .unwrap()
+    else {
+        panic!("a trigger has a page");
+    };
+    assert_eq!(
+        (&*logged.on, &*logged.trigger.when),
+        ("orders", "AFTER DELETE, each row")
     );
     let catalog = turso.catalog().unwrap();
     let orders = catalog

@@ -18,8 +18,8 @@ use gpui::{
 };
 use sequelizer_context::Name;
 use sequelizer_engine::{
-    Calls, FunctionDetails, MatviewDetails, ObjectDetails, ObjectKind, SequenceInfo, TypeDetails,
-    TypeShape, ViewColumn, ViewDetails, Volatility,
+    Calls, FunctionDetails, MatviewDetails, ObjectDetails, ObjectKind, SequenceInfo,
+    TriggerDetails, TriggerState, TypeDetails, TypeShape, ViewColumn, ViewDetails, Volatility,
 };
 
 use super::explorer::first_rows;
@@ -735,6 +735,7 @@ fn screen(object: &ObjectRead, asked: &Asked<'_>) -> Screen {
         ObjectDetails::Function(function) => function_screen(object, function),
         ObjectDetails::Sequences(all) => sequences_screen(object, all, asked.name),
         ObjectDetails::Type(found) => type_screen(object, found, asked),
+        ObjectDetails::Trigger(found) => trigger_screen(object, found, asked),
     }
 }
 
@@ -747,6 +748,7 @@ fn source_text(object: &ObjectRead) -> Option<String> {
         ObjectDetails::Function(function) => {
             function.source.as_deref().map(|s| s.trim_end().to_owned())
         }
+        ObjectDetails::Trigger(found) => Some(object.replace_trigger(found).trim_end().to_owned()),
         ObjectDetails::Sequences(_) | ObjectDetails::Type(_) => None,
     }
 }
@@ -1466,6 +1468,53 @@ fn type_screen(object: &ObjectRead, found: &TypeDetails, asked: &Asked<'_>) -> S
     }
 }
 
+fn trigger_screen(object: &ObjectRead, found: &TriggerDetails, asked: &Asked<'_>) -> Screen {
+    let trigger = &found.trigger;
+    let source = object.replace_trigger(found);
+    let (state, tone) = match trigger.state {
+        TriggerState::Enabled => ("on", Tone::Plain),
+        TriggerState::Disabled => ("off: nothing runs", Tone::Warning),
+        TriggerState::Replica => ("only in a replica’s session", Tone::Plain),
+        TriggerState::Always => ("on, in a replica’s session too", Tone::Plain),
+    };
+    Screen {
+        title: asked.name.to_owned(),
+        subtitle: trigger.when.to_string(),
+        // The page's own copy.
+        comment: found.comment.clone(),
+        main: Main::Code {
+            lines: source.trim_end().lines().count(),
+        },
+        // Beside a comment, when it runs goes with the facts.
+        facts: found
+            .comment
+            .is_some()
+            .then(|| fact("Runs", trigger.when.to_string(), Tone::Plain))
+            .into_iter()
+            .chain([
+                fact("On", format!("{}.{}", asked.schema, found.on), Tone::Plain),
+                fact("Calls", trigger.calls.to_string(), Tone::Plain),
+                fact("State", state.to_owned(), tone),
+            ])
+            .collect(),
+        callout: None,
+        actions: vec![
+            Action {
+                label: format!("Open {}", found.on),
+                icon: Icon::Table,
+                at: At::Head,
+                does: Does::Open {
+                    schema: asked.schema.into(),
+                    // The button's own copy.
+                    name: found.on.clone(),
+                    kind: found.on_kind,
+                },
+            },
+            open_in_query(source, At::Head),
+        ],
+    }
+}
+
 // ---- Pieces ----
 
 /// What the header calls each kind.
@@ -1475,6 +1524,7 @@ const fn kind_word(kind: ObjectKind) -> &'static str {
         ObjectKind::MaterializedView => "A kept (materialized) view",
         ObjectKind::Function | ObjectKind::Aggregate => "A function",
         ObjectKind::Sequence => "Sequences",
+        ObjectKind::Trigger => "A trigger",
         _ => "A type",
     }
 }

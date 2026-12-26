@@ -60,7 +60,7 @@ pub mod rows_file;
 pub mod search;
 pub use object::{
     Calls, Exposure, FunctionDetails, MatviewDetails, ObjectDetails, SequenceInfo, Similar,
-    TypeDetails, TypeShape, ViewColumn, ViewDetails, Volatility,
+    TriggerDetails, TypeDetails, TypeShape, ViewColumn, ViewDetails, Volatility,
 };
 mod table;
 pub mod xlsx;
@@ -230,6 +230,7 @@ impl Engine {
                     ObjectKind::View,
                     ObjectKind::MaterializedView,
                     ObjectKind::Function,
+                    ObjectKind::Trigger,
                     ObjectKind::Sequence,
                     ObjectKind::Type,
                     ObjectKind::ForeignTable,
@@ -289,7 +290,7 @@ impl Engine {
             Self::Sqlite | Self::Turso => Capabilities {
                 dialect: Dialect::Sqlite,
                 containers: &[Container::Database],
-                object_kinds: &[ObjectKind::Table, ObjectKind::View],
+                object_kinds: &[ObjectKind::Table, ObjectKind::View, ObjectKind::Trigger],
                 cheap_row_estimates: false,
                 comments: false,
                 ..IN_A_FILE
@@ -444,10 +445,7 @@ impl Capabilities {
 
     /// The object kinds the explorer lists, in order.
     pub fn work_kinds(self) -> impl Iterator<Item = ObjectKind> {
-        self.object_kinds
-            .iter()
-            .copied()
-            .filter(|kind| kind.is_listed())
+        self.object_kinds.iter().copied()
     }
 
     /// Whether a server of this engine says what it is doing now, for
@@ -547,6 +545,9 @@ pub enum ObjectKind {
     Publication,
     Subscription,
     ForeignServer,
+    /// What runs by itself when a table changes, called `stamp on orders`:
+    /// two tables may each have a `stamp`.
+    Trigger,
 }
 
 impl ObjectKind {
@@ -567,6 +568,7 @@ impl ObjectKind {
             Self::Publication => "Publications",
             Self::Subscription => "Subscriptions",
             Self::ForeignServer => "Foreign servers",
+            Self::Trigger => "Triggers",
         }
     }
 
@@ -582,16 +584,6 @@ impl ObjectKind {
             | Self::ForeignServer => Container::Database,
             _ => Container::Schema,
         }
-    }
-
-    /// Whether the explorer lists it. Replication and foreign servers are
-    /// the server's own arrangements, not what a database holds.
-    #[must_use]
-    pub const fn is_listed(self) -> bool {
-        !matches!(
-            self,
-            Self::Publication | Self::Subscription | Self::ForeignServer
-        )
     }
 }
 
@@ -965,7 +957,7 @@ mod tests {
         let caps = Engine::Postgres.capabilities(Version::new(16, 4));
         let work: Vec<ObjectKind> = caps.work_kinds().collect();
         assert_eq!(work.first(), Some(&ObjectKind::Table));
-        assert!(!work.contains(&ObjectKind::Publication));
+        assert!(work.contains(&ObjectKind::Publication));
         // What is installed is for anyone to see.
         assert!(work.contains(&ObjectKind::Extension));
     }

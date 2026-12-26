@@ -1,5 +1,5 @@
 //! The explorer: Explorer's list. A filter with a refresh beside it, the
-//! kinds (Tables, Views, the rest under More), the database and the schema
+//! kinds (Tables, Views, Functions, the rest under More), the database and the schema
 //! being looked at, then one flat list: what is pinned, then every object
 //! of the kind in the schema with the catalog's row estimate.
 //!
@@ -38,7 +38,9 @@ use crate::theme::size::{
 };
 use crate::theme::ty::Type;
 use crate::theme::{self, Palette};
-use crate::ui::{backdrop, icon, menu_panel, menu_row, menu_rule, popover_shadow, segmented, tip};
+use crate::ui::{
+    backdrop, icon, menu_panel, menu_row, menu_rule, popover_shadow, segmented_with, tip,
+};
 use crate::units;
 
 actions!(
@@ -79,7 +81,10 @@ const VIRTUAL_FROM: usize = 300;
 /// Matches listed under "Elsewhere" while filtering.
 const ELSEWHERE: usize = 30;
 /// Kinds with a tab of their own; the rest are under More.
-const TABBED: [ObjectKind; 2] = [ObjectKind::Table, ObjectKind::View];
+const TABBED: [ObjectKind; 3] = [ObjectKind::Table, ObjectKind::View, ObjectKind::Function];
+/// Kinds More always has, also with none of them: people look for these,
+/// and one left out would read as one Sequelizer doesn't know.
+const ALWAYS: [ObjectKind; 3] = [ObjectKind::Trigger, ObjectKind::Sequence, ObjectKind::Type];
 /// Columns a peek shows before "+ N more".
 const PEEK_COLUMNS: usize = 8;
 
@@ -138,6 +143,11 @@ enum Line {
     },
     /// "Closest: billing.invoices", when nothing matched.
     Closest(usize),
+    /// What extensions brought, pressed to list or put away.
+    Brought {
+        said: SharedString,
+        open: bool,
+    },
     /// A sentence: an empty schema's owner, a failed read.
     Note(SharedString),
     /// One of the database's own objects (an event trigger), by its index
@@ -151,6 +161,8 @@ enum Place {
     Pinned,
     Here,
     Elsewhere,
+    /// Under the extension it came with.
+    Brought,
 }
 
 /// An open menu.
@@ -195,6 +207,9 @@ pub struct Explorer {
     /// The Work kinds that belong to the database itself (event triggers).
     database_kinds: Vec<ObjectKind>,
     kind: ObjectKind,
+    /// Whether what extensions brought is listed, once the person said;
+    /// until then it is only where there is nothing else.
+    brought: Option<bool>,
     schema: Option<u32>,
     database: Box<str>,
     databases: Vec<Box<str>>,
@@ -278,6 +293,7 @@ impl Explorer {
             has_schemas: true,
             database_kinds: Vec::new(),
             kind: ObjectKind::Table,
+            brought: None,
             schema: None,
             database: Box::default(),
             databases: Vec::new(),
@@ -622,7 +638,12 @@ impl Explorer {
                 database_lines(&self.listing, &self.database, self.kind, query)
             }
             (State::Ready, Some(schema)) => {
-                lines(&self.listing, &self.pins, schema, self.kind, query)
+                let sought = Sought {
+                    schema,
+                    kind: self.kind,
+                    query,
+                };
+                lines(&self.listing, &self.pins, sought, self.brought)
             }
             (State::Ready, None) => vec![Line::Note(
                 "This login can use no schema in this database.".into(),
@@ -828,6 +849,7 @@ impl Explorer {
 
     fn pick_kind(&mut self, kind: ObjectKind, cx: &mut Context<Self>) {
         self.kind = kind;
+        self.brought = None;
         self.menu = None;
         self.selected = None;
         self.rebuild(cx);
@@ -892,16 +914,22 @@ fn default_schema(listing: &Listing, home: &str) -> Option<u32> {
     // The first of those alike.
     (0..count)
         .rev()
-        .filter(|schema| !listing.of(*schema, ObjectKind::Table).is_empty())
+        .filter(|schema| own_tables(listing, *schema) > 0)
         .max_by_key(|schema| {
             (
                 listing.schema_at(*schema).and_then(|s| s.busiest),
                 at_home == Some(*schema),
-                listing.of(*schema, ObjectKind::Table).len(),
+                own_tables(listing, *schema),
             )
         })
         .or(at_home)
         .or_else(|| (count > 0).then_some(0))
+}
+
+/// How many tables a schema has that no extension brought.
+fn own_tables(listing: &Listing, schema: u32) -> usize {
+    let tables = listing.of(schema, ObjectKind::Table).iter();
+    tables.filter(|table| table.extension.is_none()).count()
 }
 
 /// A name as it is typed into SQL: quoted only when it must be. A
@@ -925,9 +953,91 @@ fn qualified(schema: &str, name: &str) -> String {
     format!("{}.{}", quote(schema), quote(bare))
 }
 
-/// The list's lines: pins, then the kind's objects in the schema; or,
-/// while filtering, matches here, then elsewhere, or the closest name.
-fn lines(listing: &Listing, pins: &[Pin], schema: u32, kind: ObjectKind, query: &str) -> Vec<Line> {
+/// Under an empty schema's line: whose it is, and how something gets there.
+fn empty_note(schema: &sequelizer_engine::Schema) -> Line {
+    let (name, owner) = (&schema.name, &schema.owner);
+    let create = if owner.is_empty() {
+        // Nobody owns a lake's schema.
+        "Import a CSV from the database\u{2019}s page, or write a CREATE TABLE.".to_owned()
+    } else if schema.can_create {
+        format!("You can CREATE in {name}; it is owned by {owner}.")
+    } else {
+        format!(
+            "Owned by {owner}. This login cannot create here: ask the owner for CREATE on {name}."
+        )
+    };
+    Line::Note(create.into())
+}
+
+/// What the list is about: a kind in a schema, and what is typed.
+#[derive(Debug, Clone, Copy)]
+struct Sought<'a> {
+    schema: u32,
+    kind: ObjectKind,
+    query: &'a str,
+}
+
+/// The pinned objects that are still there.
+fn pinned_lines(listing: &Listing, pins: &[Pin]) -> Vec<Line> {
+    let there = pins
+        .iter()
+        .filter_map(|pin| listing.position(&pin.schema, &pin.name, pin.kind));
+    there
+        .map(|at| Line::Object {
+            at,
+            place: Place::Pinned,
+        })
+        .collect()
+}
+
+/// The objects at `brought`, which extensions brought, under a line that
+/// says from where: listed when `open`.
+fn brought_lines(listing: &Listing, mut brought: Vec<usize>, open: bool) -> Vec<Line> {
+    let from = |at: &usize| {
+        listing
+            .objects()
+            .get(*at)
+            .and_then(|o| o.extension.as_deref())
+    };
+    brought.sort_by_key(from);
+    let mut extensions: Vec<&str> = brought.iter().filter_map(from).collect();
+    extensions.dedup();
+    let count = grouped(brought.len());
+    let said = match extensions.as_slice() {
+        [] => return Vec::new(),
+        [one] => format!("{count} from {one}"),
+        many => format!("{count} from {} extensions", many.len()),
+    };
+    // Of several, each is named over its own.
+    let many = extensions.len() > 1;
+    let listed = extensions.iter().filter(|_| open).flat_map(|name| {
+        let of = brought.iter().filter(|at| from(at) == Some(*name));
+        let caption = many.then(|| Line::Caption((*name).to_owned().into()));
+        caption.into_iter().chain(of.map(|at| Line::Object {
+            at: *at,
+            place: Place::Brought,
+        }))
+    });
+    std::iter::once(Line::Brought {
+        said: said.into(),
+        open,
+    })
+    .chain(listed)
+    .collect()
+}
+
+/// The list's lines: pins, then the kind's objects in the schema, then
+/// what extensions brought; or, while filtering, matches here, then elsewhere, or the closest name.
+fn lines(
+    listing: &Listing,
+    pins: &[Pin],
+    Sought {
+        schema,
+        kind,
+        query,
+    }: Sought<'_>,
+    brought_open: Option<bool>,
+) -> Vec<Line> {
     let schema_name = listing.schema_at(schema).map_or("", |s| &*s.name);
     let plural = kind.plural().to_lowercase();
     let span = listing.span(schema, kind);
@@ -939,30 +1049,23 @@ fn lines(listing: &Listing, pins: &[Pin], schema: u32, kind: ObjectKind, query: 
     };
     let count = span.len() + kept.len();
     if query.is_empty() {
-        let pinned: Vec<Line> = pins
-            .iter()
-            .filter_map(|pin| listing.position(&pin.schema, &pin.name, pin.kind))
-            .map(|at| Line::Object {
-                at,
-                place: Place::Pinned,
-            })
-            .collect();
+        let pinned = pinned_lines(listing, pins);
         let heading = (!pinned.is_empty()).then(|| Line::Caption("Pinned".into()));
-        let body = if count == 0 {
-            let note = listing.schema_at(schema).map(|s| {
-                let create = if s.owner.is_empty() {
-                    // Nobody owns a lake's schema.
-                    "Import a CSV from the database\u{2019}s page, or write a CREATE TABLE.".to_owned()
-                } else if s.can_create {
-                    format!("You can CREATE in {schema_name}; it is owned by {}.", s.owner)
-                } else {
-                    format!(
-                        "Owned by {}. This login cannot create here: ask the owner for CREATE on {schema_name}.",
-                        s.owner
-                    )
-                };
-                Line::Note(create.into())
-            });
+        let is_brought = |at: &usize| {
+            listing
+                .objects()
+                .get(*at)
+                .is_some_and(|o| o.extension.is_some())
+        };
+        let (brought, own): (Vec<usize>, Vec<usize>) = span.chain(kept).partition(is_brought);
+        let open = brought_open.unwrap_or(own.is_empty());
+        let count = own.len();
+        let body = if count == 0 && !brought.is_empty() {
+            vec![Line::Caption(
+                format!("{schema_name} has no {plural} of its own").into(),
+            )]
+        } else if count == 0 {
+            let note = listing.schema_at(schema).map(empty_note);
             vec![Line::Caption(
                 format!("{schema_name} has no {plural} yet").into(),
             )]
@@ -980,13 +1083,18 @@ fn lines(listing: &Listing, pins: &[Pin], schema: u32, kind: ObjectKind, query: 
                 .then(|| Line::Caption(words.into()));
             caption
                 .into_iter()
-                .chain(span.chain(kept).map(|at| Line::Object {
+                .chain(own.into_iter().map(|at| Line::Object {
                     at,
                     place: Place::Here,
                 }))
                 .collect()
         };
-        return heading.into_iter().chain(pinned).chain(body).collect();
+        return heading
+            .into_iter()
+            .chain(pinned)
+            .chain(body)
+            .chain(brought_lines(listing, brought, open))
+            .collect();
     }
     let found = listing.find(query, schema, kind, ELSEWHERE);
     let (kept_here, elsewhere): (Vec<usize>, Vec<usize>) =
@@ -1084,10 +1192,46 @@ impl Explorer {
                     .child(text.clone())
                     .into_any_element(),
                 Line::Closest(at) => self.closest_line(*at, index, palette, cx),
+                Line::Brought { said, open } => Self::brought_line(said, *open, palette, cx),
                 Line::InDatabase(at) => self.database_object_line(*at, palette),
                 Line::Object { at, place } => self.object_line(*at, *place, index, palette, cx),
             })
             .collect()
+    }
+
+    /// What extensions brought, listed under it or put away.
+    fn brought_line(
+        said: &SharedString,
+        open: bool,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let mark = if open {
+            Icon::ChevronDown
+        } else {
+            Icon::ChevronRight
+        };
+        list_row(palette)
+            .id("explorer-brought")
+            .debug_selector(|| "explorer-brought".to_owned())
+            .cursor_pointer()
+            .hover(|row| row.bg(rgb(palette.hover_side)))
+            .child(icon(mark, 10., palette.muted))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .caption()
+                    .text_color(rgb(palette.muted))
+                    // A cheap reference to the text.
+                    .child(said.clone()),
+            )
+            .on_click(cx.listener(move |explorer, _, _, cx| {
+                explorer.brought = Some(!open);
+                explorer.rebuild(cx);
+            }))
+            .into_any_element()
     }
 
     /// A row for one of the database's own objects: its name and what it
@@ -1265,6 +1409,11 @@ impl Explorer {
         if self.kind == ObjectKind::View && object.kind == ObjectKind::MaterializedView {
             return Some("kept".to_owned());
         }
+        if let Some(extension) = &object.extension
+            && place != Place::Brought
+        {
+            return Some(extension.to_string());
+        }
         object
             .rows
             .map(units::compact)
@@ -1318,6 +1467,8 @@ fn peek_body(
                 ObjectKind::Table => "Columns are still being read.",
                 ObjectKind::Function => "Opening it shows its definition.",
                 ObjectKind::Sequence => "Opening it reads its current value.",
+                ObjectKind::Trigger => "Opening it shows when it runs and what it does.",
+                ObjectKind::Type => "Opening it shows what it holds and what uses it.",
                 k if k.has_rows() => "Its columns show when you open it.",
                 _ => "Nothing to open yet: its definition comes with the object view.",
             }))
@@ -1520,7 +1671,8 @@ impl Explorer {
             .px(px(S2))
             .pt(px(S2))
             .pb(px(S1))
-            .child(segmented(
+            .child(segmented_with(
+                S2,
                 palette,
                 "explorer-kinds",
                 choices,
@@ -1601,7 +1753,7 @@ impl Explorer {
             .chain(&self.database_kinds)
             .copied()
             .filter(|kind| !TABBED.contains(kind))
-            .filter(|&kind| kind == self.kind || self.count(kind) > 0)
+            .filter(|kind| *kind == self.kind || ALWAYS.contains(kind) || self.count(*kind) > 0)
             .collect();
         if there.is_empty() {
             return vec![menu_caption("Nothing else here", palette)];
@@ -1623,7 +1775,13 @@ impl Explorer {
                     .hover(|s| s.bg(rgb(palette.hover)))
                     .child(icon(which, MARK, palette.muted))
                     .child(div().flex_1().min_w_0().truncate().body().child(words))
-                    .child(aside(grouped(self.count(kind)), palette))
+                    .child(aside(
+                        match self.count(kind) {
+                            0 => "none".to_owned(),
+                            count => grouped(count),
+                        },
+                        palette,
+                    ))
                     .on_click(cx.listener(move |explorer, _, _, cx| explorer.pick_kind(kind, cx)))
                     .into_any_element()
             })
@@ -2003,7 +2161,7 @@ mod tests {
     use sequelizer_engine::{Care, DatabaseObject, Listing, Object, ObjectKind, Schema};
     use sequelizer_store::Pin;
 
-    use super::{Line, Place, care_sql, database_lines, default_schema, lines, qualified};
+    use super::{Line, Place, Sought, care_sql, database_lines, default_schema, lines, qualified};
 
     fn listing() -> Listing {
         let schema = |name: &str, can_create| Schema {
@@ -2020,6 +2178,7 @@ mod tests {
             rows: Some(10),
             bytes: None,
             care: None,
+            extension: None,
         };
         Listing::new(
             vec![
@@ -2034,6 +2193,14 @@ mod tests {
                 object(1, "order_summary", ObjectKind::View),
             ],
         )
+    }
+
+    fn sought(schema: u32, kind: ObjectKind, query: &str) -> Sought<'_> {
+        Sought {
+            schema,
+            kind,
+            query,
+        }
     }
 
     fn captions(lines: &[Line]) -> Vec<String> {
@@ -2066,7 +2233,7 @@ mod tests {
             name: "invoices".into(),
             kind: ObjectKind::Table,
         }];
-        let built = lines(&listing, &pins, 1, ObjectKind::Table, "");
+        let built = lines(&listing, &pins, sought(1, ObjectKind::Table, ""), None);
         assert_eq!(captions(&built), ["Pinned", "2 tables in public"]);
         assert!(matches!(
             built.get(1),
@@ -2088,6 +2255,7 @@ mod tests {
             rows: None,
             bytes: None,
             care: None,
+            extension: None,
         };
         let schema = |name: &str| Schema {
             name: name.into(),
@@ -2104,7 +2272,7 @@ mod tests {
             ],
         );
         let shown = |query: &str| -> Vec<(String, Place)> {
-            lines(&listing, &[], 0, ObjectKind::View, query)
+            lines(&listing, &[], sought(0, ObjectKind::View, query), None)
                 .iter()
                 .filter_map(|line| match line {
                     Line::Object { at, place } => {
@@ -2125,13 +2293,67 @@ mod tests {
                 ("orders_kept".to_owned(), Place::Elsewhere)
             ]
         );
-        let all = lines(&listing, &[], 0, ObjectKind::View, "");
+        let all = lines(&listing, &[], sought(0, ObjectKind::View, ""), None);
         assert_eq!(captions(&all), ["2 views in sales"]);
     }
 
     #[test]
+    fn what_extensions_brought_is_said_and_listed_apart() {
+        let base = listing();
+        let function = |name: &str, extension: Option<&str>| Object {
+            schema: 1,
+            name: name.into(),
+            kind: ObjectKind::Function,
+            detail: None,
+            rows: None,
+            bytes: None,
+            care: None,
+            extension: extension.map(Into::into),
+        };
+        let with = |own: &[&str]| {
+            let brought = [("a_reset()", "stats"), ("near()", "maps")];
+            let brought = brought.map(|(name, from)| function(name, Some(from)));
+            let own = own.iter().map(|name| function(name, None));
+            Listing::new(base.schemas().to_vec(), own.chain(brought).collect())
+        };
+        let shown = |listing: &Listing, open| {
+            let built = lines(listing, &[], sought(1, ObjectKind::Function, ""), open);
+            let words = built.iter().map(|line| match line {
+                Line::Caption(text) | Line::Note(text) => text.to_string(),
+                Line::Brought { said, open } => format!("{said} {open}"),
+                Line::Object { at, .. } => listing.objects()[*at].name.to_string(),
+                _ => String::new(),
+            });
+            words.collect::<Vec<_>>()
+        };
+        // Nothing else here: they are listed, by extension.
+        let none = with(&[]);
+        let listed = [
+            "2 from 2 extensions true",
+            "maps",
+            "near()",
+            "stats",
+            "a_reset()",
+        ];
+        let said = shown(&none, None);
+        assert_eq!(said.first().unwrap(), "public has no functions of its own");
+        assert_eq!(said.get(1..).unwrap(), listed);
+        // Under the person's own, one line until it is pressed.
+        let some = with(&["total()"]);
+        assert_eq!(
+            shown(&some, None),
+            [
+                "1 function in public",
+                "total()",
+                "2 from 2 extensions false"
+            ]
+        );
+        assert_eq!(shown(&some, Some(true)).get(2..).unwrap(), listed);
+    }
+
+    #[test]
     fn an_empty_schema_says_who_owns_it_and_whether_you_can_create() {
-        let built = lines(&listing(), &[], 2, ObjectKind::Table, "");
+        let built = lines(&listing(), &[], sought(2, ObjectKind::Table, ""), None);
         assert_eq!(
             captions(&built),
             [
@@ -2143,7 +2365,7 @@ mod tests {
 
     #[test]
     fn filtering_shows_matches_here_then_elsewhere() {
-        let built = lines(&listing(), &[], 1, ObjectKind::Table, "ord");
+        let built = lines(&listing(), &[], sought(1, ObjectKind::Table, "ord"), None);
         assert_eq!(
             captions(&built),
             ["2 of 2 tables in public", "Elsewhere in this database"]
@@ -2159,7 +2381,12 @@ mod tests {
 
     #[test]
     fn no_match_offers_the_closest_name_in_any_schema() {
-        let built = lines(&listing(), &[], 1, ObjectKind::Table, "invoice_lines");
+        let built = lines(
+            &listing(),
+            &[],
+            sought(1, ObjectKind::Table, "invoice_lines"),
+            None,
+        );
         assert_eq!(
             captions(&built),
             ["No table in public matches “invoice_lines”"]
@@ -2184,6 +2411,7 @@ mod tests {
             rows: None,
             bytes: None,
             care: None,
+            extension: None,
         };
         let schemas = || vec![schema("public"), schema("sales"), schema("stock")];
         let objects = vec![

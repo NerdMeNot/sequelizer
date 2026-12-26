@@ -29,7 +29,7 @@ use sequelizer_engine::profile::Profile;
 use sequelizer_engine::trouble::Trouble;
 use sequelizer_engine::{
     AiAccess, Capabilities, Checked, DdlOptions, Dialect, Engine, Listing, ObjectDetails,
-    ObjectKind, Route, Script, SshKey, TableDetails, Transaction, Version,
+    ObjectKind, Route, Script, SshKey, TableDetails, Transaction, TriggerDetails, Version,
 };
 pub use sequelizer_pg::ParsedUrl;
 pub use sequelizer_pg::edit::script;
@@ -615,6 +615,18 @@ impl ObjectRead {
             Dialect::Postgres => {
                 sequelizer_pg::ddl::replace_view(&self.schema, &self.name, definition)
             }
+        }
+    }
+
+    /// The trigger in place of the one there is, to edit.
+    pub fn replace_trigger(&self, found: &TriggerDetails) -> String {
+        match self.dialect {
+            Dialect::Sqlite => sequelizer_sqlite::table::replace_trigger(
+                &self.schema,
+                &found.trigger.name,
+                &found.trigger.statement,
+            ),
+            _ => sequelizer_pg::ddl::replace_trigger(&self.schema, found),
         }
     }
 

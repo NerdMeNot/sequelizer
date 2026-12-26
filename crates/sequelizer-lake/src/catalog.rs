@@ -139,6 +139,7 @@ impl Lake {
                         .get(&(text(row, 0).into(), text(row, 1).into()))
                         .copied(),
                     care: None,
+                    extension: None,
                 })
             })
             .collect();

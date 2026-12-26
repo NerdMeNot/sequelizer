@@ -4,8 +4,9 @@
 
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, prelude::*};
 use sequelizer_engine::{
-    Calls, Dependency, Exposure, FunctionDetails, MatviewDetails, ObjectDetails, ObjectKind,
-    SequenceInfo, Similar, TypeDetails, TypeShape, ViewColumn, ViewDetails, Volatility,
+    Calls, Dependency, Exposure, Fires, FunctionDetails, MatviewDetails, ObjectDetails, ObjectKind,
+    SequenceInfo, Similar, Trigger, TriggerDetails, TriggerState, TypeDetails, TypeShape,
+    ViewColumn, ViewDetails, Volatility,
 };
 
 use super::{
@@ -250,6 +251,47 @@ fn a_security_definer_function_without_a_search_path_gets_the_fix_drafted() {
     );
     assert!(shown.callout.is_none());
     assert_eq!(labels(&shown), ["Open in Query"]);
+}
+
+#[test]
+fn a_trigger_says_what_it_does_and_leads_to_its_table() {
+    let read = |state| {
+        ObjectRead::made(
+            "shop",
+            "touch on orders",
+            ObjectDetails::Trigger(TriggerDetails {
+                trigger: Trigger {
+                    name: "touch".into(),
+                    when: "BEFORE UPDATE, each row".into(),
+                    fires: Fires::default(),
+                    calls: "shop.touch()".into(),
+                    state,
+                    statement: "CREATE TRIGGER touch BEFORE UPDATE ON shop.orders".into(),
+                },
+                on: "orders".into(),
+                on_kind: ObjectKind::Table,
+                comment: None,
+                runs: Some("CREATE OR REPLACE FUNCTION shop.touch()\n".into()),
+            }),
+        )
+    };
+    let asked = Asked {
+        name: "touch on orders",
+        ..ASKED
+    };
+    let shown = screen(&read(TriggerState::Enabled), &asked);
+    assert_eq!(shown.title, "touch on orders");
+    assert_eq!(labels(&shown), ["Open orders", "Open in Query"]);
+    assert_eq!(
+        sql_of(&shown, "Open in Query"),
+        "CREATE OR REPLACE TRIGGER touch BEFORE UPDATE ON shop.orders;\n\n\
+         CREATE OR REPLACE FUNCTION shop.touch();\n"
+    );
+    assert_eq!(fact(&shown, "On").0, "shop.orders");
+    // One that is off stays off when it is put back, and says so.
+    let shown = screen(&read(TriggerState::Disabled), &asked);
+    assert_eq!(fact(&shown, "State").1, Tone::Warning);
+    assert!(sql_of(&shown, "Open in Query").contains("DISABLE TRIGGER"));
 }
 
 #[test]

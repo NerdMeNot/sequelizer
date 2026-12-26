@@ -222,6 +222,21 @@ struct Keyset {
     ends: BTreeMap<u64, Box<[Box<str>]>>,
 }
 
+/// `table` with the columns its first rows have, for the pages after them:
+/// one added to it meanwhile doesn't move the others, and no page needs to
+/// look up what they are.
+fn read_as(table: &Arc<TableSource>, columns: &[ResultColumn]) -> Arc<TableSource> {
+    if table.columns.is_some() {
+        return Arc::clone(table);
+    }
+    // The grid's own columns go on to be drawn.
+    let columns = columns.iter().map(|column| column.name.clone()).collect();
+    Arc::new(TableSource {
+        columns: Some(columns),
+        ..TableSource::clone(table)
+    })
+}
+
 impl Keyset {
     /// Where page `index` starts: after the nearest page before it whose
     /// end is known, skipping the rows between; from the start otherwise.
@@ -851,7 +866,7 @@ impl ResultGrid {
                         let full = rows.first.rows() == PAGE_ROWS as usize;
                         let len = (!full).then(|| u64::try_from(rows.first.rows()).unwrap_or(0));
                         let mut keyset = Keyset {
-                            table,
+                            table: read_as(&table, &rows.columns),
                             key_at: rows.key_at,
                             estimate,
                             ends: BTreeMap::new(),

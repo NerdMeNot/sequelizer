@@ -90,25 +90,51 @@ fn number(text: &str) -> Option<Value> {
 }
 
 /// Whether records whose key is there already change that row.
-fn updates(plan: &Plan<'_>) -> bool {
+#[must_use]
+pub fn updates(plan: &Plan<'_>) -> bool {
     let mapped = |key: &&str| plan.columns.iter().any(|column| *column.name == **key);
     !plan.create && !plan.key.is_empty() && plan.key.iter().all(mapped)
 }
 
-fn insert_sql(plan: &Plan<'_>) -> String {
+/// The statement that makes the table an import asks for.
+#[must_use]
+pub fn create_sql(plan: &Plan<'_>) -> String {
+    let columns: Vec<String> = plan
+        .columns
+        .iter()
+        .map(|column| format!("{} {}", name(column.name), column.type_name))
+        .collect();
+    format!("CREATE TABLE {} ({})", name(plan.table), columns.join(", "))
+}
+
+/// The statement that puts `records` in at once, their values one after
+/// another as `?1`, `?2`….
+#[must_use]
+pub fn insert_sql(plan: &Plan<'_>, records: usize) -> String {
     let names: Vec<String> = plan.columns.iter().map(|c| name(c.name)).collect();
-    let places: Vec<String> = (1..=names.len()).map(|at| format!("?{at}")).collect();
+    let places = places(names.len(), records);
     let conflict = if updates(plan) {
         on_conflict(plan)
     } else {
         String::new()
     };
     format!(
-        "INSERT INTO {} ({}) VALUES ({}){conflict}",
+        "INSERT INTO {} ({}) VALUES {places}{conflict}",
         name(plan.table),
         names.join(", "),
-        places.join(", ")
     )
+}
+
+/// `(?1, ?2), (?3, ?4)`: `rows` of `width` values.
+#[must_use]
+pub fn places(width: usize, rows: usize) -> String {
+    let row = |row: usize| {
+        let places: Vec<String> = (1..=width)
+            .map(|at| format!("?{}", row * width + at))
+            .collect();
+        format!("({})", places.join(", "))
+    };
+    (0..rows).map(row).collect::<Vec<_>>().join(", ")
 }
 
 fn on_conflict(plan: &Plan<'_>) -> String {
@@ -128,15 +154,16 @@ fn on_conflict(plan: &Plan<'_>) -> String {
 }
 
 /// What came of the records so far.
-#[derive(Default)]
-struct Tally {
-    report: Report,
+#[derive(Debug, Default)]
+pub struct Tally {
+    pub report: Report,
     /// The place of the last record refused, for runs of them.
     last: Option<u64>,
 }
 
 impl Tally {
-    fn refuse(&mut self, at: u64, rejected: Rejected) {
+    /// Sets the file's record at `at` aside.
+    pub fn refuse(&mut self, at: u64, rejected: Rejected) {
         self.report.failed += 1;
         let next = self.last.is_some_and(|last| last + 1 == at);
         match self.report.runs.last_mut() {
@@ -160,7 +187,8 @@ impl Tally {
         }
     }
 
-    fn done(mut self) -> Report {
+    #[must_use]
+    pub fn done(mut self) -> Report {
         self.report
             .kinds
             .sort_by(|a, b| (b.2, &a.0, a.1).cmp(&(a.2, &b.0, b.1)));
@@ -190,11 +218,11 @@ impl Sqlite {
         if self.transaction().is_open() {
             return Ok(Imported::InTransaction);
         }
-        self.person.execute_batch("BEGIN IMMEDIATE")?;
+        self.source.person.execute_batch("BEGIN IMMEDIATE")?;
         let imported = self.import_each(plan, source, progress);
         let kept = commit && matches!(imported, Ok(Imported::Done(_)));
         if kept {
-            if let Err(error) = self.person.execute_batch("COMMIT") {
+            if let Err(error) = self.source.person.execute_batch("COMMIT") {
                 self.roll_back();
                 return Err(error.into());
             }
@@ -202,7 +230,8 @@ impl Sqlite {
             self.roll_back();
         }
         // The session's own, and gone with it if this fails.
-        self.person
+        self.source
+            .person
             .execute_batch(&format!("DROP TABLE IF EXISTS {MET}"))
             .ok();
         imported
@@ -215,16 +244,7 @@ impl Sqlite {
         progress: &mut dyn FnMut(Progress) -> bool,
     ) -> Result<Imported> {
         if plan.create {
-            let columns: Vec<String> = plan
-                .columns
-                .iter()
-                .map(|column| format!("{} {}", name(column.name), column.type_name))
-                .collect();
-            self.person.execute_batch(&format!(
-                "CREATE TABLE {} ({})",
-                name(plan.table),
-                columns.join(", ")
-            ))?;
+            self.source.person.execute_batch(&create_sql(plan))?;
         }
         let mut each = self.each(plan)?;
         let mut tally = Tally::default();
@@ -252,7 +272,7 @@ impl Sqlite {
     }
 
     fn each(&self, plan: &Plan<'_>) -> Result<Each<'_>> {
-        let insert = self.person.prepare(&insert_sql(plan))?;
+        let insert = self.source.person.prepare(&insert_sql(plan, 1))?;
         if !updates(plan) {
             return Ok(Each {
                 insert,
@@ -270,15 +290,16 @@ impl Sqlite {
             name(plan.table),
             tests.join(" AND ")
         );
-        self.person.execute_batch(&format!(
+        self.source.person.execute_batch(&format!(
             "CREATE TEMP TABLE IF NOT EXISTS {MET} (key TEXT PRIMARY KEY) WITHOUT ROWID; \
              DELETE FROM {MET}"
         ))?;
         Ok(Each {
             insert,
             keyed: Some((
-                self.person.prepare(&there)?,
-                self.person
+                self.source.person.prepare(&there)?,
+                self.source
+                    .person
                     .prepare(&format!("INSERT OR IGNORE INTO {MET} VALUES (?1)"))?,
             )),
         })
@@ -294,55 +315,19 @@ impl Sqlite {
         at: u64,
         tally: &mut Tally,
     ) -> Result<()> {
-        let field = |column: &Column<'_>| record.get(column.file).filter(|v| !v.is_empty());
-        let shown = |column: Option<usize>| {
-            let text = field(plan.columns.get(column?)?)?;
-            Some(text.chars().take(200).collect::<String>().into())
-        };
-        let mut refuse = |column: Option<usize>, code: &str, message: Box<str>| {
-            tally.refuse(
-                at,
-                Rejected {
-                    line: record.line,
-                    column,
-                    value: shown(column),
-                    message,
-                    code: code.into(),
-                },
-            );
-        };
-        let mut values = Vec::with_capacity(plan.columns.len());
-        for (i, column) in plan.columns.iter().enumerate() {
-            let kept = match field(column) {
-                // An empty field is NULL.
-                None => Some(Value::Null),
-                Some(text) => value(text, column.type_name),
-            };
-            let Some(kept) = kept else {
-                let type_name = column.type_name;
-                let text = shown(Some(i)).unwrap_or_default();
-                let code = if Family::of(type_name) == Family::Time {
-                    BAD_DATE
-                } else {
-                    NOT_ONE
-                };
-                let why = format!("\"{text}\" can't be read as {type_name}");
-                refuse(Some(i), code, why.into());
+        let values = match kept(plan, record) {
+            Ok(values) => values,
+            Err(rejected) => {
+                tally.refuse(at, rejected);
                 return Ok(());
-            };
-            values.push(kept);
-        }
+            }
+        };
         let mut is_there = false;
         if let Some((there, met)) = &mut each.keyed {
-            let key: Vec<&Value> = plan
-                .key
-                .iter()
-                .filter_map(|key| plan.columns.iter().position(|c| *c.name == **key))
-                .filter_map(|at| values.get(at))
-                .collect();
+            let key = key_of(plan, &values);
             // Every value apart from the next, whatever is in it.
             if met.execute([format!("{key:?}")])? == 0 {
-                refuse(None, REPEATED, "the same key as another row".into());
+                tally.refuse(at, met_before(plan, record));
                 return Ok(());
             }
             is_there = there
@@ -354,70 +339,173 @@ impl Sqlite {
             Ok(_) if is_there => tally.report.updated += 1,
             Ok(_) => tally.report.inserted += 1,
             Err(error) => {
-                let (column, code, message) = self.broken(plan, error.into())?;
-                refuse(column, code, message);
+                let (rule, message) = self.broken(error.into())?;
+                tally.refuse(at, against(plan, record, rule, &message));
             }
         }
         Ok(())
     }
 
-    /// Which rule a record broke; the error itself where it isn't about
-    /// the record.
-    fn broken(
-        &self,
-        plan: &Plan<'_>,
-        error: Error,
-    ) -> Result<(Option<usize>, &'static str, Box<str>)> {
+    /// Which rule a record broke, in `SQLite`'s words; the error itself
+    /// where it isn't about the record.
+    fn broken(&self, error: Error) -> Result<(Rule, Box<str>)> {
         // A table may say that a broken rule undoes everything.
-        let (
-            true,
+        let is_undone = self.source.person.is_autocommit();
+        match error {
             Error::Engine {
                 code: ErrorCode::ConstraintViolation,
                 extended,
                 message,
                 ..
-            },
-        ) = (!self.person.is_autocommit(), &error)
-        else {
-            return Err(error);
-        };
-        // "NOT NULL constraint failed: orders.total"
-        let named = message
-            .rsplit_once(": ")
-            .map(|(_, on)| on.rsplit_once('.').map_or(on, |(_, column)| column));
-        let column = plan
-            .columns
-            .iter()
-            .position(|column| Some(column.name) == named);
-        Ok(match extended & 0xff00 {
-            NOT_NULL => (column, "23502", "the column takes no empty value".into()),
-            CHECK => (None, "23514", message.clone()),
-            FOREIGN_KEY => (
-                None,
-                POINTS_NOWHERE,
-                "it points at a row that isn't there".into(),
-            ),
-            UNIQUE | PRIMARY_KEY | ROW_ID => {
-                (column, REPEATED, "the same key as another row".into())
-            }
-            DATA_TYPE => (column, NOT_ONE, message.clone()),
-            _ => (column, "23000", message.clone()),
-        })
+            } if !is_undone => Ok((Rule::of(extended), message)),
+            error => Err(error),
+        }
     }
+}
+
+/// The columns of the key among a record's values.
+pub fn key_of<'v, T>(plan: &Plan<'_>, values: &'v [T]) -> Vec<&'v T> {
+    plan.key
+        .iter()
+        .filter_map(|key| plan.columns.iter().position(|c| *c.name == **key))
+        .filter_map(|at| values.get(at))
+        .collect()
+}
+
+/// A record's values as its columns keep them, or why it can't go in.
+pub fn kept(plan: &Plan<'_>, record: &Record) -> std::result::Result<Vec<Value>, Rejected> {
+    let mut values = Vec::with_capacity(plan.columns.len());
+    for (at, column) in plan.columns.iter().enumerate() {
+        let kept = match field(column, record) {
+            // An empty field is NULL.
+            None => Some(Value::Null),
+            Some(text) => value(text, column.type_name),
+        };
+        let Some(kept) = kept else {
+            let type_name = column.type_name;
+            let text = shown(plan, record, Some(at)).unwrap_or_default();
+            let code = if Family::of(type_name) == Family::Time {
+                BAD_DATE
+            } else {
+                NOT_ONE
+            };
+            let why = format!("\"{text}\" can't be read as {type_name}");
+            return Err(rejected(plan, record, Some(at), code, why.into()));
+        };
+        values.push(kept);
+    }
+    Ok(values)
+}
+
+fn field<'r>(column: &Column<'_>, record: &'r Record) -> Option<&'r str> {
+    record.get(column.file).filter(|value| !value.is_empty())
+}
+
+fn shown(plan: &Plan<'_>, record: &Record, column: Option<usize>) -> Option<Box<str>> {
+    let text = field(plan.columns.get(column?)?, record)?;
+    Some(text.chars().take(200).collect::<String>().into())
+}
+
+fn rejected(
+    plan: &Plan<'_>,
+    record: &Record,
+    column: Option<usize>,
+    code: &str,
+    message: Box<str>,
+) -> Rejected {
+    Rejected {
+        line: record.line,
+        column,
+        value: shown(plan, record, column),
+        message,
+        code: code.into(),
+    }
+}
+
+/// A record whose key the file had already.
+#[must_use]
+pub fn met_before(plan: &Plan<'_>, record: &Record) -> Rejected {
+    rejected(
+        plan,
+        record,
+        None,
+        REPEATED,
+        "the same key as another row".into(),
+    )
+}
+
+/// A rule of the table's that a record can break.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rule {
+    NotNull,
+    Check,
+    ForeignKey,
+    Unique,
+    DataType,
+    Other,
+}
+
+impl Rule {
+    /// From the second byte of `SQLite`'s code
+    /// (<https://sqlite.org/rescode.html>).
+    const fn of(extended: i32) -> Self {
+        match extended >> 8 & 0xff {
+            1 => Self::Check,
+            3 => Self::ForeignKey,
+            5 => Self::NotNull,
+            // A key, a unique rule, or a row's own number.
+            6 | 8 | 10 => Self::Unique,
+            12 => Self::DataType,
+            _ => Self::Other,
+        }
+    }
+
+    /// From `SQLite`'s words, where a server passes on no more: `None` for
+    /// what is no broken rule.
+    #[must_use]
+    pub fn said(message: &str) -> Option<Self> {
+        let (rule, _) = message.split_once(" constraint failed").unzip();
+        match rule {
+            Some("NOT NULL") => Some(Self::NotNull),
+            Some("CHECK") => Some(Self::Check),
+            Some("FOREIGN KEY") => Some(Self::ForeignKey),
+            Some("UNIQUE" | "PRIMARY KEY") => Some(Self::Unique),
+            Some(_) => Some(Self::Other),
+            None => message
+                .starts_with("cannot store ")
+                .then_some(Self::DataType),
+        }
+    }
+}
+
+/// A record that broke `rule`; `message` is what `SQLite` said of it.
+#[must_use]
+pub fn against(plan: &Plan<'_>, record: &Record, rule: Rule, message: &str) -> Rejected {
+    // "NOT NULL constraint failed: orders.total"
+    let named = message
+        .rsplit_once(": ")
+        .map(|(_, on)| on.rsplit_once('.').map_or(on, |(_, column)| column));
+    let column = plan
+        .columns
+        .iter()
+        .position(|column| Some(column.name) == named);
+    let (column, code, message) = match rule {
+        Rule::NotNull => (column, "23502", "the column takes no empty value".into()),
+        Rule::Check => (None, "23514", message.into()),
+        Rule::ForeignKey => (
+            None,
+            POINTS_NOWHERE,
+            "it points at a row that isn't there".into(),
+        ),
+        Rule::Unique => (column, REPEATED, "the same key as another row".into()),
+        Rule::DataType => (column, NOT_ONE, message.into()),
+        Rule::Other => (column, "23000", message.into()),
+    };
+    rejected(plan, record, column, code, message)
 }
 
 /// The keys met so far in the file.
 const MET: &str = "temp.sqz_import_met";
-
-/// Which rule was broken, in the second byte of `SQLite`'s code
-/// (<https://sqlite.org/rescode.html>).
-const CHECK: i32 = 1 << 8;
-const FOREIGN_KEY: i32 = 3 << 8;
-const NOT_NULL: i32 = 5 << 8;
-const PRIMARY_KEY: i32 = 6 << 8;
-const UNIQUE: i32 = 8 << 8;
-const ROW_ID: i32 = 10 << 8;
-const DATA_TYPE: i32 = 12 << 8;
 
 #[cfg(test)]
 mod tests {
@@ -444,5 +532,19 @@ mod tests {
         assert!(may_hold("VARCHAR(20)", Kind::Decimal) && may_hold("ANY", Kind::Text));
         assert!(!may_hold("INTEGER", Kind::Decimal) && !may_hold("INTEGER", Kind::Text));
         assert!(may_hold("DATETIME", Kind::Date) && may_hold("DATETIME", Kind::Integer));
+    }
+
+    #[test]
+    fn a_broken_rule_is_told_from_its_code_and_from_its_words() {
+        assert_eq!(Rule::of(0x0513), Rule::NotNull);
+        assert_eq!(Rule::of(0x0613), Rule::Unique);
+        let said = |words| Rule::said(words);
+        assert_eq!(said("NOT NULL constraint failed: k.n"), Some(Rule::NotNull));
+        assert_eq!(
+            said("FOREIGN KEY constraint failed"),
+            Some(Rule::ForeignKey)
+        );
+        assert_eq!(said("UNIQUE constraint failed: k.id"), Some(Rule::Unique));
+        assert_eq!(said("no such table: k"), None);
     }
 }

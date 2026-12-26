@@ -83,21 +83,36 @@ pub enum Engine {
     DuckDb,
     /// An `SQLite` file.
     Sqlite,
+    /// `SQLite` on a server: Turso, or any other of libSQL.
+    Turso,
 }
 
 impl Engine {
     /// Every engine this build supports.
-    pub const ALL: [Self; 4] = [Self::Postgres, Self::Sqlite, Self::DuckDb, Self::DuckLake];
+    pub const ALL: [Self; 5] = [
+        Self::Postgres,
+        Self::Sqlite,
+        Self::Turso,
+        Self::DuckDb,
+        Self::DuckLake,
+    ];
 
     /// Engines on their way, by the names people know them by: shown
     /// where an engine is picked, and not yet connected to.
-    pub const COMING: [&'static str; 3] = ["Turso", "MySQL", "MariaDB"];
+    pub const COMING: [&'static str; 2] = ["MySQL", "MariaDB"];
 
     /// Whether a database is a file on this computer: no server, login or
     /// encryption.
     #[must_use]
     pub const fn is_file(self) -> bool {
         matches!(self, Self::DuckDb | Self::Sqlite)
+    }
+
+    /// Whether a database is at an address of its own, signed in to with a
+    /// token: no login, port or encryption to pick.
+    #[must_use]
+    pub const fn takes_token(self) -> bool {
+        matches!(self, Self::Turso)
     }
 
     /// Whether it reads files in a store in the cloud, or on the web.
@@ -114,6 +129,7 @@ impl Engine {
             Self::DuckLake => "DuckLake",
             Self::DuckDb => "DuckDB",
             Self::Sqlite => "SQLite",
+            Self::Turso => "Turso",
         }
     }
 
@@ -125,6 +141,7 @@ impl Engine {
             Self::DuckLake => "ducklake",
             Self::DuckDb => "duckdb",
             Self::Sqlite => "sqlite",
+            Self::Turso => "libsql",
         }
     }
 
@@ -136,6 +153,7 @@ impl Engine {
             Self::DuckLake => "DuckLake",
             Self::DuckDb => "DuckDB",
             Self::Sqlite => "SQLite",
+            Self::Turso => "Turso",
         }
     }
 
@@ -147,6 +165,7 @@ impl Engine {
             Self::DuckLake => "ducklake",
             Self::DuckDb => "duckdb",
             Self::Sqlite => "sqlite",
+            Self::Turso => "turso",
         }
     }
 
@@ -162,6 +181,7 @@ impl Engine {
         match self {
             // A lake's is its catalog's, when that is a PostgreSQL database.
             Self::Postgres | Self::DuckLake => 5432,
+            Self::Turso => 443,
             Self::DuckDb | Self::Sqlite => 0,
         }
     }
@@ -176,8 +196,9 @@ impl Engine {
             Self::DuckLake => Version::new(0, 1),
             // The version linked in, which reads the files of all before it.
             Self::DuckDb => Version::new(1, 0),
-            // The one linked in, which reads every SQLite 3 file.
-            Self::Sqlite => Version::new(3, 0),
+            // The one linked in reads every SQLite 3 file, and libSQL is one
+            // of its later versions.
+            Self::Sqlite | Self::Turso => Version::new(3, 0),
         }
     }
 
@@ -263,7 +284,8 @@ impl Engine {
                 snapshots: true,
             },
             Self::DuckDb => IN_A_FILE,
-            Self::Sqlite => Capabilities {
+            // The same database, on a server that says little of itself.
+            Self::Sqlite | Self::Turso => Capabilities {
                 dialect: Dialect::Sqlite,
                 containers: &[Container::Database],
                 object_kinds: &[ObjectKind::Table, ObjectKind::View],

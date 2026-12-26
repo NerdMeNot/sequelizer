@@ -20,24 +20,29 @@ use sequelizer_engine::{Capabilities, Engine, Transaction, Version};
 mod ai;
 mod catalog;
 pub mod drafted;
+mod empty;
 mod error;
+mod here;
 pub mod import;
 mod judge;
 mod keys;
 mod parse;
-mod plan;
+pub mod plan;
 mod rows;
-mod sql;
+mod source;
+pub mod sql;
 pub mod table;
 mod value;
 mod whole;
 
 pub use ai::{AiSqlite, Reading};
 pub use catalog::Mention;
-pub use error::{Error, Result};
-pub use judge::{Judge, Made};
-pub use rows::{Named, OpenRows, Ran};
-pub use whole::WholeRows;
+pub use empty::Empty;
+pub use error::{Error, Result, refused};
+pub use judge::{Judge, Made, change};
+pub use rows::{Found, OpenRows, Ran, changes, value_shown, value_text};
+pub use source::{Database, Named, Row, Source, Takes, Values};
+pub use whole::{Parts, WholeRows};
 
 /// The one schema a file has.
 pub const MAIN: &str = "main";
@@ -45,8 +50,11 @@ pub const MAIN: &str = "main";
 /// How long to wait for another program that is writing.
 const PATIENCE: Duration = Duration::from_secs(5);
 
+/// A database that is a file on this Mac.
+pub type Sqlite = Database<File>;
+
 /// An open file.
-pub struct Sqlite {
+pub struct File {
     /// The person's: their statements and their transaction.
     person: Connection,
     /// Sequelizer's own reads. It can't write.
@@ -54,9 +62,9 @@ pub struct Sqlite {
     path: Box<str>,
 }
 
-impl std::fmt::Debug for Sqlite {
+impl std::fmt::Debug for File {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Sqlite").finish_non_exhaustive()
+        f.debug_struct("File").finish_non_exhaustive()
     }
 }
 
@@ -112,17 +120,17 @@ impl Sqlite {
         // Opening reads nothing: a file that isn't a database, or is
         // encrypted, is found out here.
         person.query_row("SELECT count(*) FROM sqlite_schema", [], |_| Ok(()))?;
-        Ok(Self {
+        Ok(Self::over(File {
             person,
             side: reader(path)?,
             path: path.into(),
-        })
+        }))
     }
 
     /// What the file is called, without its folder and ending.
     #[must_use]
     pub fn name(&self) -> &str {
-        Path::new(&*self.path)
+        Path::new(&*self.source.path)
             .file_stem()
             .and_then(|name| name.to_str())
             .unwrap_or(MAIN)
@@ -145,12 +153,18 @@ impl Sqlite {
     /// Stops the person's statement.
     #[must_use]
     pub fn canceller(&self) -> Canceller {
-        Canceller::of(&self.person)
+        Canceller::of(&self.source.person)
     }
 
     /// Whether the person has a transaction open.
     #[must_use]
     pub fn transaction(&self) -> Transaction {
+        self.source.transaction()
+    }
+}
+
+impl File {
+    fn transaction(&self) -> Transaction {
         if self.person.is_autocommit() {
             Transaction::Idle
         } else {
@@ -166,12 +180,6 @@ impl Sqlite {
         } else {
             &self.side
         }
-    }
-
-    /// The file's size.
-    fn bytes(&self) -> u64 {
-        // One just made has none yet.
-        std::fs::metadata(&*self.path).map_or(0, |file| file.len())
     }
 }
 
@@ -216,10 +224,14 @@ fn within_time<T>(
     limit: Duration,
     work: impl FnOnce() -> Result<T>,
 ) -> Result<T> {
-    within(connection, limit, work)?.ok_or_else(|| {
-        error::refused(format!(
-            "the query took more than {} seconds and was stopped",
-            limit.as_secs()
-        ))
-    })
+    within(connection, limit, work)?.ok_or_else(|| too_long(limit))
+}
+
+/// What is said of a statement stopped at its time limit.
+#[must_use]
+pub fn too_long(limit: Duration) -> Error {
+    refused(format!(
+        "the query took more than {} seconds and was stopped",
+        limit.as_secs()
+    ))
 }

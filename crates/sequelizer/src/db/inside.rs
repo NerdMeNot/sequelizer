@@ -9,6 +9,7 @@
 //! itself closes them.
 
 use std::collections::BTreeMap;
+use std::convert::identity;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -33,6 +34,8 @@ use sequelizer_engine::{
 use sequelizer_lake::{Keys, Lake};
 use sequelizer_pg::trouble_sql;
 use sequelizer_sqlite::Sqlite;
+use sequelizer_turso::{Address, Turso};
+use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::embedded::{Canceller, Session};
@@ -155,7 +158,7 @@ trait Inside {
     -> Result<CommonValues, Error>;
 }
 
-/// The methods both drivers have by the same name.
+/// The methods the drivers have by the same name.
 macro_rules! same_by_name {
     () => {
         fn transaction(&self) -> Transaction {
@@ -202,24 +205,30 @@ macro_rules! same_by_name {
             Ok(Self::import(self, plan, source, progress, commit)?)
         }
 
-        fn fingerprint(&self) -> Result<Box<str>, Error> {
-            Ok(Self::fingerprint(self)?)
-        }
-
         fn catalog(&self) -> Result<Catalog, Error> {
             Ok(Self::catalog(self)?)
         }
+    };
+}
+
+/// The same for what is read of the tables, by whichever part of a driver
+/// reads them.
+macro_rules! tables_by_name {
+    ($held:ty, $of:expr) => {
+        fn fingerprint(&self) -> Result<Box<str>, Error> {
+            Ok(<$held>::fingerprint($of(self))?)
+        }
 
         fn arrival(&self) -> Result<Arrival, Error> {
-            Ok(Self::arrival(self)?)
+            Ok(<$held>::arrival($of(self))?)
         }
 
         fn objects(&self) -> Result<Listing, Error> {
-            Ok(Self::objects(self)?)
+            Ok(<$held>::objects($of(self))?)
         }
 
         fn columns(&self, schema: &str, table: &str) -> Result<Vec<Column>, Error> {
-            Ok(Self::columns(self, schema, table)?)
+            Ok(<$held>::columns($of(self), schema, table)?)
         }
 
         fn object(
@@ -228,22 +237,22 @@ macro_rules! same_by_name {
             name: &str,
             kind: ObjectKind,
         ) -> Result<Option<ObjectDetails>, Error> {
-            Ok(Self::object(self, schema, name, kind)?)
+            Ok(<$held>::object($of(self), schema, name, kind)?)
         }
 
         fn views_mentioning(&self, words: &str) -> Result<Vec<Mention>, Error> {
-            Ok(Self::views_mentioning(self, words)?)
+            Ok(<$held>::views_mentioning($of(self), words)?)
         }
 
         fn column_stats(
             &self,
             asked: &[(Name, Vec<Box<str>>)],
         ) -> Result<BTreeMap<Name, Stats>, Error> {
-            Ok(Self::column_stats(self, asked)?)
+            Ok(<$held>::column_stats($of(self), asked)?)
         }
 
         fn profile(&self, schema: &str, table: &str) -> Result<Profile, Error> {
-            Ok(Self::profile(self, schema, table)?)
+            Ok(<$held>::profile($of(self), schema, table)?)
         }
 
         fn table_rows(
@@ -252,7 +261,7 @@ macro_rules! same_by_name {
             count: u32,
             newest: bool,
         ) -> Result<TableRows, Error> {
-            Ok(Self::table_rows(self, query, count, newest)?)
+            Ok(<$held>::table_rows($of(self), query, count, newest)?)
         }
 
         fn table_page(
@@ -263,7 +272,14 @@ macro_rules! same_by_name {
             start: u64,
             count: u32,
         ) -> Result<Page, Error> {
-            Ok(Self::table_page(self, query, after, skip, start, count)?)
+            Ok(<$held>::table_page(
+                $of(self),
+                query,
+                after,
+                skip,
+                start,
+                count,
+            )?)
         }
 
         fn export_part(
@@ -274,11 +290,18 @@ macro_rules! same_by_name {
             columns: &[(Box<str>, Kind)],
             how: Export,
         ) -> Result<Part, Error> {
-            Ok(Self::export_part(self, query, after, count, columns, how)?)
+            Ok(<$held>::export_part(
+                $of(self),
+                query,
+                after,
+                count,
+                columns,
+                how,
+            )?)
         }
 
         fn count_table(&self, query: &TableQuery<'_>) -> Result<u64, Error> {
-            Ok(Self::count_table(self, query)?)
+            Ok(<$held>::count_table($of(self), query)?)
         }
 
         fn row_value(
@@ -287,7 +310,7 @@ macro_rules! same_by_name {
             key: &[Box<str>],
             column: &str,
         ) -> Result<RowValue, Error> {
-            Ok(Self::row_value(self, query, key, column)?)
+            Ok(<$held>::row_value($of(self), query, key, column)?)
         }
 
         fn referenced_row(
@@ -297,11 +320,17 @@ macro_rules! same_by_name {
             columns: &[(Box<str>, Box<str>)],
             values: &[Box<str>],
         ) -> Result<Option<Fields>, Error> {
-            Ok(Self::referenced_row(self, schema, table, columns, values)?)
+            Ok(<$held>::referenced_row(
+                $of(self),
+                schema,
+                table,
+                columns,
+                values,
+            )?)
         }
 
         fn plan_rows(&self, query: &TableQuery<'_>) -> Result<RowsPlan, Error> {
-            Ok(Self::plan_rows(self, query)?)
+            Ok(<$held>::plan_rows($of(self), query)?)
         }
 
         fn common_values(
@@ -310,7 +339,7 @@ macro_rules! same_by_name {
             table: &str,
             column: &str,
         ) -> Result<CommonValues, Error> {
-            Ok(Self::common_values(self, schema, table, column)?)
+            Ok(<$held>::common_values($of(self), schema, table, column)?)
         }
     };
 }
@@ -347,6 +376,7 @@ browsed!(
 );
 // Between two pages it holds nothing of the connection's.
 browsed!(sequelizer_sqlite::OpenRows<'_>, |_| ());
+browsed!(sequelizer_turso::Rows<'_>, |_| ());
 
 impl Inside for Lake {
     type Rows<'c> = sequelizer_lake::OpenRows<'c>;
@@ -357,6 +387,7 @@ impl Inside for Lake {
             canceller: Canceller::Lake(self.canceller()),
             capabilities: self.capabilities(),
             served: self.is_on_server(),
+            token_changes: None,
             version: self.version(),
         }
     }
@@ -397,6 +428,7 @@ impl Inside for Lake {
     }
 
     same_by_name!();
+    tables_by_name!(Self, identity);
 }
 
 impl Inside for Sqlite {
@@ -408,6 +440,7 @@ impl Inside for Sqlite {
             canceller: Canceller::Sqlite(self.canceller()),
             capabilities: self.capabilities(),
             served: false,
+            token_changes: None,
             version: self.version(),
         }
     }
@@ -446,6 +479,69 @@ impl Inside for Sqlite {
     }
 
     same_by_name!();
+    tables_by_name!(Self, identity);
+}
+
+impl Inside for Turso {
+    type Rows<'c> = sequelizer_turso::Rows<'c>;
+
+    fn opened(&self) -> Opened {
+        Opened {
+            alias: self.name().into(),
+            canceller: Canceller::Turso(self.canceller()),
+            capabilities: self.capabilities(),
+            // It says nothing of who waits on it.
+            served: false,
+            token_changes: Some(self.can_write()),
+            version: self.version(),
+        }
+    }
+
+    fn name(&self) -> &str {
+        Self::name(self)
+    }
+
+    fn run(&self, sql: &str) -> Result<Ran<Self::Rows<'_>>, Error> {
+        Ok(match Self::run(self, sql)? {
+            sequelizer_sqlite::Ran::Rows(rows) => Ran::Rows(*rows),
+            sequelizer_sqlite::Ran::Done { rows } => Ran::Done { rows },
+        })
+    }
+
+    fn shape(&self, schema: &str, table: &str) -> Result<Option<Shape>, Error> {
+        let table = self.tables().whole_table(schema, table)?;
+        Ok(table.map(|table| Shape::Sqlite(Box::new(table))))
+    }
+
+    fn origins(&self, origins: &[Origin]) -> Result<Vec<Named>, Error> {
+        Ok(Self::origins(self, origins)?)
+    }
+
+    fn trouble(&self) -> Result<Trouble, Error> {
+        Ok(Trouble::default())
+    }
+
+    fn answer_own(&self, request: LakeRequest) {
+        request.refuse();
+    }
+
+    /// Its token goes with everything asked.
+    fn renew(&self, _: &Keys<'_>) -> Result<(), Error> {
+        Ok(())
+    }
+
+    same_by_name!();
+    tables_by_name!(
+        sequelizer_sqlite::Database<sequelizer_turso::Server>,
+        Turso::tables
+    );
+}
+
+/// The database on a server that `target` says, over `io`.
+fn on_server(io: &Handle, target: &Target, read: &Read) -> Result<Turso, Error> {
+    let file = target.file.as_ref().ok_or_else(super::gone)?;
+    let address = Address::read(&file.path)?;
+    Ok(Turso::open(io, address, read.password.as_deref())?)
 }
 
 /// What a window keeps of a lake or a file that opened.
@@ -456,6 +552,8 @@ pub(super) struct Opened {
     pub capabilities: Capabilities,
     /// A server others use too is behind it: a lake's catalog's.
     pub served: bool,
+    /// Whether the token it signed in with may change data.
+    pub token_changes: Option<bool>,
     pub version: Version,
 }
 
@@ -471,12 +569,18 @@ pub(super) async fn open(
     queue: mpsc::Receiver<Request>,
 ) -> Result<(Opened, watch::Receiver<bool>), Error> {
     let (reply, opened) = oneshot::channel();
+    let io = Handle::current();
     std::thread::Builder::new()
         .name(target.engine().key().to_owned())
         .spawn(move || {
             // Outlives what is open: closing it is inside the engine too.
             let session = Session::new();
             match &target.file {
+                Some(file) if file.engine == Engine::Turso => hold(
+                    on_server(&io, &target, &read),
+                    reply,
+                    Desk::new(read, queue, &session),
+                ),
                 Some(file) if file.engine == Engine::Sqlite => {
                     let open = Sqlite::open(&file.path, file.make);
                     hold(
@@ -553,6 +657,7 @@ fn hold<E: Inside>(open: Result<E, Error>, reply: Told, desk: Desk<'_>) {
 
 /// Opens it and reaches a lake's files, a step at a time, and closes it.
 pub(super) fn test(
+    io: &Handle,
     target: &Target,
     read: &Read,
     report: &mut dyn FnMut(Checked),
@@ -574,14 +679,19 @@ pub(super) fn test(
         });
         worked
     };
-    if let Some(file) = target
-        .file
-        .as_ref()
-        .filter(|file| file.engine == Engine::Sqlite)
-    {
+    let open: Option<&dyn Fn() -> Result<Version, Error>> = match &target.file {
+        Some(file) if file.engine == Engine::Turso => {
+            Some(&|| Ok(on_server(io, target, read)?.version()))
+        }
+        Some(file) if file.engine == Engine::Sqlite => {
+            Some(&|| Ok(Sqlite::open(&file.path, file.make)?.version()))
+        }
+        _ => None,
+    };
+    if let Some(open) = open {
         let mut version = None;
         take(Step::Catalog, &mut || {
-            version = Some(Sqlite::open(&file.path, file.make)?.version());
+            version = Some(open()?);
             Ok(())
         })?;
         return version.ok_or_else(super::gone);

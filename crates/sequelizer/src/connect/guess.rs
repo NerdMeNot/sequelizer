@@ -3,7 +3,7 @@
 //! Mac, the name it is saved under; and the words for a connection that
 //! failed. No IO.
 
-use sequelizer_engine::{ConnectProblem, Hue, Protection};
+use sequelizer_engine::{ConnectProblem, Engine, Hue, Protection};
 use sequelizer_store::Environment;
 
 use crate::db::Target;
@@ -143,6 +143,33 @@ pub fn plainly(problem: ConnectProblem, target: &Target, message: &str) -> Strin
             _ => {}
         }
     }
+    // A database at an address of its own has no server's name apart.
+    let at = target
+        .file
+        .as_ref()
+        .map_or_else(|| format!("{host}:{port}"), |file| file.path.to_string());
+    if target.engine().takes_token() {
+        match problem {
+            ConnectProblem::UnknownHost => {
+                return format!(
+                    "There’s no server at {at} that this Mac can find. Check its name."
+                );
+            }
+            ConnectProblem::PasswordNeeded => {
+                return "The database wants an auth token.".to_owned();
+            }
+            ConnectProblem::PasswordRefused => {
+                return "The database turned this token down. It may have run out, or be another database’s."
+                    .to_owned();
+            }
+            ConnectProblem::NoSuchDatabase => {
+                return format!(
+                    "There’s no database at {at}. It may have been removed or renamed."
+                );
+            }
+            _ => {}
+        }
+    }
     match problem {
         ConnectProblem::UnknownHost => format!(
             "There’s no server called {host} that this Mac can find. Check its name, or whether you need a VPN."
@@ -151,10 +178,10 @@ pub fn plainly(problem: ConnectProblem, target: &Target, message: &str) -> Strin
             format!("Nothing is answering at {host}:{port}. Is the bastion running?")
         }
         ConnectProblem::Unreachable => {
-            format!("Nothing is answering at {host}:{port}. Is the database running?")
+            format!("Nothing is answering at {at}. Is the database running?")
         }
         ConnectProblem::TimedOut => format!(
-            "{host}:{port} didn’t answer in time. A firewall may be in the way, or you may need a VPN."
+            "{at} didn’t answer in time. A firewall may be in the way, or you may need a VPN."
         ),
         ConnectProblem::PasswordNeeded => {
             format!("The database wants a password for {}.", target.user)
@@ -168,13 +195,41 @@ pub fn plainly(problem: ConnectProblem, target: &Target, message: &str) -> Strin
             target.database
         ),
         ConnectProblem::Other => message.to_owned(),
-        _ => format!("{}.", explain(problem).0),
+        _ => format!("{}.", explain(problem, target.engine()).0),
+    }
+}
+
+/// The same where a token signs in, for what is said otherwise there.
+const fn explain_token(problem: ConnectProblem) -> Option<(&'static str, &'static str)> {
+    match problem {
+        ConnectProblem::Tls => Some((
+            "The secure connection failed",
+            "The server’s certificate couldn’t be verified. Sequelizer never falls back to an unencrypted connection by itself.",
+        )),
+        ConnectProblem::PasswordNeeded => Some((
+            "This database wants an auth token",
+            "Make one on the database’s page at turso.tech, or with turso db tokens create.",
+        )),
+        ConnectProblem::PasswordRefused => Some((
+            "The auth token was turned down",
+            "It may have run out, or be another database’s. Make a new one on the database’s page at turso.tech, or with turso db tokens create.",
+        )),
+        ConnectProblem::NoSuchDatabase => Some((
+            "That database doesn’t exist",
+            "The server answers, but not for this address. Check the database’s URL.",
+        )),
+        _ => None,
     }
 }
 
 /// What to say about a failed connect: a headline and what to try. The
 /// words hold for every engine.
-pub fn explain(problem: ConnectProblem) -> (String, &'static str) {
+pub fn explain(problem: ConnectProblem, engine: Engine) -> (String, &'static str) {
+    if engine.takes_token()
+        && let Some((headline, advice)) = explain_token(problem)
+    {
+        return (headline.into(), advice);
+    }
     match problem {
         ConnectProblem::UnknownHost => (
             "The host name wasn’t found".into(),
@@ -273,7 +328,7 @@ pub fn explain(problem: ConnectProblem) -> (String, &'static str) {
 
 #[cfg(test)]
 mod tests {
-    use sequelizer_engine::{ConnectProblem, Engine, Hue, Protection, Unsupported, Version};
+    use sequelizer_engine::{Unsupported, Version};
     use sequelizer_store::Environment;
 
     use super::*;
@@ -322,7 +377,7 @@ mod tests {
             found: Version::new(13, 9),
             oldest: Version::new(14, 0),
         };
-        let (headline, _) = explain(ConnectProblem::TooOld(old));
+        let (headline, _) = explain(ConnectProblem::TooOld(old), Engine::Postgres);
         assert_eq!(headline, "PostgreSQL 13.9 isn’t supported");
         for problem in [
             ConnectProblem::UnknownHost,
@@ -335,7 +390,7 @@ mod tests {
             ConnectProblem::NoSuchDatabase,
             ConnectProblem::Other,
         ] {
-            let (headline, advice) = explain(problem);
+            let (headline, advice) = explain(problem, Engine::Postgres);
             assert!(!headline.is_empty() && !advice.is_empty(), "{problem:?}");
         }
     }
@@ -361,6 +416,24 @@ mod tests {
         assert_eq!(port(" 6543 ", 5432), Ok(6543));
         assert!(port("70000", 5432).is_err());
         assert!(port("db", 22).is_err());
+    }
+
+    #[test]
+    fn a_token_is_never_called_a_password() {
+        for problem in [
+            ConnectProblem::Tls,
+            ConnectProblem::PasswordNeeded,
+            ConnectProblem::PasswordRefused,
+            ConnectProblem::NoSuchDatabase,
+        ] {
+            let (headline, advice) = explain(problem, Engine::Turso);
+            for word in ["assword", "login", "Encryption"] {
+                assert!(
+                    !headline.contains(word) && !advice.contains(word),
+                    "{problem:?}"
+                );
+            }
+        }
     }
 
     #[test]

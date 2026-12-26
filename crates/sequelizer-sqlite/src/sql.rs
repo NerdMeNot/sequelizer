@@ -6,7 +6,8 @@ use sequelizer_engine::filter::Family;
 use crate::MAIN;
 
 /// An identifier, quoted always.
-pub(crate) fn name(text: &str) -> String {
+#[must_use]
+pub fn name(text: &str) -> String {
     format!("\"{}\"", text.replace('"', "\"\""))
 }
 
@@ -25,12 +26,14 @@ pub(crate) fn plain_table(schema: &str, table: &str) -> String {
 }
 
 /// A string literal: only quotes are doubled.
-pub(crate) fn literal(text: &str) -> String {
+#[must_use]
+pub fn literal(text: &str) -> String {
     format!("'{}'", text.replace('\'', "''"))
 }
 
 /// The statement without what ends it.
-pub(crate) fn body(sql: &str) -> &str {
+#[must_use]
+pub fn body(sql: &str) -> &str {
     sql.trim_end().trim_end_matches(';').trim_end()
 }
 
@@ -126,7 +129,8 @@ pub(crate) fn same(column: &str, text: Option<&str>, type_name: &str) -> String 
 
 /// The first word of a statement in capitals, past spaces, comments and
 /// brackets.
-pub(crate) fn first_word(sql: &str) -> String {
+#[must_use]
+pub fn first_word(sql: &str) -> String {
     sequelizer_sql::tokens(Dialect::Sqlite, sql)
         .filter_map(|token| sql.get(token.range))
         .find(|word| word.starts_with(|c: char| c.is_ascii_alphabetic()))

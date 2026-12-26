@@ -7012,6 +7012,7 @@ dependencies = [
  "sequelizer-sql",
  "sequelizer-sqlite",
  "sequelizer-store",
+ "sequelizer-turso",
  "tokio",
  "windows-native-keyring-store",
 ]
@@ -7097,6 +7098,19 @@ dependencies = [
  "sequelizer-context",
  "sequelizer-engine",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "sequelizer-turso"
+version = "0.1.0"
+dependencies = [
+ "reqwest",
+ "rusqlite",
+ "sequelizer-context",
+ "sequelizer-engine",
+ "sequelizer-sql",
+ "sequelizer-sqlite",
+ "tokio",
 ]
 
 [[package]]

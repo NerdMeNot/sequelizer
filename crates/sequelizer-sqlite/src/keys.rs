@@ -7,10 +7,11 @@ use sequelizer_engine::{
     TriggerState,
 };
 
-use crate::catalog::{Row, number, owned, text};
+use crate::MAIN;
+use crate::catalog::{number, owned, text};
 use crate::parse::{self, Written};
+use crate::source::{Named, Row};
 use crate::sql::{Affinity, literal, plain_name};
-use crate::{MAIN, Result, Sqlite};
 
 /// Stands beside a row's `rowid` in its key: how often the file's
 /// structure has changed. Tidying the file (`VACUUM`) counts as such a
@@ -27,6 +28,8 @@ pub(crate) struct Points {
     pub columns: Vec<Box<str>>,
     pub their_columns: Vec<Box<str>>,
     actions: String,
+    /// An index, or a key, starts with its first column.
+    indexed: bool,
 }
 
 /// What a table's keys are.
@@ -81,251 +84,244 @@ fn same(one: &[Box<str>], other: &[Box<str>]) -> bool {
             .all(|(a, b)| a.eq_ignore_ascii_case(b))
 }
 
-impl Sqlite {
-    /// The foreign keys of `of`, or of every table.
-    pub(crate) fn points(&self, of: Option<&str>) -> Result<Vec<Points>> {
-        let only = of.map_or_else(String::new, |of| format!(" AND s.name = {}", literal(of)));
-        let sql = format!(
-            "SELECT s.name, f.id, f.\"table\", f.\"from\", coalesce(f.\"to\", \
-               (SELECT k.name FROM pragma_table_xinfo(f.\"table\") k WHERE k.pk = f.seq + 1)), \
-               f.on_update, f.on_delete \
-             FROM sqlite_schema s, pragma_foreign_key_list(s.name) f \
-             WHERE s.type = 'table'{only} ORDER BY s.name, f.id DESC, f.seq"
-        );
-        let mut points: Vec<Points> = Vec::new();
-        let mut last = None;
-        for row in &self.read(&sql)? {
-            let this = (owned(row, 0), owned(row, 1));
-            if last.as_ref() != Some(&this) {
-                let action = |at, on: &str| match text(row, at) {
-                    "NO ACTION" => String::new(),
-                    action => format!(" {on} {action}"),
-                };
-                points.push(Points {
-                    table: text(row, 0).into(),
-                    to: text(row, 2).into(),
-                    columns: Vec::new(),
-                    their_columns: Vec::new(),
-                    actions: action(5, "ON UPDATE") + &action(6, "ON DELETE"),
-                });
-                last = Some(this);
-            }
-            if let Some(points) = points.last_mut() {
-                points.columns.push(text(row, 3).into());
-                points.their_columns.extend(owned(row, 4));
-            }
-        }
-        Ok(points)
-    }
+/// Every table's foreign keys, and whether an index, or a key, starts with
+/// each one's column.
+pub(crate) const POINTS: &str = "SELECT s.name, f.id, f.\"table\", f.\"from\", coalesce(f.\"to\", \
+       (SELECT k.name FROM pragma_table_xinfo(f.\"table\") k WHERE k.pk = f.seq + 1)), \
+       f.on_update, f.on_delete, \
+       EXISTS (SELECT 1 FROM pragma_table_xinfo(s.name) x \
+         WHERE x.pk = 1 AND x.name = f.\"from\" COLLATE NOCASE) \
+       OR EXISTS (SELECT 1 FROM pragma_index_list(s.name) i, pragma_index_info(i.name) c \
+         WHERE c.seqno = 0 AND c.name = f.\"from\" COLLATE NOCASE) \
+     FROM sqlite_schema s, pragma_foreign_key_list(s.name) f \
+     WHERE s.type = 'table' ORDER BY s.name, f.id DESC, f.seq";
 
-    fn listed_indexes(&self, table: &str) -> Result<Vec<Listed>> {
-        let sql = format!(
-            "SELECT i.name, i.\"unique\", i.origin, \
-               (SELECT sql FROM sqlite_schema s WHERE s.type = 'index' AND s.name = i.name), \
-               c.name FROM pragma_index_list({}) i, pragma_index_info(i.name) c \
-             ORDER BY i.seq DESC, c.seqno",
-            literal(table)
-        );
-        let mut indexes: Vec<Listed> = Vec::new();
-        for row in &self.read(&sql)? {
-            if indexes
-                .last()
-                .is_none_or(|index| *index.name != *text(row, 0))
-            {
-                indexes.push(Listed {
-                    name: text(row, 0).into(),
-                    is_unique: text(row, 1) == "1",
-                    origin: text(row, 2).into(),
-                    sql: text(row, 3).into(),
-                    columns: Vec::new(),
-                });
-            }
-            if let Some(index) = indexes.last_mut() {
-                index.columns.push(owned(row, 4));
-            }
-        }
-        Ok(indexes)
-    }
-
-    /// Whether `table` has an index, or a key, that starts with `column`.
-    fn is_indexed(&self, table: &str, column: &str) -> Result<bool> {
-        let sql = format!(
-            "SELECT 1 FROM pragma_table_xinfo({table}) WHERE pk = 1 AND name = {column} COLLATE NOCASE \
-             UNION ALL SELECT 1 FROM pragma_index_list({table}) i, pragma_index_info(i.name) c \
-               WHERE c.seqno = 0 AND c.name = {column} COLLATE NOCASE LIMIT 1",
-            table = literal(table),
-            column = literal(column)
-        );
-        Ok(!self.read(&sql)?.is_empty())
-    }
-
-    /// A foreign key as seen from one end.
-    fn end(&self, points: &Points, from_here: bool) -> Result<Reference> {
-        let (other, columns, other_columns) = if from_here {
-            (&points.to, &points.columns, &points.their_columns)
-        } else {
-            (&points.table, &points.their_columns, &points.columns)
-        };
-        // Both ends are shown apart from each other: each has its own copy.
-        Ok(Reference {
-            constraint: listed(&points.columns).into(),
-            table: other.clone(),
-            other_schema: MAIN.into(),
-            other_name: other.clone(),
-            columns: columns.clone(),
-            other_columns: other_columns.clone(),
-            indexed: match points.columns.first() {
-                Some(first) => self.is_indexed(&points.table, first)?,
-                None => false,
-            },
-        })
-    }
-
-    /// The columns of the primary key, in its order.
-    pub(crate) fn primary(&self, table: &str) -> Result<Vec<Box<str>>> {
-        let sql = format!(
-            "SELECT name FROM pragma_table_xinfo({}) WHERE pk > 0 ORDER BY pk",
-            literal(table)
-        );
-        Ok(self
-            .read(&sql)?
-            .iter()
-            .map(|row: &Row| text(row, 0).into())
-            .collect())
-    }
-
-    /// A table's constraints, indexes, key, and the foreign keys at both
-    /// ends. `sql` is the statement that made it.
-    pub(crate) fn keys(&self, table: &str, sql: &str) -> Result<Keys> {
-        let written = parse::table(sql);
-        let name = |kind, columns: &[Box<str>]| {
-            written
-                .constraints
-                .iter()
-                .find(|said| said.kind == kind && same(&said.columns, columns))
-                // The constraint is told apart from how it was written.
-                .and_then(|said| said.name.clone())
-        };
-        let primary = self.primary(table)?;
-        let made = self.listed_indexes(table)?;
-        let mut keys = Keys::default();
-        if !primary.is_empty() {
-            keys.constraints.push(Constraint {
-                name: name(ConstraintKind::PrimaryKey, &primary).unwrap_or_default(),
-                kind: ConstraintKind::PrimaryKey,
-                definition: format!("PRIMARY KEY {}", listed(&primary)).into(),
+pub(crate) fn points(rows: &[Row]) -> Vec<Points> {
+    let mut points: Vec<Points> = Vec::new();
+    let mut last = None;
+    for row in rows {
+        let this = (owned(row, 0), owned(row, 1));
+        if last.as_ref() != Some(&this) {
+            let action = |at, on: &str| match text(row, at) {
+                "NO ACTION" => String::new(),
+                action => format!(" {on} {action}"),
+            };
+            points.push(Points {
+                table: text(row, 0).into(),
+                to: text(row, 2).into(),
+                columns: Vec::new(),
+                their_columns: Vec::new(),
+                actions: action(5, "ON UPDATE") + &action(6, "ON DELETE"),
+                indexed: text(row, 7) == "1",
             });
-            if !made.iter().any(|index| &*index.origin == "pk") {
-                // The table itself is kept in the order of it.
-                keys.indexes.push(Index {
-                    name: "rowid".into(),
-                    definition: listed(&primary).into(),
-                    kind: IndexKind::Primary,
-                    constraint: true,
-                    ..blank_index()
-                });
-            }
+            last = Some(this);
         }
-        for index in made {
-            let columns: Vec<Box<str>> = index
-                .columns
-                .into_iter()
-                .map(|column| column.unwrap_or_else(|| "(expression)".into()))
-                .collect();
-            if &*index.origin == "u" {
-                keys.constraints.push(Constraint {
-                    name: name(ConstraintKind::Unique, &columns).unwrap_or_default(),
-                    kind: ConstraintKind::Unique,
-                    definition: format!("UNIQUE {}", listed(&columns)).into(),
-                });
-            }
+        if let Some(points) = points.last_mut() {
+            points.columns.push(text(row, 3).into());
+            points.their_columns.extend(owned(row, 4));
+        }
+    }
+    points
+}
+
+/// A table's indexes, a line for each of their columns.
+pub(crate) fn indexes_sql(table: &str) -> String {
+    format!(
+        "SELECT i.name, i.\"unique\", i.origin, \
+           (SELECT sql FROM sqlite_schema s WHERE s.type = 'index' AND s.name = i.name), \
+           c.name FROM pragma_index_list({}) i, pragma_index_info(i.name) c \
+         ORDER BY i.seq DESC, c.seqno",
+        literal(table)
+    )
+}
+
+fn indexes(rows: &[Row]) -> Vec<Listed> {
+    let mut indexes: Vec<Listed> = Vec::new();
+    for row in rows {
+        if indexes
+            .last()
+            .is_none_or(|index| *index.name != *text(row, 0))
+        {
+            indexes.push(Listed {
+                name: text(row, 0).into(),
+                is_unique: text(row, 1) == "1",
+                origin: text(row, 2).into(),
+                sql: text(row, 3).into(),
+                columns: Vec::new(),
+            });
+        }
+        if let Some(index) = indexes.last_mut() {
+            index.columns.push(owned(row, 4));
+        }
+    }
+    indexes
+}
+
+/// A foreign key as seen from one end.
+fn end(points: &Points, from_here: bool) -> Reference {
+    let (other, columns, other_columns) = if from_here {
+        (&points.to, &points.columns, &points.their_columns)
+    } else {
+        (&points.table, &points.their_columns, &points.columns)
+    };
+    // Both ends are shown apart from each other: each has its own copy.
+    Reference {
+        constraint: listed(&points.columns).into(),
+        table: other.clone(),
+        other_schema: MAIN.into(),
+        other_name: other.clone(),
+        columns: columns.clone(),
+        other_columns: other_columns.clone(),
+        indexed: points.indexed,
+    }
+}
+
+/// The columns of the primary key, in its order.
+pub(crate) fn primary_sql(table: &str) -> String {
+    format!(
+        "SELECT name FROM pragma_table_xinfo({}) WHERE pk > 0 ORDER BY pk",
+        literal(table)
+    )
+}
+
+/// What a table's keys are worked out from, as its database lists them.
+pub(crate) struct Lists<'a> {
+    /// The statement that made it.
+    pub sql: &'a str,
+    pub primary: &'a [Row],
+    pub indexes: &'a [Row],
+    /// Every table's.
+    pub points: &'a [Row],
+}
+
+/// A table's constraints, indexes, key, and the foreign keys at both ends.
+pub(crate) fn keys(of: &Named, lists: &Lists<'_>) -> Keys {
+    let written = parse::table(lists.sql);
+    let name = |kind, columns: &[Box<str>]| {
+        written
+            .constraints
+            .iter()
+            .find(|said| said.kind == kind && same(&said.columns, columns))
+            // The constraint is told apart from how it was written.
+            .and_then(|said| said.name.clone())
+    };
+    let primary: Vec<Box<str>> = lists
+        .primary
+        .iter()
+        .map(|row| text(row, 0).into())
+        .collect();
+    let made = indexes(lists.indexes);
+    let mut keys = Keys::default();
+    if !primary.is_empty() {
+        keys.constraints.push(Constraint {
+            name: name(ConstraintKind::PrimaryKey, &primary).unwrap_or_default(),
+            kind: ConstraintKind::PrimaryKey,
+            definition: format!("PRIMARY KEY {}", listed(&primary)).into(),
+        });
+        if !made.iter().any(|index| &*index.origin == "pk") {
+            // The table itself is kept in the order of it.
             keys.indexes.push(Index {
-                definition: listed(&columns).into(),
-                kind: match (&*index.origin, index.is_unique) {
-                    ("pk", _) => IndexKind::Primary,
-                    (_, true) => IndexKind::Unique,
-                    _ => IndexKind::Plain,
-                },
-                constraint: &*index.origin != "c",
-                name: index.name,
-                statement: index.sql,
+                name: "rowid".into(),
+                definition: listed(&primary).into(),
+                kind: IndexKind::Primary,
+                constraint: true,
                 ..blank_index()
             });
         }
-        for points in self.points(None)? {
-            let (is_mine, is_theirs) = (
-                points.table.eq_ignore_ascii_case(table),
-                points.to.eq_ignore_ascii_case(table),
-            );
-            if is_mine {
-                keys.points_to.push(self.end(&points, true)?);
-                keys.constraints.push(Constraint {
-                    name: name(ConstraintKind::ForeignKey, &points.columns).unwrap_or_default(),
-                    kind: ConstraintKind::ForeignKey,
-                    definition: format!(
-                        "FOREIGN KEY {} REFERENCES {} {}{}",
-                        listed(&points.columns),
-                        plain_name(&points.to),
-                        listed(&points.their_columns),
-                        points.actions
-                    )
-                    .into(),
-                });
-            }
-            if is_theirs {
-                keys.pointed_from.push(self.end(&points, false)?);
-            }
+    }
+    for index in made {
+        let columns: Vec<Box<str>> = index
+            .columns
+            .into_iter()
+            .map(|column| column.unwrap_or_else(|| "(expression)".into()))
+            .collect();
+        if &*index.origin == "u" {
+            keys.constraints.push(Constraint {
+                name: name(ConstraintKind::Unique, &columns).unwrap_or_default(),
+                kind: ConstraintKind::Unique,
+                definition: format!("UNIQUE {}", listed(&columns)).into(),
+            });
         }
-        let checks = written
-            .constraints
-            .iter()
-            .filter(|said| said.kind == ConstraintKind::Check);
-        // Shown apart from what the statement says.
-        keys.constraints.extend(checks.map(|said| Constraint {
-            name: said.name.clone().unwrap_or_default(),
-            kind: ConstraintKind::Check,
-            definition: said.text.clone(),
-        }));
-        let sql = format!(
-            "SELECT wr FROM pragma_table_list WHERE schema = 'main' AND name = {}",
-            literal(table)
-        );
-        keys.without_rowid = self
-            .read(&sql)?
-            .first()
-            .is_some_and(|row| text(row, 0) == "1");
-        keys.primary = primary;
-        keys.written = written;
-        Ok(keys)
+        keys.indexes.push(Index {
+            definition: listed(&columns).into(),
+            kind: match (&*index.origin, index.is_unique) {
+                ("pk", _) => IndexKind::Primary,
+                (_, true) => IndexKind::Unique,
+                _ => IndexKind::Plain,
+            },
+            constraint: &*index.origin != "c",
+            name: index.name,
+            statement: index.sql,
+            ..blank_index()
+        });
     }
+    for points in points(lists.points) {
+        let (is_mine, is_theirs) = (
+            points.table.eq_ignore_ascii_case(&of.name),
+            points.to.eq_ignore_ascii_case(&of.name),
+        );
+        if is_mine {
+            keys.points_to.push(end(&points, true));
+            keys.constraints.push(Constraint {
+                name: name(ConstraintKind::ForeignKey, &points.columns).unwrap_or_default(),
+                kind: ConstraintKind::ForeignKey,
+                definition: format!(
+                    "FOREIGN KEY {} REFERENCES {} {}{}",
+                    listed(&points.columns),
+                    plain_name(&points.to),
+                    listed(&points.their_columns),
+                    points.actions
+                )
+                .into(),
+            });
+        }
+        if is_theirs {
+            keys.pointed_from.push(end(&points, false));
+        }
+    }
+    let checks = written
+        .constraints
+        .iter()
+        .filter(|said| said.kind == ConstraintKind::Check);
+    // Shown apart from what the statement says.
+    keys.constraints.extend(checks.map(|said| Constraint {
+        name: said.name.clone().unwrap_or_default(),
+        kind: ConstraintKind::Check,
+        definition: said.text.clone(),
+    }));
+    keys.without_rowid = !of.has_rowid;
+    keys.primary = primary;
+    keys.written = written;
+    keys
+}
 
-    /// What runs by itself when the table changes.
-    pub(crate) fn triggers(&self, table: &str) -> Result<Vec<Trigger>> {
-        let sql = format!(
-            "SELECT name, sql FROM sqlite_schema WHERE type = 'trigger' \
-             AND tbl_name = {} COLLATE NOCASE ORDER BY name",
-            literal(table)
-        );
-        Ok(self
-            .read(&sql)?
-            .iter()
-            .map(|row| {
-                let fired = parse::trigger(text(row, 1));
-                Trigger {
-                    name: text(row, 0).into(),
-                    when: format!("{} {}, each row", fired.when, fired.event).into(),
-                    fires: Fires {
-                        insert: fired.event == "INSERT",
-                        update: (fired.event == "UPDATE").then(|| fired.of.into()),
-                        delete: fired.event == "DELETE",
-                    },
-                    calls: "its own statements".into(),
-                    state: TriggerState::Enabled,
-                    statement: text(row, 1).into(),
-                }
-            })
-            .collect())
-    }
+/// What runs by itself when the table changes.
+pub(crate) fn triggers_sql(table: &str) -> String {
+    format!(
+        "SELECT name, sql FROM sqlite_schema WHERE type = 'trigger' \
+         AND tbl_name = {} COLLATE NOCASE ORDER BY name",
+        literal(table)
+    )
+}
+
+pub(crate) fn triggers(rows: &[Row]) -> Vec<Trigger> {
+    rows.iter()
+        .map(|row| {
+            let fired = parse::trigger(text(row, 1));
+            Trigger {
+                name: text(row, 0).into(),
+                when: format!("{} {}, each row", fired.when, fired.event).into(),
+                fires: Fires {
+                    insert: fired.event == "INSERT",
+                    update: (fired.event == "UPDATE").then(|| fired.of.into()),
+                    delete: fired.event == "DELETE",
+                },
+                calls: "its own statements".into(),
+                state: TriggerState::Enabled,
+                statement: text(row, 1).into(),
+            }
+        })
+        .collect()
 }
 
 /// How a table's rows are told apart: by its key, else by the row's own

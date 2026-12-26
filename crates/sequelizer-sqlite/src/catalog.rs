@@ -3,7 +3,7 @@
 //! quick, and not known where it isn't.
 
 use std::collections::BTreeMap;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use sequelizer_context::fits::{ColumnStat, Stats};
 use sequelizer_context::{
@@ -14,16 +14,13 @@ use sequelizer_engine::filter::Family;
 use sequelizer_engine::profile::{ColumnProfile, Profile, Spread};
 use sequelizer_engine::{
     About, ColumnDefault, ColumnDetail, Distinct, Listing, Object, ObjectDetails, ObjectKind,
-    Schema, Shape, TableDetails, ViewColumn, ViewDetails, Writes,
+    Schema, Shape, TableDetails, Trigger, ViewColumn, ViewDetails, Writes,
 };
 
-use crate::keys::{Keys, count, fills_itself};
-use crate::rows::read_text;
+use crate::keys::{Keys, POINTS, fills_itself, points};
+use crate::source::{Database, Named, Row, Source};
 use crate::sql::{ANY, literal, name};
-use crate::{MAIN, Result, Sqlite, parse, within};
-
-/// One row of a read of Sequelizer's own.
-pub(crate) type Row = Box<[Option<Box<str>>]>;
+use crate::{MAIN, Result, parse};
 
 /// Something that mentions what was looked for.
 pub type Mention = (Box<str>, Box<str>, ObjectKind);
@@ -40,12 +37,6 @@ pub(crate) fn number<T: std::str::FromStr>(row: &Row, at: usize) -> Option<T> {
     row.get(at)?.as_deref()?.parse().ok()
 }
 
-/// How long counting every table's rows may take, all together.
-const COUNTING: Duration = Duration::from_millis(150);
-
-/// How long measuring one table's pages may take.
-const MEASURING: Duration = Duration::from_millis(100);
-
 /// The tables on the database's own page.
 const LISTED: usize = 60;
 
@@ -59,114 +50,58 @@ const PROFILING: Duration = Duration::from_secs(10);
 /// The file's tables and views: not what `SQLite` keeps for itself, nor
 /// the tables a full-text index is made of.
 const OWN: &str = "schema = 'main' AND type IN ('table', 'view', 'virtual') \
-                   AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'";
+                   AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' \
+                   AND name NOT LIKE 'libsql\\_%' ESCAPE '\\' \
+                   AND name NOT IN (SELECT i.name || '_shadow' FROM sqlite_schema i \
+                   WHERE i.type = 'index' AND i.sql LIKE '%libsql\\_vector\\_idx%' ESCAPE '\\')";
+
+/// The database's tables and views, or the one called `only`.
+pub(crate) fn named_sql(only: Option<&str>) -> String {
+    let only = only.map_or_else(String::new, |only| format!(" AND name = {}", literal(only)));
+    format!("SELECT name, type, wr FROM pragma_table_list WHERE {OWN}{only} ORDER BY name")
+}
+
+pub(crate) fn named(rows: &[Row]) -> Vec<Named> {
+    rows.iter()
+        .map(|row| Named {
+            name: text(row, 0).into(),
+            is_view: text(row, 1) == "view",
+            has_rowid: text(row, 2) != "1",
+        })
+        .collect()
+}
 
 fn typed(type_name: &str) -> &str {
     if type_name.is_empty() { ANY } else { type_name }
 }
 
-impl Sqlite {
-    /// A read of Sequelizer's own, whole values as text.
-    pub(crate) fn read(&self, sql: &str) -> Result<Vec<Row>> {
-        read_text(&self.side, sql, None)
-    }
-
+impl<S: Source> Database<S> {
     /// Something that differs once the file's structure does.
     pub fn fingerprint(&self) -> Result<Box<str>> {
         Ok(self
+            .source
             .read("PRAGMA schema_version")?
             .first()
             .and_then(|row| owned(row, 0))
             .unwrap_or_default())
     }
 
-    /// Each table and view by name, and whether it is a view.
-    fn named(&self) -> Result<Vec<(Box<str>, bool)>> {
-        let sql = format!("SELECT name, type FROM pragma_table_list WHERE {OWN} ORDER BY name");
-        Ok(self
-            .read(&sql)?
-            .iter()
-            .map(|row| (text(row, 0).into(), text(row, 1) == "view"))
-            .collect())
-    }
-
-    /// What the last `ANALYZE` counted: a table's rows are the first
-    /// figure of any of its indexes.
-    fn analyzed(&self) -> Result<BTreeMap<Box<str>, u64>> {
-        if self
-            .read("SELECT 1 FROM sqlite_schema WHERE name = 'sqlite_stat1'")?
-            .is_empty()
-        {
-            return Ok(BTreeMap::new());
-        }
-        // One for some of a table's rows says too few.
-        let sql = "SELECT s.tbl, max(CAST(s.stat AS INTEGER)) FROM sqlite_stat1 s GROUP BY s.tbl";
-        Ok(self
-            .read(sql)?
-            .iter()
-            .filter_map(|row| Some((owned(row, 0)?, number(row, 1)?)))
-            .collect())
-    }
-
-    /// Each table's rows: counted while that is quick, else as the last
-    /// `ANALYZE` had them.
-    fn counts(&self, tables: &[&str]) -> Result<BTreeMap<Box<str>, u64>> {
-        let mut counts = self.analyzed()?;
-        let started = Instant::now();
-        for table in tables {
-            let Some(left) = COUNTING.checked_sub(started.elapsed()) else {
-                break;
-            };
-            if let Some(rows) = self.count_within(table, left) {
-                counts.insert((*table).into(), rows);
-            }
-        }
-        Ok(counts)
-    }
-
-    /// The table's rows, if they are counted by then.
-    pub(crate) fn count_within(&self, table: &str, limit: Duration) -> Option<u64> {
-        let sql = format!("SELECT count(*) FROM {}", name(table));
-        // A table of a kind this SQLite doesn't have can't be counted.
-        within(&self.side, limit, || self.read(&sql))
-            .ok()
-            .flatten()
-            .map(|rows| count(&rows))
-    }
-
-    /// The bytes of a table and of each of its indexes, by name: every page
-    /// of theirs is looked at, so nothing where that takes too long.
-    fn sizes(&self, table: &str) -> BTreeMap<Box<str>, u64> {
-        let sql = format!(
-            "SELECT s.name, (SELECT sum(d.pgsize) FROM dbstat d \
-             WHERE d.name = s.name AND d.aggregate = 1) \
-             FROM sqlite_schema s WHERE s.rootpage > 0 AND s.tbl_name = {} COLLATE NOCASE",
-            literal(table)
-        );
-        let read = within(&self.side, MEASURING, || self.read(&sql));
-        // It is worth knowing, and nothing to fail over.
-        let rows = read.ok().flatten().unwrap_or_default();
-        rows.iter()
-            .map(|row| (text(row, 0).into(), number(row, 1).unwrap_or(0)))
-            .collect()
+    fn named(&self) -> Result<Vec<Named>> {
+        Ok(named(&self.source.read(&named_sql(None))?))
     }
 
     /// Everything the explorer lists.
     pub fn objects(&self) -> Result<Listing> {
         let named = self.named()?;
-        let tables: Vec<&str> = named
-            .iter()
-            .filter(|(_, is_view)| !is_view)
-            .map(|(name, _)| &**name)
-            .collect();
-        let counts = self.counts(&tables)?;
+        let tables: Vec<&Named> = named.iter().filter(|one| !one.is_view).collect();
+        let counts = self.source.counts(&tables)?;
         let objects = named
             .into_iter()
-            .map(|(name, is_view)| Object {
+            .map(|one| Object {
                 schema: 0,
-                rows: counts.get(&name).copied().filter(|_| !is_view),
-                name,
-                kind: if is_view {
+                rows: counts.get(&one.name).copied().filter(|_| !one.is_view),
+                name: one.name,
+                kind: if one.is_view {
                     ObjectKind::View
                 } else {
                     ObjectKind::Table
@@ -179,7 +114,7 @@ impl Sqlite {
         let schema = Schema {
             name: MAIN.into(),
             owner: "".into(),
-            can_create: !self.person.is_readonly(MAIN)?,
+            can_create: self.source.can_write()?,
             busiest: None,
         };
         Ok(Listing::new(vec![schema], objects))
@@ -193,10 +128,31 @@ impl Sqlite {
             literal(table)
         );
         Ok(self
+            .source
             .read(&sql)?
             .iter()
             .map(|row| Column::new(text(row, 0), typed(text(row, 1))))
             .collect())
+    }
+
+    /// Every table's and view's columns in one read; `None` where one of
+    /// them can't be read, which fails them all.
+    fn all_columns(&self) -> Option<BTreeMap<Box<str>, Vec<Column>>> {
+        let sql = format!(
+            "SELECT t.name, c.name, c.type FROM (SELECT name FROM pragma_table_list WHERE {OWN}) t, \
+             pragma_table_xinfo(t.name) c WHERE c.hidden <> 1 ORDER BY t.name, c.cid"
+        );
+        let mut all: BTreeMap<Box<str>, Vec<Column>> = BTreeMap::new();
+        for row in &self.source.read(&sql).ok()? {
+            let column = Column::new(text(row, 1), typed(text(row, 2)));
+            match all.get_mut(text(row, 0)) {
+                Some(columns) => columns.push(column),
+                None => {
+                    all.insert(text(row, 0).into(), vec![column]);
+                }
+            }
+        }
+        Some(all)
     }
 
     /// Tables and views with their columns, for completion, search and
@@ -204,7 +160,7 @@ impl Sqlite {
     pub fn catalog(&self) -> Result<Catalog> {
         let listing = self.objects()?;
         let mut references: BTreeMap<Box<str>, Vec<Pointer>> = BTreeMap::new();
-        for points in self.points(None)? {
+        for points in points(&self.source.read(POINTS)?) {
             let target = Name::new(MAIN, &points.to);
             references.entry(points.table).or_default().push(Pointer {
                 columns: points.columns.into(),
@@ -212,13 +168,17 @@ impl Sqlite {
                 target_columns: points.their_columns.into(),
             });
         }
+        let mut all = self.all_columns();
         let tables = listing
             .objects()
             .iter()
             .map(|object| {
-                // What a view reads, or what a virtual table is made with,
-                // may be gone.
-                let columns = self.columns(MAIN, &object.name).unwrap_or_default();
+                let columns = match &mut all {
+                    Some(all) => all.remove(&object.name).unwrap_or_default(),
+                    // What a view reads, or what a virtual table is made
+                    // with, may be gone.
+                    None => self.columns(MAIN, &object.name).unwrap_or_default(),
+                };
                 let described = Described::new(Name::new(MAIN, &object.name), columns)
                     .with_references(references.remove(&object.name).unwrap_or_default());
                 let described = match object.rows {
@@ -253,7 +213,7 @@ impl Sqlite {
             })
             .collect();
         let tables = u64::try_from(listed.len()).unwrap_or(u64::MAX);
-        let bytes = self.bytes();
+        let bytes = self.source.bytes();
         let schemas = if listed.is_empty() {
             Vec::new()
         } else {
@@ -284,25 +244,17 @@ impl Sqlite {
         })
     }
 
-    /// The statement that made a table or a view. `None` when it is gone.
-    pub(crate) fn made(&self, table: &str) -> Result<Option<Box<str>>> {
-        let sql = format!(
-            "SELECT sql FROM sqlite_schema WHERE type IN ('table', 'view') AND name = {}",
-            literal(table)
-        );
-        Ok(self.read(&sql)?.first().and_then(|row| owned(row, 0)))
-    }
-
     /// Everything about one table but its rows.
-    pub(crate) fn details(&self, table: &str, keys: &Keys) -> Result<TableDetails> {
-        let sql = format!(
-            "SELECT name, type, \"notnull\", dflt_value, hidden FROM pragma_table_xinfo({}) \
-             WHERE hidden <> 1 ORDER BY cid",
-            literal(table)
-        );
-        let writable = !self.person.is_readonly(MAIN)?;
-        let columns: Vec<ColumnDetail> = self
-            .read(&sql)?
+    /// `listed` is its columns, as [`details_sql`] reads them.
+    pub(crate) fn details(
+        &self,
+        of: &Named,
+        keys: &Keys,
+        listed: &[Row],
+        triggers: Vec<Trigger>,
+    ) -> Result<TableDetails> {
+        let writable = self.source.can_write()?;
+        let columns: Vec<ColumnDetail> = listed
             .iter()
             .map(|row| {
                 let (column, type_name) = (text(row, 0), text(row, 1));
@@ -336,7 +288,7 @@ impl Sqlite {
                 }
             })
             .collect();
-        let sizes = self.sizes(table);
+        let sizes = self.source.sizes(&of.name);
         let size_of = |name: &str| {
             let found = sizes.iter().find(|(of, _)| of.eq_ignore_ascii_case(name));
             found.map_or(0, |(_, bytes)| *bytes)
@@ -350,9 +302,12 @@ impl Sqlite {
                 owner: "".into(),
                 comment: None,
                 shape: Shape::Plain,
-                rows: self.counts(&[table])?.remove(table),
-                heap_bytes: size_of(table),
-                index_bytes: sizes.values().sum::<u64>().saturating_sub(size_of(table)),
+                rows: self.source.counts(&[of])?.remove(&of.name),
+                heap_bytes: size_of(&of.name),
+                index_bytes: sizes
+                    .values()
+                    .sum::<u64>()
+                    .saturating_sub(size_of(&of.name)),
                 toast_bytes: 0,
                 stats_since: None,
                 dead_rows: None,
@@ -367,7 +322,7 @@ impl Sqlite {
             indexes,
             points_to: keys.points_to.clone(),
             pointed_from: keys.pointed_from.clone(),
-            triggers: self.triggers(table)?,
+            triggers,
             row_security: false,
             writes: Writes {
                 insert: writable,
@@ -390,7 +345,8 @@ impl Sqlite {
         if kind != ObjectKind::View {
             return Ok(None);
         }
-        let Some(sql) = self.made(object)? else {
+        let made = self.source.read(&made_sql(object))?;
+        let Some(sql) = made.first().and_then(|row| owned(row, 0)) else {
             return Ok(None);
         };
         Ok(Some(ObjectDetails::View(ViewDetails {
@@ -423,6 +379,7 @@ impl Sqlite {
             literal(words)
         );
         Ok(self
+            .source
             .read(&sql)?
             .iter()
             .map(|row| (MAIN.into(), text(row, 0).into(), ObjectKind::View))
@@ -466,6 +423,7 @@ impl Sqlite {
     fn sample(&self, table: &str) -> String {
         let relation = name(table);
         let ends = self
+            .source
             .read(&format!("SELECT min(rowid), max(rowid) FROM {relation}"))
             // One without row numbers is read from its start.
             .unwrap_or_default();
@@ -494,12 +452,29 @@ impl Sqlite {
             .into_iter()
             .map(|column| {
                 let sql = profile_sql(&column, &sample);
-                let rows = within(&self.side, PROFILING, || self.read(&sql))?;
+                let rows = self.source.read_within(&sql, PROFILING)?;
                 Ok(profiled(column, &rows.unwrap_or_default()))
             })
             .collect::<Result<_>>()?;
         Ok(Profile { columns })
     }
+}
+
+/// The statement that made a table or a view.
+pub(crate) fn made_sql(table: &str) -> String {
+    format!(
+        "SELECT sql FROM sqlite_schema WHERE type IN ('table', 'view') AND name = {}",
+        literal(table)
+    )
+}
+
+/// What a table's columns are, for its page.
+pub(crate) fn details_sql(table: &str) -> String {
+    format!(
+        "SELECT name, type, \"notnull\", dflt_value, hidden FROM pragma_table_xinfo({}) \
+         WHERE hidden <> 1 ORDER BY cid",
+        literal(table)
+    )
 }
 
 /// One column's lines of a profile: what, a value, a figure.

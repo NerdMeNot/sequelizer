@@ -3,23 +3,26 @@
 //! A statement left open keeps every other program from writing to the
 //! file, so none is: each read goes a little further than was asked, keeps
 //! what it saw and lets the file go. Most results are whole after the
-//! first; for the rest the query runs again and skips what is known.
+//! first; for the rest the query runs again and skips what is known. A
+//! server elsewhere is read the same way ([`Source::stream`]).
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use rusqlite::types::Type;
+use rusqlite::types::{Type, ValueRef};
 use rusqlite::{Connection, OptionalExtension as _, Statement};
 use sequelizer_context::Name;
 use sequelizer_engine::Dialect;
 use sequelizer_engine::filter::Family;
 use sequelizer_engine::result::{Cell, Origin, Page, ResultColumn};
 
-use crate::catalog::Row;
 use crate::error::refused;
+use crate::here::give;
+use crate::keys::count;
+use crate::source::{Row, Source, Takes, Values};
 use crate::sql::{ANY, body, first_word};
 use crate::value::text;
-use crate::{Error, MAIN, Result, Sqlite};
+use crate::{Error, File, MAIN, Result, Sqlite};
 
 /// Text of rows already read, kept for going back.
 const KEPT_BYTES: usize = 32 * 1024 * 1024;
@@ -33,8 +36,8 @@ const PIECE: u64 = 1024;
 
 /// What running a statement gave.
 #[derive(Debug)]
-pub enum Ran<'c> {
-    Rows(Box<OpenRows<'c>>),
+pub enum Ran<'c, S = File> {
+    Rows(Box<OpenRows<'c, S>>),
     /// No rows: how many the statement changed, when it changes any.
     Done {
         rows: Option<u64>,
@@ -42,8 +45,8 @@ pub enum Ran<'c> {
 }
 
 /// A result being browsed.
-pub struct OpenRows<'c> {
-    connection: &'c Connection,
+pub struct OpenRows<'c, S = File> {
+    source: &'c S,
     columns: Box<[ResultColumn]>,
     /// The query, to run again; `None` for a statement that may run once.
     query: Option<Box<str>>,
@@ -54,7 +57,7 @@ pub struct OpenRows<'c> {
     len: Option<u64>,
 }
 
-impl std::fmt::Debug for OpenRows<'_> {
+impl<S> std::fmt::Debug for OpenRows<'_, S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("OpenRows")
             .field("columns", &self.columns.len())
@@ -66,26 +69,28 @@ impl std::fmt::Debug for OpenRows<'_> {
 impl Sqlite {
     /// Runs one statement as the person.
     pub fn run(&self, sql: &str) -> Result<Ran<'_>> {
-        open(&self.person, sql)
+        open(&self.source, sql)
     }
 
     /// A query's columns and first rows, read where nothing can be written
     /// and apart from the person's transaction.
     pub fn read_only_rows(&self, sql: &str, count: u32) -> Result<(Box<[ResultColumn]>, Page)> {
-        let query = only_select(&self.side, sql)?;
-        let mut rows = OpenRows::of_query(&self.side, sql, query)?;
-        let page = rows.fetch(0, count)?;
-        Ok((rows.columns, page))
+        let side = &self.source.side;
+        let mut query = only_select(side, sql)?;
+        OpenRows::once(&self.source, count.into(), |takes| {
+            give(side, &mut query, 0, takes)
+        })?
+        .first(count)
     }
 }
 
 /// A result's column found: its numbers, its table and its name there.
-pub type Named = (Origin, Name, Box<str>);
+pub type Found = (Origin, Name, Box<str>);
 
 impl Sqlite {
     /// The names of `origins`, those still there.
-    pub fn origins(&self, origins: &[Origin]) -> Result<Vec<Named>> {
-        let mut named = self.side.prepare(
+    pub fn origins(&self, origins: &[Origin]) -> Result<Vec<Found>> {
+        let mut named = self.source.side.prepare(
             "SELECT s.name, c.name FROM sqlite_schema s, pragma_table_xinfo(s.name) c \
              WHERE s.rowid = ?1 AND c.cid = ?2",
         )?;
@@ -132,32 +137,43 @@ fn prepared<'c>(connection: &'c Connection, sql: &str) -> Result<Statement<'c>> 
     Ok(statement)
 }
 
-fn open<'c>(connection: &'c Connection, sql: &str) -> Result<Ran<'c>> {
-    let mut statement = prepared(connection, sql)?;
+fn open<'c>(file: &'c File, sql: &str) -> Result<Ran<'c>> {
+    let mut statement = prepared(&file.person, sql)?;
     if is_query(&statement, sql) {
-        return OpenRows::of_query(connection, sql, statement)
-            .map(|rows| Ran::Rows(Box::new(rows)));
+        let rows = OpenRows::start(file, sql, |takes| {
+            give(&file.person, &mut statement, 0, takes)
+        });
+        return rows.map(|rows| Ran::Rows(Box::new(rows)));
     }
     if statement.column_count() == 0 {
         let rows = statement.execute([])?;
-        let changes = matches!(
-            &*first_word(sql),
-            "INSERT" | "UPDATE" | "DELETE" | "REPLACE" | "WITH"
-        );
         // Of any other statement it is what the last change changed.
         return Ok(Ran::Done {
-            rows: changes.then(|| rows.try_into().unwrap_or(u64::MAX)),
+            rows: changes(sql).then(|| rows.try_into().unwrap_or(u64::MAX)),
         });
     }
     // It ran once, whatever it did: its rows are all kept.
-    let mut rows = OpenRows::blank(connection, None);
-    rows.take(statement, u64::MAX)?;
+    let rows = OpenRows::once(file, u64::MAX, |takes| {
+        give(&file.person, &mut statement, 0, takes)
+    })?;
     Ok(Ran::Rows(Box::new(rows)))
+}
+
+/// Whether the statement is one that changes rows, and says how many.
+#[must_use]
+pub fn changes(sql: &str) -> bool {
+    matches!(
+        &*first_word(sql),
+        "INSERT" | "UPDATE" | "DELETE" | "REPLACE" | "WITH"
+    )
 }
 
 /// A result's columns as the statement says them. One that is worked out
 /// has no type yet.
-fn columns_of(connection: &Connection, statement: &Statement<'_>) -> Result<Box<[ResultColumn]>> {
+pub(crate) fn columns_of(
+    connection: &Connection,
+    statement: &Statement<'_>,
+) -> Result<Vec<ResultColumn>> {
     let mut place = connection.prepare(PLACE)?;
     statement
         .columns_with_metadata()
@@ -249,10 +265,53 @@ pub(crate) fn is_time(text: &str) -> bool {
         && text.as_bytes().get(13) == Some(&b':')
 }
 
-impl<'c> OpenRows<'c> {
-    fn blank(connection: &'c Connection, query: Option<Box<str>>) -> Self {
+/// A read under way: rows go into pages until there are enough.
+struct Reading {
+    /// `None` until the query has said them.
+    columns: Option<Vec<ResultColumn>>,
+    seen: Vec<Seen>,
+    page: Page,
+    pages: Vec<Page>,
+    /// Rows read, from the query's first.
+    at: u64,
+    /// Read at least this far.
+    end: u64,
+    read: usize,
+    started: Instant,
+    spare: String,
+}
+
+impl Takes for Reading {
+    fn columns(&mut self, columns: Vec<ResultColumn>) {
+        self.page = Page::new(self.at, columns.len());
+        self.seen = vec![Seen::Nothing; columns.len()];
+        self.columns = Some(columns);
+    }
+
+    fn row(&mut self, values: &dyn Values) -> Result<bool> {
+        for (column, seen) in self.seen.iter_mut().enumerate() {
+            let value = values.value(column)?;
+            let shown = text(value, false, &mut self.spare);
+            *seen = seen.and(Seen::of(value.data_type(), shown.unwrap_or_default()));
+            self.page.push(shown)?;
+        }
+        self.at += 1;
+        let is_enough = self.at >= self.end;
+        if rows_in(&self.page) < PIECE {
+            // A read that waits on a server is slow in the middle of a piece.
+            return Ok(!(is_enough && self.started.elapsed() > AHEAD));
+        }
+        self.read = self.read.saturating_add(self.page.weight());
+        let next = Page::new(self.at, self.seen.len());
+        self.pages.push(std::mem::replace(&mut self.page, next));
+        Ok(!(is_enough && (self.started.elapsed() > AHEAD || self.read > AHEAD_BYTES)))
+    }
+}
+
+impl<'c, S: Source> OpenRows<'c, S> {
+    fn blank(source: &'c S, query: Option<Box<str>>) -> Self {
         Self {
-            connection,
+            source,
             columns: Box::new([]),
             query,
             kept: VecDeque::new(),
@@ -262,11 +321,33 @@ impl<'c> OpenRows<'c> {
         }
     }
 
-    fn of_query(connection: &'c Connection, sql: &str, statement: Statement<'_>) -> Result<Self> {
-        let mut rows = Self::blank(connection, Some(body(sql).into()));
-        // A page's worth, and as far past it as is quick.
-        rows.take(statement, 1)?;
+    /// A query's rows, `read` being its first run: a page's worth, and as
+    /// far past it as is quick.
+    pub fn start(
+        source: &'c S,
+        sql: &str,
+        read: impl FnOnce(&mut dyn Takes) -> Result<bool>,
+    ) -> Result<Self> {
+        let mut rows = Self::blank(source, Some(body(sql).into()));
+        rows.take(1, read)?;
         Ok(rows)
+    }
+
+    /// The rows of a statement that may run only once: `end` of them.
+    pub fn once(
+        source: &'c S,
+        end: u64,
+        read: impl FnOnce(&mut dyn Takes) -> Result<bool>,
+    ) -> Result<Self> {
+        let mut rows = Self::blank(source, None);
+        rows.take(end, read)?;
+        Ok(rows)
+    }
+
+    /// The columns and the first `count` rows, for who wants no more.
+    pub fn first(mut self, count: u32) -> Result<(Box<[ResultColumn]>, Page)> {
+        let page = self.fetch(0, count)?;
+        Ok((self.columns, page))
     }
 
     #[must_use]
@@ -290,9 +371,10 @@ impl<'c> OpenRows<'c> {
         }
         while self.taken < end && self.len.is_none_or(|len| self.taken < len) {
             let Some(query) = &self.query else { break };
-            let statement = self.connection.prepare(query)?;
+            // The rows are let go of meanwhile, and the query with them.
+            let (source, query, skip) = (self.source, query.clone(), self.taken);
             self.forget_before(start);
-            self.take(statement, end)?;
+            self.take(end, |takes| source.stream(&query, skip, takes))?;
         }
         let cells = (start..end.min(self.taken)).flat_map(|row| self.row(row));
         Ok(Page::from_cells(start, self.columns.len(), cells)?)
@@ -327,51 +409,35 @@ impl<'c> OpenRows<'c> {
     }
 
     /// Reads on from what is known until `end`, and past it for as long as
-    /// that is quick. The statement ends here, and the file is free again.
-    fn take(&mut self, mut statement: Statement<'_>, end: u64) -> Result<()> {
-        let first = self.columns.is_empty();
-        if first {
-            self.columns = columns_of(self.connection, &statement)?;
-        }
-        let width = self.columns.len();
-        let mut seen = vec![Seen::Nothing; if first { width } else { 0 }];
-        let started = Instant::now();
-        let (mut spare, mut read) = (String::new(), 0_usize);
-        let mut page = Page::new(self.taken, width);
-        let mut at = 0_u64;
-        let mut rows = statement.raw_query();
-        let ended = loop {
-            let Some(row) = rows.next()? else { break true };
-            at += 1;
-            if at <= self.taken {
-                continue;
-            }
-            for column in 0..width {
-                let value = row.get_ref(column)?;
-                let shown = text(value, false, &mut spare);
-                if let Some(seen) = seen.get_mut(column) {
-                    *seen = seen.and(Seen::of(value.data_type(), shown.unwrap_or_default()));
-                }
-                page.push(shown)?;
-            }
-            self.taken = at;
-            if rows_in(&page) < PIECE {
-                continue;
-            }
-            read = read.saturating_add(page.weight());
-            self.keep(std::mem::replace(&mut page, Page::new(at, width)));
-            if at >= end && (started.elapsed() > AHEAD || read > AHEAD_BYTES) {
-                break false;
-            }
+    /// that is quick. Nothing is held by the end of it.
+    fn take(&mut self, end: u64, read: impl FnOnce(&mut dyn Takes) -> Result<bool>) -> Result<()> {
+        let mut reading = Reading {
+            columns: None,
+            seen: Vec::new(),
+            page: Page::new(self.taken, 0),
+            pages: Vec::new(),
+            at: self.taken,
+            end,
+            read: 0,
+            started: Instant::now(),
+            spare: String::new(),
         };
-        self.keep(page);
+        let ended = read(&mut reading)?;
+        for page in reading.pages {
+            self.keep(page);
+        }
+        self.keep(reading.page);
+        self.taken = reading.at;
         if ended {
             self.len = Some(self.taken);
         }
-        for (column, seen) in self.columns.iter_mut().zip(seen) {
-            if column.type_name.is_empty() {
-                column.type_name = seen.type_name().into();
-                column.numeric = matches!(seen, Seen::Integers | Seen::Numbers);
+        if let Some(columns) = reading.columns.filter(|_| self.columns.is_empty()) {
+            self.columns = columns.into();
+            for (column, seen) in self.columns.iter_mut().zip(reading.seen) {
+                if column.type_name.is_empty() {
+                    column.type_name = seen.type_name().into();
+                    column.numeric = matches!(seen, Seen::Integers | Seen::Numbers);
+                }
             }
         }
         Ok(())
@@ -393,11 +459,22 @@ impl<'c> OpenRows<'c> {
             return Ok(self.taken);
         };
         let sql = format!("SELECT count(*) FROM (\n{query}\n)");
-        let counted: i64 = self.connection.query_row(&sql, [], |row| row.get(0))?;
-        let counted = u64::try_from(counted).unwrap_or(0);
+        let counted = count(&self.source.read_theirs(&sql)?);
         self.len = Some(counted);
         Ok(counted)
     }
+}
+
+/// A value whole, as text; `None` is NULL.
+#[must_use]
+pub fn value_text(value: ValueRef<'_>) -> Option<Box<str>> {
+    text(value, true, &mut String::new()).map(Box::from)
+}
+
+/// A value as the grid shows it: a long one cut. `spare` is room to write
+/// one in, used again for the next.
+pub fn value_shown<'v>(value: ValueRef<'v>, spare: &'v mut String) -> Option<&'v str> {
+    text(value, false, spare)
 }
 
 fn rows_in(page: &Page) -> u64 {

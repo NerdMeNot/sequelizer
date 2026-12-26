@@ -1,0 +1,30 @@
+[package]
+name = "sequelizer-turso"
+description = "Turso and other libSQL servers for Sequelizer: SQLite's SQL asked over HTTP, edits, imports, and the AI's checked reads."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+# Tests against a real server: scripts/test-turso.sh starts one.
+server-tests = []
+
+[dependencies]
+sequelizer-context.workspace = true
+sequelizer-engine.workspace = true
+sequelizer-sql.workspace = true
+# The SQL both speak, and the check of what the AI wrote.
+sequelizer-sqlite.workspace = true
+# `rustls`: HTTPS as the AI's gateway already does it. `http2`: one
+# connection to the server, however much is asked at once.
+reqwest = { workspace = true, features = ["http2", "rustls"] }
+# Only its values: what a row holds.
+rusqlite.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["net"] }
+
+[lints]
+workspace = true

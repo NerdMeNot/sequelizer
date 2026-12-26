@@ -23,17 +23,46 @@ pub enum Error {
     Refused(Box<str>),
     #[error("there is no file at {0}")]
     NoFile(Box<str>),
+    /// The server a database is on couldn't be asked, or didn't let us in.
+    #[error("{why}")]
+    Server {
+        why: Box<str>,
+        problem: ConnectProblem,
+    },
     #[error("{0}")]
     Unexpected(Box<str>),
     #[error(transparent)]
     TooLarge(#[from] PageTooLarge),
 }
 
-pub(crate) fn refused(why: impl Into<Box<str>>) -> Error {
+/// Why this session may not run something.
+pub fn refused(why: impl Into<Box<str>>) -> Error {
     Error::Refused(why.into())
 }
 
 impl Error {
+    /// What a server said of a statement, and where in it.
+    #[must_use]
+    pub fn said(message: impl Into<Box<str>>, at: Option<usize>) -> Self {
+        Self::Engine {
+            code: ErrorCode::Unknown,
+            extended: 0,
+            message: message.into(),
+            at,
+        }
+    }
+
+    /// The person stopped a statement a server was running.
+    #[must_use]
+    pub fn stopped(message: &str) -> Self {
+        Self::Engine {
+            code: ErrorCode::OperationInterrupted,
+            extended: 0,
+            message: message.into(),
+            at: None,
+        }
+    }
+
     /// Where in the statement it is, when `SQLite` says.
     #[must_use]
     pub const fn at(&self) -> Option<usize> {
@@ -60,6 +89,7 @@ impl Error {
     #[must_use]
     pub const fn connect_problem(&self) -> ConnectProblem {
         match (self, self.code()) {
+            (Self::Server { problem, .. }, _) => *problem,
             (Self::NoFile(_), _) => ConnectProblem::NoFile,
             (_, Some(ErrorCode::NotADatabase)) => ConnectProblem::NotThatFile,
             (_, Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)) => {
@@ -71,7 +101,8 @@ impl Error {
 
     /// The same failure of a statement that had `extra` bytes put before
     /// it.
-    pub(crate) fn after(self, extra: usize) -> Self {
+    #[must_use]
+    pub fn after(self, extra: usize) -> Self {
         match self {
             Self::Engine {
                 code,

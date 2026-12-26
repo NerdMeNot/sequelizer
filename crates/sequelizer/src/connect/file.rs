@@ -12,6 +12,7 @@ use sequelizer_store::SavedConnection;
 use super::form::{Form, plain};
 use super::form_view::{check_box, label, note, part};
 use super::lake::{at_home, here_only};
+use super::token::{self, token_address};
 use crate::db::FileTarget;
 use crate::field::TextField;
 use crate::theme::Palette;
@@ -48,11 +49,12 @@ const fn hint(engine: Engine) -> &'static str {
     match engine {
         Engine::DuckDb => "~/data/shop.duckdb, or s3://bucket/shop.duckdb",
         Engine::Sqlite => "~/data/shop.sqlite",
+        Engine::Turso => token::HINT,
         _ => "",
     }
 }
 
-/// The engine and the file an address names, where it says so itself:
+/// The engine and the file, or the address of its own, that `text` names, where it says so itself:
 /// `duckdb:shop.duckdb`, or a file by its name's ending (`.db` is most
 /// often SQLite's; one that isn't says so once it is opened).
 pub(super) fn file_address(text: &str) -> Option<(Engine, &str)> {
@@ -78,18 +80,27 @@ pub(super) fn file_address(text: &str) -> Option<(Engine, &str)> {
     named
         .or_else(by_ending)
         .filter(|(_, path)| !path.is_empty())
+        .or_else(|| token_address(text))
 }
 
 impl Form {
-    /// Whether the engine picked keeps a database in one file.
-    pub(super) const fn is_one_file(&self) -> bool {
-        self.engine.is_file()
+    /// Whether a database of the engine picked is one file, or at one
+    /// address: a single place to say.
+    pub(super) const fn is_one_place(&self) -> bool {
+        self.engine.is_file() || self.engine.takes_token()
     }
 
     /// The file typed, or what is missing.
     pub(super) fn file_target(&self, cx: &App) -> Result<Option<FileTarget>, Box<str>> {
-        if !self.is_one_file() {
+        if !self.is_one_place() {
             return Ok(None);
+        }
+        if self.engine.takes_token() {
+            return Ok(Some(FileTarget {
+                engine: self.engine,
+                make: false,
+                path: self.address_typed(cx)?,
+            }));
         }
         match self.file.text(cx) {
             "" => Err("Choose the database’s file.".into()),

@@ -4759,9 +4759,14 @@ fn sql_chip(text: &str) -> Option<Chip> {
 /// Connections window lists it first and says what it runs.
 fn record_opened(id: i64, connection: &Connection, cx: &App) {
     let version = connection.version().to_string();
+    let token = connection.token_changes();
     cx.global::<Local>().send(move |store| {
         // Only the list's order and its version line depend on it.
         store.connection_opened(id, &version).ok();
+        if let Some(changes) = token {
+            let kept = if changes { "changes" } else { "reads" };
+            store.set_setting(&crate::db::token_key(id), kept).ok();
+        }
     });
 }
 

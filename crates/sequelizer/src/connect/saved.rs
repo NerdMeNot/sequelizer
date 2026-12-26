@@ -18,8 +18,9 @@ use sequelizer_store::{
     ConnectionSettings, HistoryEntry, Joining, PasswordFrom, SavedConnection, Scope,
 };
 
-use super::form_view::{check_box, label, note};
+use super::form_view::{check_box, note};
 use super::steps::{self, Check, CheckEvent, Who};
+use super::token::{secret_label, secret_name};
 use super::{Ask, Connections, plainly};
 use crate::ai_switch;
 use crate::assets::Icon;
@@ -72,6 +73,8 @@ struct Here {
     recent: Vec<HistoryEntry>,
     /// Whether anything saved there can be opened without connecting.
     work: bool,
+    /// Whether its token may change data, as its server said last.
+    changes: Option<bool>,
 }
 
 /// The shown connection's card.
@@ -104,6 +107,7 @@ impl Card {
             here: Here {
                 recent: Vec::new(),
                 work: false,
+                changes: None,
             },
             copied: false,
             state: State::Idle,
@@ -429,7 +433,7 @@ impl Connections {
             .children(password)
             .children(outcome)
             .children(offline)
-            .child(details(saved, palette))
+            .child(details(saved, self.card.here.changes, palette))
             .children(ai_switch::in_app(cx).then(|| ai_row(saved, palette, cx)))
             .child(self.recent(palette, cx))
             .child(self.actions(saved, open, palette, cx))
@@ -676,7 +680,7 @@ impl Connections {
             .rounded(px(RADIUS_LARGE))
             .border_1()
             .border_color(rgb(palette.line))
-            .child(label(palette, "Password", None))
+            .child(secret_label(saved.engine, palette))
             .child(
                 div()
                     .rounded(px(RADIUS))
@@ -817,8 +821,9 @@ impl Connections {
                 .child(div().flex_1().min_w_0().child(note(
                     palette,
                     format!(
-                        "Forget {}? Its password and keys go too. The database itself isn’t touched.",
-                        saved.name
+                        "Forget {}? Its {} and keys go too. The database itself isn’t touched.",
+                        saved.name,
+                        secret_name(saved.engine).to_lowercase()
                     ),
                 )))
                 .child(
@@ -933,6 +938,9 @@ impl Connections {
             Ok::<_, sequelizer_store::Error>(Here {
                 recent: store.history(here, None, RECENT)?,
                 work: store.has_work(id, team, here, talks)?,
+                changes: store
+                    .setting(&db::token_key(id))?
+                    .map(|kept| &*kept == "changes"),
             })
         });
         cx.spawn(async move |page, cx| {
@@ -1042,8 +1050,10 @@ fn fact(name: &'static str, value: String, mono: bool, quiet: bool, palette: &Pa
         )
 }
 
-/// Everything kept about it, without opening the form.
-fn details(saved: &SavedConnection, palette: &Palette) -> Div {
+/// Everything kept about it, without opening the form; `changes`: whether
+/// its token could change data when it was last opened.
+fn details(saved: &SavedConnection, changes: Option<bool>, palette: &Palette) -> Div {
+    let by_token = saved.engine.takes_token();
     let fact = |name, value, mono, quiet| fact(name, value, mono, quiet, palette);
     let password = match saved.password {
         PasswordFrom::System => "Kept on this Mac",
@@ -1071,7 +1081,7 @@ fn details(saved: &SavedConnection, palette: &Palette) -> Div {
             false,
         )
     });
-    let with = if saved.file.is_some() {
+    let with = if saved.path().is_some() && !saved.engine.takes_token() {
         "Opened with"
     } else {
         "Server"
@@ -1087,6 +1097,7 @@ fn details(saved: &SavedConnection, palette: &Palette) -> Div {
         "Files in a store"
     };
     let through = match tunnel {
+        _ if saved.engine.takes_token() => None,
         _ if saved.engine.is_file() && saved.keys.is_none() => None,
         _ if saved.engine.reads_stores() => Some(match &saved.keys {
             Some(keys) => fact(files, keys.described(), false, false),
@@ -1099,7 +1110,20 @@ fn details(saved: &SavedConnection, palette: &Palette) -> Div {
         Some(path) => (
             column()
                 .children(lists)
-                .child(fact("File", path.to_owned(), true, false)),
+                .child(fact(
+                    if by_token { "URL" } else { "File" },
+                    path.to_owned(),
+                    true,
+                    false,
+                ))
+                .children(by_token.then(|| {
+                    let may = match changes {
+                        Some(true) => " · can change data",
+                        Some(false) => " · only reads",
+                        None => "",
+                    };
+                    fact("Auth token", format!("{password}{may}"), false, false)
+                })),
             column().children(through).child(opened),
         ),
         None => (
@@ -1153,7 +1177,11 @@ fn tile(palette: &Palette, on: bool) -> Div {
 /// with a password.
 fn url(saved: &SavedConnection) -> String {
     if let Some(path) = &saved.file {
-        return format!("{}:{path}", saved.engine.url_scheme());
+        return if saved.engine.takes_token() {
+            path.to_string()
+        } else {
+            format!("{}:{path}", saved.engine.url_scheme())
+        };
     }
     match saved.lake.as_ref().map(|lake| &lake.catalog) {
         Some(LakeCatalog::DuckDb { path }) => return format!("ducklake:{path}"),

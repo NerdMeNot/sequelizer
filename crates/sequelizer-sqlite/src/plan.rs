@@ -7,22 +7,24 @@ use std::time::Instant;
 
 use sequelizer_engine::plan::{Actual, Explain, Plain, Plan, PlanKind, Step};
 
-use crate::catalog::{Row, number, text};
+use crate::catalog::{number, text};
 use crate::error::refused;
 use crate::rows::read_text;
+use crate::source::Row;
 use crate::sql::body;
 use crate::table::index_in;
 use crate::{Result, Sqlite};
 
-const EXPLAIN: &str = "EXPLAIN QUERY PLAN ";
+/// Goes before a statement to have its plan.
+pub const EXPLAIN: &str = "EXPLAIN QUERY PLAN ";
 
 impl Sqlite {
     /// How a statement would run, or with `Explain::Run` how long it took.
     /// A change that is timed is rolled back, unless the person has a
     /// transaction of their own open: then it is refused, not run in it.
     pub fn explain(&self, sql: &str, how: Explain) -> Result<Plan> {
-        let writes = !self.person.prepare(sql)?.readonly();
-        let steps = steps(&self.person, sql)?;
+        let writes = !self.source.person.prepare(sql)?.readonly();
+        let steps = steps(&self.source.person, sql)?;
         if how == Explain::Plan {
             return Ok(plan_of(&steps, writes, None));
         }
@@ -36,9 +38,9 @@ impl Sqlite {
             ));
         }
         if own {
-            self.person.execute_batch("BEGIN")?;
+            self.source.person.execute_batch("BEGIN")?;
         }
-        let ran = run(&self.person, sql);
+        let ran = run(&self.source.person, sql);
         if own {
             self.roll_back();
         }
@@ -70,7 +72,10 @@ pub(crate) fn run(connection: &rusqlite::Connection, sql: &str) -> Result<(u32, 
     Ok((if has_rows { given } else { changed }, ms))
 }
 
-fn plan_of(rows: &[Row], writes: bool, ran: Option<(u32, f64)>) -> Plan {
+/// The plan whose steps are `rows`, as `EXPLAIN QUERY PLAN` gives them;
+/// `ran` is the rows it gave or changed and how long it took.
+#[must_use]
+pub fn plan_of(rows: &[Row], writes: bool, ran: Option<(u32, f64)>) -> Plan {
     let top = Step {
         depth: 0,
         plain: if writes {

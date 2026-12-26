@@ -33,6 +33,7 @@ mod save_as;
 mod saved;
 mod steps;
 mod store;
+mod token;
 
 pub use form_view::bind_keys;
 

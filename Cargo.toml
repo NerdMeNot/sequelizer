@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/sequelizer", "crates/sequelizer-ai", "crates/sequelizer-context", "crates/sequelizer-editor", "crates/sequelizer-engine", "crates/sequelizer-lake", "crates/sequelizer-pg", "crates/sequelizer-sql", "crates/sequelizer-sqlite", "crates/sequelizer-store"]
+members = ["crates/sequelizer", "crates/sequelizer-ai", "crates/sequelizer-context", "crates/sequelizer-editor", "crates/sequelizer-engine", "crates/sequelizer-lake", "crates/sequelizer-pg", "crates/sequelizer-sql", "crates/sequelizer-sqlite", "crates/sequelizer-store", "crates/sequelizer-turso"]
 # Patched upstream crates (vendor/PATCHES.md): built as dependencies, not linted or formatted as ours.
 exclude = ["vendor"]
 
@@ -25,6 +25,7 @@ sequelizer-pg = { path = "crates/sequelizer-pg" }
 sequelizer-sql = { path = "crates/sequelizer-sql" }
 sequelizer-sqlite = { path = "crates/sequelizer-sqlite" }
 sequelizer-store = { path = "crates/sequelizer-store" }
+sequelizer-turso = { path = "crates/sequelizer-turso" }
 
 # Native UI: Zed's GPUI. crates.io's `gpui` stopped at 0.2.2; Zed publishes newer snapshots as
 # `gpui-pre`, pinned exactly because a snapshot's API moves between versions. Default features pull
@@ -80,6 +81,11 @@ russh = { version = "0.66.1", default-features = false, features = ["aws-lc-rs",
 # download a library at build time. scripts/duckdb.sh builds the one we link, with the extensions a
 # lake needs inside it. It brings `arrow` (approved with it), the form its rows come in.
 duckdb = { version = "=1.20001.0", default-features = false }
+
+# HTTP to Turso and other libSQL servers (approved 2026-12-26): the client rig already
+# brings, asked for the parts it has built. Without `json`: what is read and written is
+# small enough to do here.
+reqwest = { version = "0.13.5", default-features = false }
 
 thiserror = "2.0.21"
 anyhow = "1.0.105"

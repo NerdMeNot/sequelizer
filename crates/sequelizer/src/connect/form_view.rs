@@ -3,6 +3,7 @@
 //! once there is something to save, the steps while it connects, and the
 //! way forward.
 
+use gpui::Focusable as _;
 use gpui::{
     AnyElement, App, Context, Div, Entity, IntoElement, KeyBinding, ParentElement as _, Render,
     SharedString, Stateful, Styled as _, Window, actions, div, prelude::*, px, rgb,
@@ -12,6 +13,7 @@ use sequelizer_store::PasswordFrom;
 
 use super::form::{Form, FormEvent, Key, Row, State, Tab, Via};
 use super::steps;
+use super::token::secret_label;
 use crate::assets::Icon;
 use crate::field::TextField;
 use crate::theme::size::{
@@ -231,7 +233,10 @@ impl Form {
                     ))),
             );
         }
-        if self.is_one_file() {
+        if self.engine.takes_token() {
+            return card.child(self.token_part(body, palette, cx));
+        }
+        if self.is_one_place() {
             // One thing to say, so no ways to choose from.
             return card.child(self.file_part(body, palette, cx));
         }
@@ -358,13 +363,13 @@ impl Form {
     }
 
     /// The password where the URL is: beside it, whether it is kept.
-    fn password_row(&self, palette: &Palette, cx: &Context<Self>) -> Div {
+    pub(super) fn password_row(&self, palette: &Palette, cx: &Context<Self>) -> Div {
         let refused = self.password_refused(cx);
         div()
             .flex()
             .flex_col()
             .gap(px(TIGHT))
-            .child(label(palette, "Password", None))
+            .child(secret_label(self.engine, palette))
             .child(
                 div()
                     .flex()
@@ -391,6 +396,13 @@ impl Form {
     fn refused_words(&self, palette: &Palette, cx: &App) -> Div {
         let user = self.user.read(cx).text().trim();
         let words = match self.problem(cx) {
+            Some(ConnectProblem::PasswordNeeded) if self.engine.takes_token() => {
+                "This database wants an auth token.".to_owned()
+            }
+            _ if self.engine.takes_token() => {
+                "The database turned this token down. It may have run out, or be another database’s."
+                    .to_owned()
+            }
             Some(ConnectProblem::PasswordNeeded) => {
                 format!("The server asks {user} for a password.")
             }
@@ -798,6 +810,19 @@ impl Form {
         }
     }
 
+    /// Back to what was typed, after a try that failed: to the token, where
+    /// that is what was wrong.
+    fn edit_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.engine.takes_token() && self.password_refused(cx) {
+            let token = self.password.read(cx).focus_handle(cx);
+            window.focus(&token, cx);
+            return;
+        }
+        self.tab = Tab::Details;
+        self.focus(window, cx);
+        cx.notify();
+    }
+
     /// What happens on Connect, and the way forward.
     fn foot(&self, palette: &Palette, cx: &Context<Self>) -> Div {
         let connecting = matches!(self.state, State::Connecting { .. });
@@ -815,8 +840,8 @@ impl Form {
             State::Invalid(why) => (why.to_string().into(), palette.danger),
             State::Idle | State::Checked { test: true, .. } => (
                 match (self.editing.is_some(), self.is_lake()) {
-                    (true, false) if self.is_one_file() => "Saved again once it opens.",
-                    (false, false) if self.is_one_file() => "Saved once it opens.",
+                    (true, false) if self.engine.is_file() => "Saved again once it opens.",
+                    (false, false) if self.engine.is_file() => "Saved once it opens.",
                     (true, false) => "Saved again once the server accepts it.",
                     (false, false) => "Saved once the server accepts it.",
                     (true, true) => "Saved again once the lake opens.",
@@ -849,18 +874,14 @@ impl Form {
                     form.make_new_file(cx);
                     form.connect(cx);
                 }))
-        } else if failed && self.is_one_file() {
+        } else if failed && self.engine.is_file() {
             Button::new("choose-another", "Choose another…")
                 .render(palette)
                 .on_click(cx.listener(|_, _, _, cx| Self::choose_database(cx)))
         } else if failed {
             Button::new("edit-details", "Edit details")
                 .render(palette)
-                .on_click(cx.listener(|form, _, window, cx| {
-                    form.tab = Tab::Details;
-                    form.focus(window, cx);
-                    cx.notify();
-                }))
+                .on_click(cx.listener(|form, _, window, cx| form.edit_details(window, cx)))
         } else {
             Button::new("test", "Test")
                 .disabled(!ready)

@@ -14,6 +14,7 @@ use sequelizer_engine::lake::{LakeCatalog, LakePlace};
 use sequelizer_engine::storage::ObjectStore;
 use sequelizer_lake::{Pasted, PastedCatalog};
 use sequelizer_store::SavedConnection;
+use sequelizer_turso::Address;
 
 use super::form::{Form, plain};
 use super::form_view::{check_box, label, labeled, note, row};
@@ -147,7 +148,7 @@ impl Form {
     /// Whether it, or a lake's catalog, is a file: no server, login or
     /// encryption.
     pub(super) fn is_file(&self) -> bool {
-        self.is_one_file() || (self.is_lake() && self.lake.lists != Lists::Postgres)
+        self.is_one_place() || (self.is_lake() && self.lake.lists != Lists::Postgres)
     }
 
     /// The engine, picked from its chip.
@@ -167,7 +168,10 @@ impl Form {
 
     /// What it would be called: its database, or its file's name.
     pub(super) fn called<'a>(&'a self, cx: &'a App) -> &'a str {
-        if self.is_one_file() {
+        if self.engine.takes_token() {
+            return Address::name_in(self.file.text(cx));
+        }
+        if self.is_one_place() {
             return sequelizer_engine::lake::name_of(self.file.text(cx));
         }
         match self.lake.file(cx) {
@@ -416,7 +420,7 @@ impl Form {
     /// Where the files are, as far as it is typed, to know their store by.
     pub(super) fn files_at(&self, cx: &App) -> Box<str> {
         let of = |field: &Entity<TextField>| -> Box<str> { field.read(cx).text().trim().into() };
-        if self.is_one_file() {
+        if self.is_one_place() {
             return of(&self.file.path);
         }
         let files = of(&self.lake.files);

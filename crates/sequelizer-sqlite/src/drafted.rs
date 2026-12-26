@@ -7,10 +7,11 @@
 //! nothing else ([`Watch`]). It runs in a transaction of its own, with a
 //! time limit; a trial is the same, rolled back.
 
+use rusqlite::Connection;
 pub use sequelizer_engine::drafted::Finish;
 use sequelizer_engine::drafted::{Write, Wrote};
 use sequelizer_engine::result::Limits;
-use sequelizer_engine::{AiAccess, AiVerdict, Dialect, StatementKind};
+use sequelizer_engine::{AiAccess, AiVerdict, Dialect, StatementKind, Transaction};
 
 use crate::ai::{Touch, Watch};
 use crate::catalog::text;
@@ -28,34 +29,19 @@ impl Sqlite {
         limits: Limits,
         finish: Finish,
     ) -> Result<Wrote> {
-        if access.verdict(StatementKind::Write) != AiVerdict::NeedsApproval {
-            return Err(refused(
-                "this connection's AI access does not let the AI draft writes to run; it can \
-                 suggest SQL for you to run",
-            ));
-        }
-        if self.transaction().is_open() {
-            return Err(refused(
-                "your session has a transaction open: commit or roll it back first",
-            ));
-        }
-        if sequelizer_sql::statements(Dialect::Sqlite, sql).len() != 1 {
-            return Err(not_a_write());
-        }
-        let sql = body(sql);
-        let mut own = connected(&self.path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-        let watch = Watch::on(&mut own, true)?;
-        let (read_only, touched) = watch.during(|| Ok(own.prepare(sql)?.readonly()))?;
-        if read_only {
-            return Err(not_a_write());
-        }
+        may_write(access, self.transaction())?;
+        let mut own = connected(
+            &self.source.path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+        )?;
         let write = Write {
-            plan: steps(&own, sql)?
+            plan: steps(&own, body(sql))?
                 .iter()
                 .map(|step| text(step, 3).into())
                 .collect(),
-            ..written(sql, &touched)?
+            ..checked(&mut own, sql)?
         };
+        let sql = body(sql);
         if finish == Finish::PlanOnly {
             return Ok(Wrote { write, rows: 0 });
         }
@@ -65,18 +51,56 @@ impl Sqlite {
         // What it gives back with RETURNING is what it changed.
         let rows = own.changes().max(rows.into());
         if let Finish::Commit(tried) = finish {
-            if let Some(tried) = tried.filter(|tried| *tried != rows) {
-                return Err(refused(format!(
-                    "it would now change {rows} rows, not the {tried} its trial changed, so \
-                     nothing was kept; try it again to see what changed"
-                )));
-            }
+            as_tried(tried, rows)?;
             own.execute_batch("COMMIT")?;
         } else {
             own.execute_batch("ROLLBACK")?;
         }
         Ok(Wrote { write, rows })
     }
+}
+
+/// Whether a write may run at all: the connection's AI access allows it, and
+/// the person has nothing open it would get into.
+pub fn may_write(access: AiAccess, theirs: Transaction) -> Result<()> {
+    if access.verdict(StatementKind::Write) != AiVerdict::NeedsApproval {
+        return Err(refused(
+            "this connection's AI access does not let the AI draft writes to run; it can suggest \
+             SQL for you to run",
+        ));
+    }
+    if theirs.is_open() {
+        return Err(refused(
+            "your session has a transaction open: commit or roll it back first",
+        ));
+    }
+    Ok(())
+}
+
+/// Whether it changes as many rows as its trial did, if it had one.
+pub fn as_tried(tried: Option<u64>, rows: u64) -> Result<()> {
+    match tried {
+        Some(tried) if tried != rows => Err(refused(format!(
+            "it would now change {rows} rows, not the {tried} its trial changed, so nothing was \
+             kept; try it again to see what changed"
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// What the one statement of `sql` changes, as `SQLite` says while
+/// preparing it on `own`; an error where it is no such statement.
+pub(crate) fn checked(own: &mut Connection, sql: &str) -> Result<Write> {
+    if sequelizer_sql::statements(Dialect::Sqlite, sql).len() != 1 {
+        return Err(not_a_write());
+    }
+    let sql = body(sql);
+    let watch = Watch::on(own, true)?;
+    let (read_only, touched) = watch.during(|| Ok(own.prepare(sql)?.readonly()))?;
+    if read_only {
+        return Err(not_a_write());
+    }
+    written(sql, &touched)
 }
 
 fn not_a_write() -> Error {

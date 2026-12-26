@@ -10,7 +10,7 @@ use gpui::{
     AnyElement, Context, Div, EventEmitter, IntoElement, ParentElement as _, Render, SharedString,
     Styled as _, Task, Window, div, prelude::*, px, rgb,
 };
-use sequelizer_engine::{Checked, ConnectProblem, Level, Step};
+use sequelizer_engine::{Checked, ConnectProblem, Engine, Level, Step};
 
 use super::guess::explain;
 use crate::assets::Icon;
@@ -57,8 +57,9 @@ pub struct Who {
     pub bastion: Option<(Box<str>, u16)>,
     /// For a lake: its catalog, and the store its files are in.
     pub lake: Option<(Box<str>, Box<str>)>,
-    /// The file, for a database that is one.
+    /// The file, for a database that is one, or its own address.
     pub file: Option<Box<str>>,
+    pub engine: Engine,
 }
 
 impl Who {
@@ -82,6 +83,7 @@ impl Who {
                 (catalog.into(), files.into())
             }),
             file: target.file.as_ref().map(|file| file.path.clone()),
+            engine: target.engine(),
         }
     }
 
@@ -392,7 +394,9 @@ impl Check {
 impl Render for Check {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = theme::palette(cx);
-        let headline = self.problem().map(|problem| explain(problem).0);
+        let headline = self
+            .problem()
+            .map(|problem| explain(problem, self.who.engine).0);
         let rows = lines(
             &self.who,
             &self.steps,
@@ -412,22 +416,32 @@ impl Render for Check {
             ),
             Some(Outcome::Failed {
                 problem, message, ..
-            }) => Some(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(S1))
-                    .child(explain(*problem).1)
-                    // The server's own words, where they say more.
-                    .children((*problem != ConnectProblem::NoFile).then(|| {
-                        div()
-                            .mono()
-                            .text_color(rgb(palette.muted))
-                            .child(SharedString::from(message.to_string()))
-                    }))
-                    .children(self.trust(palette, cx))
-                    .into_any_element(),
-            ),
+            }) => {
+                let says_more = match problem {
+                    ConnectProblem::NoFile => false,
+                    // A status alone, already said in words.
+                    ConnectProblem::PasswordNeeded | ConnectProblem::PasswordRefused => {
+                        !self.who.engine.takes_token()
+                    }
+                    _ => true,
+                };
+                Some(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(S1))
+                        .child(explain(*problem, self.who.engine).1)
+                        // The server's own words, where they say more.
+                        .children(says_more.then(|| {
+                            div()
+                                .mono()
+                                .text_color(rgb(palette.muted))
+                                .child(SharedString::from(message.to_string()))
+                        }))
+                        .children(self.trust(palette, cx))
+                        .into_any_element(),
+                )
+            }
         };
         frame(palette, &self.who)
             .children(rows.iter().map(|line| row(line, palette)))
@@ -528,7 +542,7 @@ fn row(line: &Line, palette: &Palette) -> Div {
 mod tests {
     use std::time::Duration;
 
-    use sequelizer_engine::{Checked, Level, Step};
+    use sequelizer_engine::{Checked, Engine, Level, Step};
 
     use super::{Mark, Who, lines};
 
@@ -540,6 +554,7 @@ mod tests {
             bastion: bastion.then(|| ("bastion.example.com".into(), 22)),
             lake: None,
             file: None,
+            engine: Engine::Postgres,
         }
     }
 

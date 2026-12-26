@@ -22,3 +22,8 @@ engine-sqlite.svg: SQLite's mark, as one path, from Simple Icons
 Universal. The SQLite name and logo are trademarks of Hipp, Wyrick &
 Company, Inc.; Sequelizer uses the logo only to say which engine a
 database runs on.
+
+engine-libsql.svg: Turso's mark, as one path, from Simple Icons
+(https://simpleicons.org), which publishes its icons under CC0 1.0
+Universal. The Turso name and logo are trademarks of ChiselStrike, Inc.;
+Sequelizer uses the logo only to say which engine a database runs on.

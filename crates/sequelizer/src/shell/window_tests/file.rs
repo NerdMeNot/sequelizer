@@ -1,7 +1,7 @@
 //! A window on a database that is a file: made where there was none, its
 //! rows changed by their key, read by the AI's own session.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui::TestAppContext;
@@ -17,14 +17,15 @@ use super::super::Shell;
 use super::{click, close, until};
 use crate::ai_reader::AiReader;
 use crate::db::server_tests::wait;
-use crate::db::{Connection, Credentials, Password};
+use crate::db::{Connection, Credentials, Password, Target};
 use crate::io::Io;
 use crate::local::Local;
 use crate::windows::{self, Opening};
 
-/// A saved connection to the file at `path`.
-fn saved_file(local: &Local, engine: Engine, path: &Path) -> SavedConnection {
-    let path = path.to_string_lossy().into_owned();
+/// A saved connection to the file, or the address, at `path`.
+fn saved_file(local: &Local, engine: Engine, path: &str) -> SavedConnection {
+    // Owned: it goes to the store's thread.
+    let path = path.to_owned();
     wait(local.ask(move |store| {
         let environment = store.environments().unwrap().first().unwrap().id;
         store
@@ -86,7 +87,7 @@ fn a_file_is_worked_in(engine: Engine, tables: &[&str], cx: &mut TestAppContext)
     let io = Io::start().unwrap();
     let local = Local::start(None).unwrap();
     let folder = folder(engine.key());
-    let saved = saved_file(&local, engine, &folder.join("shop.db"));
+    let saved = saved_file(&local, engine, &folder.join("shop.db").to_string_lossy());
 
     // Opening never makes one; asked to, it does.
     let mut target = windows::target_of(&saved);
@@ -98,7 +99,19 @@ fn a_file_is_worked_in(engine: Engine, tables: &[&str], cx: &mut TestAppContext)
     if let Some(file) = &mut target.file {
         file.make = true;
     }
-    let made = wait(Connection::open(&io, target.clone(), nothing())).unwrap();
+    is_worked_in((io, local), (saved, target), nothing, tables, cx);
+    std::fs::remove_dir_all(&folder).ok();
+}
+
+fn is_worked_in(
+    (io, local): (Io, Local),
+    (saved, target): (SavedConnection, Target),
+    signed_in: fn() -> Credentials,
+    tables: &[&str],
+    cx: &mut TestAppContext,
+) {
+    let engine = saved.engine;
+    let made = wait(Connection::open(&io, target.clone(), signed_in())).unwrap();
     for sql in tables {
         wait(made.run(sql, 1)).unwrap();
     }
@@ -134,7 +147,7 @@ fn a_file_is_worked_in(engine: Engine, tables: &[&str], cx: &mut TestAppContext)
     wait(made.run("DROP TABLE notes", 1)).unwrap();
 
     // The AI's own session sees that at once, and changes nothing.
-    let ai = wait(AiReader::open(&io, target, nothing())).unwrap();
+    let ai = wait(AiReader::open(&io, target, signed_in())).unwrap();
     let read = |sql| {
         wait(ai.read(
             sql,
@@ -159,7 +172,7 @@ fn a_file_is_worked_in(engine: Engine, tables: &[&str], cx: &mut TestAppContext)
     });
     let opening = Opening::Connect {
         target: Box::new(windows::target_of(&saved)),
-        credentials: Box::new(nothing()),
+        credentials: Box::new(signed_in()),
         label: saved.name.clone(),
         saved: Some(saved),
     };
@@ -193,7 +206,6 @@ fn a_file_is_worked_in(engine: Engine, tables: &[&str], cx: &mut TestAppContext)
         wait(s.link.connection().unwrap().fingerprint()).unwrap();
     });
     close(shell, cx);
-    std::fs::remove_dir_all(&folder).ok();
 }
 
 #[gpui::test]
@@ -204,4 +216,48 @@ fn a_sqlite_file_is_worked_in(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_duckdb_file_is_worked_in(cx: &mut TestAppContext) {
     a_file_is_worked_in(Engine::DuckDb, &DUCKDB, cx);
+}
+
+/// The token `scripts/test-turso.sh` prints: it opens that server alone.
+const TOKEN: &str = "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJhIjoicncifQ.s_C6DVZ1Pwh6WS0IccSUXpdaSC9PRydWwYTrNtJCnfEbF_9uPHuVYgU0CwotKHHs3lur-iV_HNq_sA29tYf6Bg";
+
+fn token() -> Credentials {
+    Credentials::password(Password::Given(TOKEN.into()))
+}
+
+/// Not beside `sequelizer-turso`'s own server tests: that server has one
+/// database, which each of them makes anew.
+#[gpui::test]
+fn a_turso_database_is_worked_in(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let io = Io::start().unwrap();
+    let local = Local::start(None).unwrap();
+    let saved = saved_file(&local, Engine::Turso, "http://127.0.0.1:5530");
+    let target = windows::target_of(&saved);
+
+    let refused = |credentials| {
+        let open = Connection::open(&io, target.clone(), credentials);
+        wait(open).unwrap_err().connect_problem()
+    };
+    assert_eq!(refused(nothing()), ConnectProblem::PasswordNeeded);
+    let wrong = Credentials::password(Password::Given("ey.no.such".into()));
+    assert_eq!(refused(wrong), ConnectProblem::PasswordRefused);
+
+    let made = wait(Connection::open(&io, target.clone(), token())).unwrap();
+    assert_eq!(made.token_changes(), Some(true));
+    let clear = |made: &Connection| {
+        for name in [
+            "VIEW IF EXISTS big_orders",
+            "VIEW IF EXISTS broken",
+            "TABLE IF EXISTS tags",
+            "TABLE IF EXISTS log",
+            "TABLE IF EXISTS orders",
+            "TABLE IF EXISTS customers",
+        ] {
+            wait(made.run(&format!("DROP {name}"), 1)).unwrap();
+        }
+    };
+    clear(&made);
+    is_worked_in((io, local), (saved, target.clone()), token, &SQLITE, cx);
+    clear(&made);
 }

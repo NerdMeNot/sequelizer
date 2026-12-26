@@ -18,12 +18,14 @@ use sequelizer_engine::rows::{
 };
 use sequelizer_engine::{DdlOptions, DdlSection, Script};
 
-use crate::catalog::{number, owned, text};
-use crate::keys::{VERSION, count, is_row_id, row_key};
-use crate::rows::read_text;
+use crate::catalog::{details_sql, made_sql, named, named_sql, number, owned, text};
+use crate::keys::{
+    Lists, POINTS, VERSION, count, indexes_sql, is_row_id, keys, primary_sql, row_key, triggers,
+    triggers_sql,
+};
+use crate::source::{Database, Source};
 use crate::sql::{Affinity, literal, name, plain_name, plain_table, same, written};
-use crate::value;
-use crate::{Error, Result, Sqlite, within};
+use crate::{Error, Result, Sqlite};
 
 /// How often the file's structure has changed, inside a statement.
 const CHANGES: &str = "(SELECT schema_version FROM pragma_schema_version)";
@@ -182,9 +184,13 @@ struct Stretch<'a> {
     newest: bool,
 }
 
-/// The columns, then the row's key.
-fn page_sql(query: &TableQuery<'_>, columns: &[Box<str>], stretch: Stretch<'_>) -> Result<String> {
-    let mut shown: Vec<String> = columns.iter().map(|column| name(column)).collect();
+/// The columns as written (all, where none are), then the row's key.
+fn page_sql(
+    query: &TableQuery<'_>,
+    columns: Option<Vec<String>>,
+    stretch: Stretch<'_>,
+) -> Result<String> {
+    let mut shown = columns.unwrap_or_else(|| vec!["*".to_owned()]);
     shown.extend(parts(query.key));
     let mut tests: Vec<String> = query
         .filters
@@ -214,12 +220,7 @@ fn page_sql(query: &TableQuery<'_>, columns: &[Box<str>], stretch: Stretch<'_>) 
     ))
 }
 
-fn names(columns: &[ResultColumn]) -> Vec<Box<str>> {
-    // The columns go to the grid; the statement needs only their names.
-    columns.iter().map(|column| column.name.clone()).collect()
-}
-
-impl Sqlite {
+impl<S: Source> Database<S> {
     /// The columns a query shows: those asked for, or all.
     fn shown(&self, query: &TableQuery<'_>) -> Result<Vec<ResultColumn>> {
         let all = self.columns(query.schema, query.table)?;
@@ -239,6 +240,14 @@ impl Sqlite {
             .collect())
     }
 
+    /// The same as a page reads them.
+    fn written<'n>(&self, columns: impl Iterator<Item = &'n str>) -> Vec<String> {
+        columns
+            .map(name)
+            .map(|column| self.source.cut(&column).unwrap_or(column))
+            .collect()
+    }
+
     /// The first rows, or the newest with the newest first. A page holds
     /// the row's key after what is shown.
     pub fn table_rows(
@@ -255,7 +264,10 @@ impl Sqlite {
             count,
             newest,
         };
-        let first = self.page(&page_sql(query, &names(&columns), stretch)?, 0)?;
+        let shown = self.written(columns.iter().map(|column| &*column.name));
+        let first = self
+            .source
+            .page(&page_sql(query, Some(shown), stretch)?, 0)?;
         Ok(TableRows {
             key_at: (columns.len()..columns.len() + parts).collect(),
             columns: columns.into_boxed_slice(),
@@ -278,33 +290,27 @@ impl Sqlite {
             count,
             newest: false,
         };
-        self.page(
-            &page_sql(query, &names(&self.shown(query)?), stretch)?,
-            start,
-        )
-    }
-
-    fn page(&self, sql: &str, start: u64) -> Result<Page> {
-        let mut statement = self.reading().prepare(sql)?;
-        let width = statement.column_count();
-        let mut page = Page::new(start, width);
-        let mut spare = String::new();
-        let mut rows = statement.raw_query();
-        while let Some(row) = rows.next()? {
-            for at in 0..width {
-                page.push(value::text(row.get_ref(at)?, false, &mut spare))?;
+        let shown = match query.columns {
+            Some(columns) => Some(self.written(columns.iter().map(|column| &**column))),
+            // All of them are what `*` is: nothing to look up for each
+            // page, unless each is cut.
+            None if self.source.cut("").is_none() => None,
+            None => {
+                let all = self.columns(query.schema, query.table)?;
+                Some(self.written(all.iter().map(|column| &*column.name)))
             }
-        }
-        Ok(page)
+        };
+        self.source.page(&page_sql(query, shown, stretch)?, start)
     }
 
+    /// How many rows match.
     pub fn count_table(&self, query: &TableQuery<'_>) -> Result<u64> {
         let sql = format!(
             "SELECT count(*) FROM {} {}",
             name(query.table),
             where_clause(query.filters)
         );
-        Ok(count(&read_text(self.reading(), &sql, None)?))
+        Ok(count(&self.source.read_theirs(&sql)?))
     }
 
     /// About how many rows the filters keep, and the index that finds
@@ -312,12 +318,17 @@ impl Sqlite {
     /// quick; else it is all of the table's.
     pub fn plan_rows(&self, query: &TableQuery<'_>) -> Result<RowsPlan> {
         let rest = format!("FROM {} {}", name(query.table), where_clause(query.filters));
-        let plan = self.read(&format!("EXPLAIN QUERY PLAN SELECT * {rest}"))?;
+        let plan = self
+            .source
+            .read(&format!("EXPLAIN QUERY PLAN SELECT * {rest}"))?;
         let sql = format!("SELECT count(*) {rest}");
-        let counted = within(&self.side, COUNTING, || self.read(&sql))?;
-        let rows = match counted {
-            Some(rows) => count(&rows),
-            None => self.count_within(query.table, COUNTING).unwrap_or(LARGE),
+        let counted = self.source.read_within(&sql, COUNTING)?;
+        let rows = if let Some(rows) = counted {
+            count(&rows)
+        } else {
+            let of = named(&self.source.read(&named_sql(Some(query.table)))?);
+            let counts = self.source.counts(&of.iter().collect::<Vec<_>>())?;
+            counts.get(query.table).copied().unwrap_or(LARGE)
         };
         Ok(RowsPlan {
             rows,
@@ -333,12 +344,12 @@ impl Sqlite {
         column: &str,
     ) -> Result<RowValue> {
         let sql = format!(
-            "SELECT {} FROM {} WHERE {}",
+            "SELECT {} FROM {} WHERE {} LIMIT 1",
             name(column),
             name(query.table),
             at(query.key, key)?
         );
-        Ok(match read_text(self.reading(), &sql, Some(1))?.first() {
+        Ok(match self.source.read_theirs(&sql)?.first() {
             None => RowValue::Gone,
             Some(row) => owned(row, 0).map_or(RowValue::Null, |text| RowValue::Text(text.into())),
         })
@@ -359,11 +370,11 @@ impl Sqlite {
             .collect();
         let shown = self.columns(schema, table)?;
         let sql = format!(
-            "SELECT * FROM {} WHERE {}",
+            "SELECT * FROM {} WHERE {} LIMIT 1",
             name(table),
             tests.join(" AND ")
         );
-        let read = read_text(self.reading(), &sql, Some(1))?;
+        let read = self.source.read_theirs(&sql)?;
         Ok(read.into_iter().next().map(|row| {
             shown
                 .into_iter()
@@ -384,6 +395,7 @@ impl Sqlite {
             name(table)
         );
         Ok(self
+            .source
             .read(&sql)?
             .iter()
             .filter_map(|row| Some((owned(row, 0)?, number(row, 1)?)))
@@ -399,15 +411,18 @@ impl Sqlite {
         columns: &[(Box<str>, Kind)],
         how: Export,
     ) -> Result<Part> {
-        // The names outlive the borrow of `columns` in the statement.
+        // Both the statement and the rows' own INSERTs say them.
         let names: Vec<Box<str>> = columns.iter().map(|(name, _)| name.clone()).collect();
+        let written = names.iter().map(|column| name(column)).collect();
         let stretch = Stretch {
             after,
             skip: 0,
             count,
             newest: false,
         };
-        let read = read_text(self.reading(), &page_sql(query, &names, stretch)?, None)?;
+        let read = self
+            .source
+            .read_theirs(&page_sql(query, Some(written), stretch)?)?;
         let rows: Vec<Vec<Option<&str>>> = read
             .iter()
             .map(|row| row.iter().take(names.len()).map(Option::as_deref).collect())
@@ -453,15 +468,54 @@ impl Sqlite {
         })
     }
 
+    /// A table's details, and what its DDL needs besides.
+    pub fn whole_table(&self, _schema: &str, table: &str) -> Result<Option<Table>> {
+        let asked = [
+            made_sql(table),
+            named_sql(Some(table)),
+            primary_sql(table),
+            indexes_sql(table),
+            // The statement travels with the others.
+            POINTS.to_owned(),
+            details_sql(table),
+            triggers_sql(table),
+        ];
+        let read = self.source.read_together(&asked)?;
+        let [made, of, primary, indexes, points, columns, fires] = read.as_slice() else {
+            return Err(Error::Unexpected("a read went unanswered".into()));
+        };
+        let of = named(of);
+        let (Some(sql), Some(of)) = (made.first().and_then(|row| owned(row, 0)), of.first()) else {
+            return Ok(None);
+        };
+        let keys = keys(
+            of,
+            &Lists {
+                sql: &sql,
+                primary,
+                indexes,
+                points,
+            },
+        );
+        let details = self.details(of, &keys, columns, triggers(fires))?;
+        Ok(Some(Table {
+            key: row_key(&keys, &details.columns),
+            details,
+            sql,
+        }))
+    }
+}
+
+impl Sqlite {
     /// Runs edits together: all of them, or none.
     pub fn apply_edits(&self, statements: &[Statement]) -> Result<Applied> {
         if self.transaction().is_open() {
             return Ok(Applied::Refused(Refusal::InTransaction));
         }
         // At once: another program writing is waited for here, not midway.
-        self.person.execute_batch("BEGIN IMMEDIATE")?;
+        self.source.person.execute_batch("BEGIN IMMEDIATE")?;
         for (at, statement) in statements.iter().enumerate() {
-            let refused = match self.person.execute(&statement.sql, []) {
+            let refused = match self.source.person.execute(&statement.sql, []) {
                 Ok(1) => continue,
                 Ok(_) => Refusal::Stale { statement: at },
                 Err(error) => said(at, &error.into()),
@@ -469,7 +523,7 @@ impl Sqlite {
             self.roll_back();
             return Ok(Applied::Refused(refused));
         }
-        match self.person.execute_batch("COMMIT") {
+        match self.source.person.execute_batch("COMMIT") {
             Ok(()) => Ok(Applied::Done {
                 rows: u64::try_from(statements.len()).unwrap_or(u64::MAX),
             }),
@@ -487,24 +541,10 @@ impl Sqlite {
 
     /// Undoes what is open: some failures have by then.
     pub(crate) fn roll_back(&self) {
-        if !self.person.is_autocommit() {
+        if !self.source.person.is_autocommit() {
             // It is the only thing left to do, and what failed is told.
-            self.person.execute_batch("ROLLBACK").ok();
+            self.source.person.execute_batch("ROLLBACK").ok();
         }
-    }
-
-    /// A table's details, and what its DDL needs besides.
-    pub fn whole_table(&self, _schema: &str, table: &str) -> Result<Option<Table>> {
-        let Some(sql) = self.made(table)? else {
-            return Ok(None);
-        };
-        let keys = self.keys(table, &sql)?;
-        let details = self.details(table, &keys)?;
-        Ok(Some(Table {
-            key: row_key(&keys, &details.columns),
-            details,
-            sql,
-        }))
     }
 }
 

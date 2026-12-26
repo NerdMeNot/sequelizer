@@ -14,6 +14,8 @@ use sequelizer_engine::{AiAccess, AiScope, Engine, Marked, Personal};
 use sequelizer_lake::{AiLake, Keys};
 use sequelizer_pg::Server;
 use sequelizer_sqlite::AiSqlite;
+use sequelizer_turso::{Address, AiTurso};
+use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::db::embedded::{Canceller, Session};
@@ -214,8 +216,26 @@ trait Inside: Sized {
     fn renew(&self, keys: &Keys<'_>) -> Result<(), Error>;
 }
 
+macro_rules! read_as {
+    ($driver:ident) => {
+        impl From<Reading> for $driver::Reading {
+            fn from(reading: Reading) -> Self {
+                Self {
+                    access: reading.access,
+                    scope: reading.scope,
+                    limits: reading.limits,
+                    personal: reading.personal,
+                }
+            }
+        }
+    };
+}
+
+read_as!(sequelizer_lake);
+read_as!(sequelizer_sqlite);
+
 macro_rules! inside {
-    ($session:ty, $driver:ident, $canceller:path, $is_old:expr, $renew:expr) => {
+    ($session:ty, $canceller:path, $is_old:expr, $renew:expr) => {
         impl Inside for $session {
             fn canceller(&self) -> Canceller {
                 $canceller(Self::canceller(self))
@@ -242,33 +262,23 @@ macro_rules! inside {
                 Ok(Self::plan(self, sql, &reading.into(), timed)?)
             }
         }
-
-        impl From<Reading> for $driver::Reading {
-            fn from(reading: Reading) -> Self {
-                Self {
-                    access: reading.access,
-                    scope: reading.scope,
-                    limits: reading.limits,
-                    personal: reading.personal,
-                }
-            }
-        }
     };
 }
 
 inside!(
     AiLake,
-    sequelizer_lake,
     Canceller::Lake,
     |lake: &Self| Ok(lake.is_old()?),
     |lake: &Self, keys: &Keys<'_>| Ok(Self::renew(lake, keys)?)
 );
 // It reads the file itself, as it is now.
+inside!(AiSqlite, Canceller::Sqlite, |_| Ok(false), |_, _| Ok(()));
+
+// It opens again once the tables it judges queries against have changed.
 inside!(
-    AiSqlite,
-    sequelizer_sqlite,
-    Canceller::Sqlite,
-    |_| Ok(false),
+    AiTurso,
+    Canceller::Turso,
+    |turso: &Self| Ok(turso.is_old()?),
     |_, _| Ok(())
 );
 
@@ -281,9 +291,19 @@ async fn open_inside(
 ) -> Result<(), Error> {
     let read = db::Read::of(&target, credentials).await?;
     let (reply, opened) = oneshot::channel();
+    let io = Handle::current();
     std::thread::Builder::new()
         .name(format!("{} (AI)", target.engine().key()))
         .spawn(move || match (&target.file, &target.lake) {
+            (Some(file), _) if file.engine == Engine::Turso => hold(
+                &|read| {
+                    let address = Address::read(&file.path)?;
+                    Ok(AiTurso::open(&io, address, read.password())?)
+                },
+                read,
+                reply,
+                queue,
+            ),
             (Some(file), _) if file.engine == Engine::Sqlite => {
                 hold(&|_| Ok(AiSqlite::open(&file.path)?), read, reply, queue);
             }

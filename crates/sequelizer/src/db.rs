@@ -940,6 +940,8 @@ pub struct Connection {
     capabilities: Capabilities,
     /// A server others use too is behind it: a lake's catalog may be a file.
     served: bool,
+    /// See [`Self::token_changes`].
+    token_changes: Option<bool>,
     /// The server's version, read once at connect, for the status bar.
     version: Version,
     /// Becomes true once the socket ended: the window says so at once and
@@ -984,8 +986,9 @@ pub fn test(
         };
         if target.is_embedded() {
             let started = std::time::Instant::now();
+            let io = tokio::runtime::Handle::current();
             let testing =
-                tokio::task::spawn_blocking(move || inside::test(&target, &read, &mut say));
+                tokio::task::spawn_blocking(move || inside::test(&io, &target, &read, &mut say));
             return Ok(Tested {
                 version: testing.await.map_err(|_| gone())??,
                 took: started.elapsed(),
@@ -1045,6 +1048,12 @@ pub fn keep_secret(
 ) -> impl Future<Output = Result<(), Error>> + use<> {
     let task = io.spawn(remember(account, secret));
     async move { task.await.map_err(|_| gone())? }
+}
+
+/// The setting that says what a saved connection's token allowed when it
+/// was last opened.
+pub fn token_key(id: i64) -> String {
+    format!("token:{id}")
 }
 
 /// The account a saved connection's copied-in SSH key lives under.
@@ -1203,6 +1212,10 @@ pub(crate) struct Read {
 }
 
 impl Read {
+    pub(crate) fn password(&self) -> Option<&str> {
+        self.password.as_deref()
+    }
+
     pub(crate) async fn of(target: &Target, credentials: Credentials) -> Result<Self, Error> {
         let (password, remember_password) = read_password(credentials.password).await?;
         let (passphrase, remember_passphrase) =
@@ -1409,6 +1422,7 @@ impl Connection {
                     canceller: Stop::Inside(opened.canceller, engine, opened.alias),
                     capabilities: opened.capabilities,
                     served: opened.served,
+                    token_changes: opened.token_changes,
                     version: opened.version,
                     ended,
                 });
@@ -1421,6 +1435,7 @@ impl Connection {
                 canceller: Stop::Pg(Box::new(server.canceller())),
                 capabilities: server.capabilities(),
                 served: true,
+                token_changes: None,
                 version: server.version(),
                 ended: server.ended(),
             };
@@ -1484,6 +1499,12 @@ impl Connection {
             Stop::Inside(_, Engine::DuckLake, alias) => Some(alias),
             Stop::Inside(..) | Stop::Pg(_) => None,
         }
+    }
+
+    /// Whether the token it signed in with may change data, for one that
+    /// signs in so.
+    pub const fn token_changes(&self) -> Option<bool> {
+        self.token_changes
     }
 
     /// Whether [`Self::trouble`] has a server to ask.

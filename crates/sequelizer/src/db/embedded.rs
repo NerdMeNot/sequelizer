@@ -28,6 +28,8 @@ const AGAIN: Duration = Duration::from_millis(50);
 pub enum Canceller {
     Lake(sequelizer_lake::Canceller),
     Sqlite(sequelizer_sqlite::Canceller),
+    /// On a server, asked from a thread here as a file is.
+    Turso(sequelizer_turso::Canceller),
 }
 
 impl Canceller {
@@ -35,6 +37,7 @@ impl Canceller {
         match self {
             Self::Lake(canceller) => canceller.cancel(),
             Self::Sqlite(canceller) => canceller.cancel(),
+            Self::Turso(canceller) => canceller.cancel(),
         }
     }
 }

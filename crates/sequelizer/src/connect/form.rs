@@ -323,7 +323,7 @@ impl EventEmitter<FormEvent> for Form {}
 
 impl Focusable for Form {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        if self.is_one_file() {
+        if self.is_one_place() {
             return self.file.path.read(cx).focus_handle(cx);
         }
         match self.tab {
@@ -624,6 +624,7 @@ impl Form {
         if !matches!(self.state, State::Idle | State::Connecting { .. }) {
             self.state = State::Idle;
         }
+        self.take_token(cx);
         let files = self.files_at(cx);
         self.store.follow(&files);
         self.follow_defaults(cx);
@@ -656,10 +657,13 @@ impl Form {
 
     /// The name it will be saved under, shown in the empty Name field.
     fn name_follows(&self, cx: &mut Context<Self>) {
-        let placeholder = guess::free_name(
-            guess::default_name(self.called(cx), self.server(cx)),
-            &self.taken,
-        );
+        // One at an address of its own is named by it already.
+        let host = if self.engine.takes_token() {
+            ""
+        } else {
+            self.server(cx)
+        };
+        let placeholder = guess::free_name(guess::default_name(self.called(cx), host), &self.taken);
         self.name.update(cx, |field, cx| {
             field.set_placeholder(placeholder);
             cx.notify();
@@ -682,6 +686,7 @@ impl Form {
             self.file
                 .path
                 .update(cx, |field, cx| field.set_text(path, cx));
+            self.take_token(cx);
             // The field it was typed in is gone.
             self.file.wants_keyboard = true;
             return self.edited(cx);
@@ -736,7 +741,10 @@ impl Form {
 
     /// The server's host, where there is one.
     pub(super) fn server<'a>(&'a self, cx: &'a App) -> &'a str {
-        if self.is_file() {
+        if self.engine.takes_token() {
+            // Its names say which environment it is, as a host's do.
+            self.file.text(cx)
+        } else if self.is_file() {
             ""
         } else {
             self.host.read(cx).text().trim()
@@ -751,7 +759,7 @@ impl Form {
                 .all(|field| !field.read(cx).text().trim().is_empty());
         server
             && (!self.is_lake() || self.lake_filled(cx))
-            && (!self.is_one_file() || !self.file.text(cx).is_empty())
+            && (!self.is_one_place() || !self.file.text(cx).is_empty())
     }
 
     /// The form as settings, or why it cannot be used yet.
@@ -913,7 +921,7 @@ impl Form {
     /// stay, and it starts in environment `next` (the first the database
     /// has none in) until another is picked.
     pub fn make_environment(&mut self, next: Option<i64>, database: &str, cx: &mut Context<Self>) {
-        for field in [&self.name, &self.host, &self.url] {
+        for field in [&self.name, &self.host, &self.url, &self.file.path] {
             field.update(cx, |f, cx| f.set_text("", cx));
         }
         if let Some(next) = next.and_then(|id| self.environments.iter().find(|e| e.id == id)) {

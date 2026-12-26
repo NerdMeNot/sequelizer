@@ -12,10 +12,11 @@
 
 use rusqlite::Connection;
 use rusqlite::config::DbConfig;
+use sequelizer_engine::drafted::Write;
 use sequelizer_engine::{AiVerdict, StatementKind};
 
-use crate::Result;
 use crate::ai::{AiSqlite, Reading, no_reads};
+use crate::{Result, drafted};
 
 /// One table or view, as the database's own list has it.
 #[derive(Debug, Clone, Copy)]
@@ -24,38 +25,14 @@ pub struct Made<'a> {
     pub sql: &'a str,
 }
 
-/// Judges queries against one structure.
+/// Judges what the AI wrote against one structure.
 #[derive(Debug)]
 pub struct Judge(AiSqlite);
 
 impl Judge {
     /// For a database whose tables and views are `made`.
     pub fn new(made: &[Made<'_>]) -> Result<Self> {
-        let connection = Connection::open_in_memory()?;
-        let (indexes, others): (Vec<&Made<'_>>, Vec<&Made<'_>>) = made
-            .iter()
-            .filter(|one| !is_kept_by_the_database(one.name))
-            .partition(|one| starts(one.sql, "CREATE VIRTUAL TABLE"));
-        // The tables behind a full-text index hold its words. Made here, it
-        // makes its own; where it can't be, they are left out with it.
-        let behind: Box<[String]> = indexes
-            .iter()
-            .map(|one| format!("{}_", one.name.to_lowercase()))
-            .collect();
-        for one in indexes.iter().chain(&others) {
-            let name = one.name.to_lowercase();
-            if behind.iter().any(|index| name.starts_with(index.as_str())) {
-                continue;
-            }
-            let is_table_or_view = ["CREATE TABLE", "CREATE VIEW", "CREATE VIRTUAL TABLE"]
-                .iter()
-                .any(|start| starts(one.sql, start));
-            // One statement or none: two together aren't prepared.
-            if is_table_or_view {
-                // One that can't be made is missing, and so is refused.
-                connection.execute(one.sql, []).ok();
-            }
-        }
+        let connection = empty(made)?;
         connection.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DML, false)?;
         connection.pragma_update(None, "query_only", true)?;
         AiSqlite::over(connection).map(Self)
@@ -68,6 +45,47 @@ impl Judge {
             return Err(no_reads());
         }
         self.0.checked(sql, reading).map(drop)
+    }
+}
+
+/// What a write the AI drafted changes in a database whose tables are
+/// `made`; the error is why it may not run, whoever approves it.
+pub fn change(made: &[Made<'_>], sql: &str) -> Result<Write> {
+    drafted::checked(&mut empty(made)?, sql)
+}
+
+/// The tables and views, empty.
+fn empty(made: &[Made<'_>]) -> Result<Connection> {
+    let connection = Connection::open_in_memory()?;
+    make(&connection, made);
+    Ok(connection)
+}
+
+/// Makes the tables and views, those that can be.
+pub(crate) fn make(connection: &Connection, made: &[Made<'_>]) {
+    let (indexes, others): (Vec<&Made<'_>>, Vec<&Made<'_>>) = made
+        .iter()
+        .filter(|one| !is_kept_by_the_database(one.name))
+        .partition(|one| starts(one.sql, "CREATE VIRTUAL TABLE"));
+    // The tables behind a full-text index hold its words. Made here, it
+    // makes its own; where it can't be, they are left out with it.
+    let behind: Box<[String]> = indexes
+        .iter()
+        .map(|one| format!("{}_", one.name.to_lowercase()))
+        .collect();
+    for one in indexes.iter().chain(&others) {
+        let name = one.name.to_lowercase();
+        if behind.iter().any(|index| name.starts_with(index.as_str())) {
+            continue;
+        }
+        let is_table_or_view = ["CREATE TABLE", "CREATE VIEW", "CREATE VIRTUAL TABLE"]
+            .iter()
+            .any(|start| starts(one.sql, start));
+        // One statement or none: two together aren't prepared.
+        if is_table_or_view {
+            // One that can't be made is missing, and so is refused.
+            connection.execute(one.sql, []).ok();
+        }
     }
 }
 

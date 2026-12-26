@@ -324,6 +324,24 @@ impl Sheet {
         self.fill(dialect, &sql, today, None)
     }
 
+    /// The same question asking `sql` instead, its filters holding what
+    /// they do.
+    pub(in crate::shell) fn asking(&self, sql: &str) -> Self {
+        Self {
+            asks: Asks {
+                sql: sql.into(),
+                blanks: self.asks.blanks.clone(), // the new one's own
+                built: None,
+            },
+            // The rest stands, but for the order: its columns may be others.
+            look: self.look.clone(),
+            values: self.values.clone(),
+            extras: self.extras.clone(),
+            by: self.by,
+            sorted: None,
+        }
+    }
+
     /// Another statement over what this one reads, with the same filters
     /// holding the same values.
     pub(in crate::shell) fn over(
@@ -703,7 +721,7 @@ pub(in crate::shell) fn asking_instead(
 }
 
 /// `sql` with the time its rows are gathered by cut to `step` instead.
-fn stepped(dialect: Dialect, sql: &str, step: Step) -> Option<String> {
+pub(in crate::shell) fn stepped(dialect: Dialect, sql: &str, step: Step) -> Option<String> {
     let behind = Behind::of(dialect, sql)?;
     let at = (0..behind.shown.len()).find(|at| behind.step(*at).is_some())?;
     behind.stepped(at, step, &[])

@@ -50,11 +50,13 @@ use self::absent::Absent;
 use self::drill::{Asking, Looked};
 use self::reader::{MOST, OFFLINE, Reader};
 use self::sheet::{Missing, Sheet};
+use super::assistant::Assistant;
 use super::assistant::about::{About, Origin};
 use super::dashboards::Dashboards;
 use super::dashboards::errand::MadeFor;
 use super::dashboards::window::Place;
 use super::meaning::Meaning;
+use super::reshape::Changed;
 use crate::ai_switch;
 use crate::assets::Icon;
 use crate::charts::{Drawn, Listed};
@@ -254,6 +256,8 @@ struct Open {
     trouble: Option<SharedString>,
     /// Why a figure of the answer changed, while that is looked into.
     why: Option<(Entity<WhyView>, Subscription)>,
+    /// It was changed in words, for now.
+    changed: Option<Changed>,
 }
 
 /// A question that asks what Optimise found slow, and how it would ask it
@@ -295,6 +299,8 @@ pub(super) struct Questions {
     reader: Entity<Reader>,
     source: Source,
     meaning: Option<WeakEntity<Meaning>>,
+    /// Who changes an answer in words.
+    assistant: WeakEntity<Assistant>,
     /// Where a question is shown beside others.
     dashboards: Option<WeakEntity<Dashboards>>,
     /// The conversations' names, for where a question came from.
@@ -325,7 +331,11 @@ impl Questions {
         self.loaded
     }
 
-    pub(super) fn new(reader: Entity<Reader>, cx: &mut Context<Self>) -> Self {
+    pub(super) fn new(
+        reader: Entity<Reader>,
+        assistant: WeakEntity<Assistant>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let search = cx.new(|cx| {
             TextField::new("", cx)
                 .with_icon(Icon::Search)
@@ -362,6 +372,7 @@ impl Questions {
             reader,
             source: Source::default(),
             meaning: None,
+            assistant,
             dashboards: None,
             threads: Vec::new(),
             previews: Vec::new(),
@@ -433,6 +444,33 @@ impl Questions {
 
     pub(super) fn set_meaning(&mut self, meaning: Option<WeakEntity<Meaning>>) {
         self.meaning = meaning;
+    }
+
+    /// Who changes an answer in words, for a dashboard's tile too.
+    pub(super) fn assistant(&self) -> WeakEntity<Assistant> {
+        // A weak handle is a cheap reference.
+        self.assistant.clone()
+    }
+
+    /// Has question `id` ask `asks`, drawn as `look`, from here on.
+    pub(super) fn keep_changed(
+        &self,
+        id: i64,
+        (asks, look): (Asks, Look),
+        then: impl FnOnce(&mut Self, Result<(), SharedString>, &mut Context<Self>) + 'static,
+        cx: &Context<Self>,
+    ) {
+        self.keep(
+            move |store, _| {
+                store.change_question(id, &asks)?;
+                store.look_question(id, &look)
+            },
+            move |view, done, cx| {
+                view.forget_preview(id);
+                then(view, done, cx);
+            },
+            cx,
+        );
     }
 
     pub(super) fn set_dashboards(&mut self, dashboards: WeakEntity<Dashboards>) {
@@ -792,6 +830,7 @@ impl Questions {
                         if let Some(newest) = versions.first().filter(|_| !open.changing()) {
                             // The page's own copy: versions stay as kept.
                             open.sheet.asks = newest.asks.clone();
+                            open.changed = None;
                         }
                         open.versions = versions;
                         let to_versions = std::mem::take(&mut open.to_versions);
@@ -1038,8 +1077,11 @@ impl Questions {
                 before,
                 took,
             }) => {
-                if !open.look_chosen {
-                    open.sheet.look = Look::of(Rows::new(&listed.columns, &listed.rows).pick());
+                let rows = Rows::new(&listed.columns, &listed.rows);
+                // Changed in words, its rows may not suit the chart it had.
+                let suits = open.changed.is_none() || rows.fits(open.sheet.look.chart);
+                if !open.look_chosen || !suits {
+                    open.sheet.look = Look::of(rows.pick());
                 }
                 let drawn = Drawn::of(
                     &listed,
@@ -1096,7 +1138,12 @@ impl Questions {
                 before.cloned(), // kept for when it is drawn otherwise
             );
         }
-        if let Some(kept) = open.kept.as_ref().filter(|_| !open.changing()) {
+        if let Some(kept) = open
+            .kept
+            .as_ref()
+            // Changed for now, it is kept with what it asks, or not at all.
+            .filter(|_| !open.changing() && open.changed.is_none())
+        {
             // The store's own copy.
             let (id, look) = (kept.id, open.sheet.look.clone());
             self.forget_preview(id);
@@ -1155,6 +1202,7 @@ impl Questions {
                         open.mode = Mode::Asked;
                         open.side = Side::Facts;
                         open.was = None;
+                        open.changed = None;
                     }
                     view.read_versions(id, false, cx);
                 }
@@ -1206,7 +1254,10 @@ impl Questions {
         let Some(open) = &mut self.open else {
             return;
         };
-        open.was = Some(open.sheet.asks.clone()); // what Cancel goes back to
+        open.was = Some(match open.changed.take() {
+            Some(changed) => changed.before.asks,
+            None => open.sheet.asks.clone(), // what Cancel goes back to
+        });
         open.sheet.extras.clear();
         open.pop = None;
         open.side = Side::Facts;
@@ -1240,6 +1291,7 @@ impl Open {
             beside: None,
             trouble: None,
             why: None,
+            changed: None,
         }
     }
 

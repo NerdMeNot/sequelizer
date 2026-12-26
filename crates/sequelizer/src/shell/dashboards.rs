@@ -18,6 +18,7 @@ mod made;
 mod page;
 mod present;
 pub(super) mod put;
+mod reshape;
 mod side;
 mod tabs;
 pub(super) mod tile;
@@ -43,12 +44,14 @@ use self::edit::Edit;
 use self::errand::MadeFor;
 use self::hears::{Heard, heard};
 use self::present::Full;
+use self::reshape::TileChange;
 use super::assistant::about::{About, OnBoard, Onto, Origin};
 use super::questions::column::Within;
 use super::questions::drill::{Closer, Offers};
 use super::questions::reader::{MOST, OFFLINE, Reader};
 use super::questions::sheet::{Missing, Sheet, Value, Values, value_said};
 use super::questions::{Answered, Questions, absent, answer_of, today};
+use super::reshape::ReshapeBox;
 use super::value::ValuePicker;
 use crate::ai_switch;
 use crate::assets::Icon;
@@ -196,6 +199,12 @@ enum Pop {
     Tab(u32),
     /// What can be done with what was pressed on this tile, where it was.
     Offers(u32, Point<Pixels>, Offers),
+    /// The box this tile is changed in, in words.
+    Reshape {
+        tile: u32,
+        words: Entity<ReshapeBox>,
+        _events: Subscription,
+    },
 }
 
 /// What a filter holds, being picked.
@@ -245,6 +254,8 @@ struct Open {
     /// How many times it is being kept: meanwhile the store's own is older.
     saving: usize,
     answers: Vec<TileAnswer>,
+    /// The tiles changed in words, for now.
+    changed: Vec<TileChange>,
     /// Being read now; what was shown stays until it comes.
     reading: Option<Task<()>>,
     /// The tiles whose answers are awaited.
@@ -684,6 +695,21 @@ impl Dashboards {
         self.questions.read(cx).all().iter().find(|q| q.id == id)
     }
 
+    /// How tile `tile` is drawn just now: as it was changed, or as it is.
+    fn look_now(&self, open: &Open, tile: u32, shown: &Shown, cx: &App) -> Look {
+        open.changed(tile).map_or_else(
+            || self.look_of(shown, cx),
+            |change| change.sheet.look.clone(), // the drawing keeps its own
+        )
+    }
+
+    /// Tile `tile` of the dashboard open, as it is asked just now.
+    fn sheet_on(&self, open: &Open, tile: u32, cx: &App) -> Option<Sheet> {
+        let shown = open.board.tile(tile)?.shown()?;
+        let asked = (&open.board, &open.values, open.by);
+        self.sheet_of(asked, shown, open.changed(tile), cx)
+    }
+
     /// How a tile is drawn: its own way, or its question's.
     fn look_of(&self, shown: &Shown, cx: &App) -> Look {
         let own = shown.look.as_ref();
@@ -696,11 +722,17 @@ impl Dashboards {
         &self,
         (board, values, by): (&Board, &Values, Option<Step>),
         shown: &Shown,
+        changed: Option<&TileChange>,
         cx: &App,
     ) -> Option<Sheet> {
         // The sheet's own copy: the values are the tile's.
-        let asks = self.asks_of(shown.question)?.clone();
-        let mut sheet = Sheet::new(asks, self.look_of(shown, cx));
+        let mut sheet = match changed {
+            Some(change) => change.sheet.clone(),
+            None => Sheet::new(
+                self.asks_of(shown.question)?.clone(),
+                self.look_of(shown, cx),
+            ),
+        };
         for (blank, own) in &shown.values {
             let Some(known) = sheet.blank(blank) else {
                 continue; // the question lost that filter
@@ -756,8 +788,8 @@ impl Dashboards {
     }
 
     /// What a tile asks just now.
-    fn asked_by(&self, open: &Open, shown: &Shown, cx: &App) -> Option<Result<Asked, Missing>> {
-        let sheet = self.sheet_of((&open.board, &open.values, open.by), shown, cx)?;
+    fn asked_by(&self, open: &Open, tile: u32, cx: &App) -> Option<Result<Asked, Missing>> {
+        let sheet = self.sheet_on(open, tile, cx)?;
         let source = &self.source;
         let path: Vec<&str> = source.search_path.iter().map(|s| &**s).collect();
         Some(sheet.sql(source.dialect, today()).map(|sql| {
@@ -793,7 +825,8 @@ impl Dashboards {
             None => (&kept?.board, &starts, None),
         };
         let shown = board.tile(tile)?.shown()?;
-        let sheet = self.sheet_of((board, values, by), shown, cx)?;
+        let changed = open.and_then(|open| open.changed(tile));
+        let sheet = self.sheet_of((board, values, by), shown, changed, cx)?;
         let since = sheet
             .asks
             .blanks
@@ -847,10 +880,7 @@ impl Dashboards {
         // Those looked at first come first.
         tiles.sort_by_key(|tile| (tile.spot.y, tile.spot.x));
         for tile in tiles {
-            let Some(asked) = tile
-                .shown()
-                .and_then(|shown| self.asked_by(open, shown, cx))
-            else {
+            let Some(asked) = self.asked_by(open, tile.id, cx) else {
                 continue;
             };
             match asked {
@@ -952,12 +982,16 @@ impl Dashboards {
                 .collect();
             shown
                 .into_iter()
-                .map(|(tile, shown)| (tile, shown.question, self.look_of(&shown, cx)))
+                .map(|(tile, shown)| {
+                    let look = self.opened_as(id, tile, &shown, cx);
+                    (tile, shown.question, look)
+                })
                 .collect()
         };
         for (tile, question, look) in looks {
             let answer = match &read {
                 Ok((listed, how, before)) => {
+                    let look = self.suited(id, tile, look, listed);
                     cx.global::<Local>().send(move |store| {
                         // Only the list's "Ran" goes without it.
                         store.note_question_ran(question).ok();
@@ -991,8 +1025,8 @@ impl Dashboards {
         let mut all = self.open.iter().chain(&self.seen);
         let open = all.find(|open| open.id == id && open.by.is_none())?;
         let shown = open.board.tile(tile)?.shown()?;
-        self.sheet_of((&open.board, &open.values, None), shown, cx)?
-            .by
+        let asked = (&open.board, &open.values, None);
+        self.sheet_of(asked, shown, open.changed(tile), cx)?.by
     }
 
     /// Every filter goes back to where the dashboard starts.
@@ -1022,7 +1056,7 @@ impl Dashboards {
             .board
             .tiles
             .iter()
-            .filter_map(|tile| Some((tile.id, self.look_of(tile.shown()?, cx))))
+            .filter_map(|tile| Some((tile.id, self.look_now(open, tile.id, tile.shown()?, cx))))
             .collect();
         let Some(open) = &mut self.open else {
             return;
@@ -1087,6 +1121,7 @@ impl Open {
             landed: None,
             saving: 0,
             answers: Vec::new(),
+            changed: Vec::new(),
             reading: None,
             awaited: Vec::new(),
             pop: None,

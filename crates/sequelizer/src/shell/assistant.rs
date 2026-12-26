@@ -28,6 +28,7 @@ pub mod narrow;
 mod noticed;
 mod own;
 mod quiet;
+pub mod reshape;
 mod settle;
 pub(super) use own::{Slow, changed_said};
 mod steps;

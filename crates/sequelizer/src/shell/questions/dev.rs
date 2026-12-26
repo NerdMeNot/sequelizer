@@ -8,7 +8,7 @@
 //! `home`, `keep-extras`, `versions`, `edit`, `sql`, `save`, `boards`
 //! (Add to dashboard), `mark:<n>[,<part>]`, `cell:<row>,<column>` and
 //! `head:<column>` (a press on the answer), `offer:<group>,<nth>` (what it
-//! offers), `by:<span>`, `back`, `further` (more rows) and `keep:<name>[/<folder>]`, which
+//! offers), `change:<words>` (Change…, asked of the answers model), `by:<span>`, `back`, `further` (more rows) and `keep:<name>[/<folder>]`, which
 //! keeps what is open without the box (it writes the store).
 
 use gpui::{Context, Window};
@@ -34,10 +34,10 @@ pub(super) fn steps() -> Vec<String> {
 impl Questions {
     /// Takes the next step, once what came before it is done.
     pub(super) fn dev_step(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let reading = self
-            .open
-            .as_ref()
-            .is_some_and(|open| open.reading.is_some() || open.is_unread());
+        let reading = self.open.as_ref().is_some_and(|open| {
+            let changing = matches!(open.pop, Some(Pop::Reshape { .. }));
+            open.reading.is_some() || open.is_unread() || changing
+        });
         if self.dev.is_empty() || !self.loaded || reading || self.source.catalog.tables().is_empty()
         {
             return;
@@ -63,6 +63,13 @@ impl Questions {
                 let id = self.list.iter().find(|q| *q.name == *of).map(|q| q.id);
                 if let Some(id) = id {
                     self.show(id, cx);
+                }
+            }
+            "change" => {
+                self.reshape(window, cx);
+                let pop = self.open.as_ref().and_then(|open| open.pop.as_ref());
+                if let Some(Pop::Reshape { words, .. }) = pop {
+                    words.update(cx, |words, cx| words.dev_say(of, cx));
                 }
             }
             "new" => self.choosing = Some(Choosing::How),

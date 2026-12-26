@@ -13,6 +13,7 @@ use super::drill::Offers;
 use super::sheet::Value;
 use super::{Questions, QuestionsEvent};
 use crate::shell::dashboards::hears::read_by;
+use crate::shell::reshape::ReshapeBox;
 use crate::shell::value::listing::{Listing, Other};
 use crate::shell::value::{ValuePicked, ValuePicker};
 use crate::theme::Palette;
@@ -33,6 +34,11 @@ pub(super) enum Pop {
     Boards,
     /// What can be done with what was pressed on the answer, where it was.
     Offers(Point<Pixels>, Offers),
+    /// The box it is changed in, in words.
+    Reshape {
+        words: Entity<ReshapeBox>,
+        _events: Subscription,
+    },
 }
 
 pub(super) struct ValuePick {
@@ -152,6 +158,14 @@ impl Questions {
             .into_any_element()
     }
 
+    /// Closes the box an answer is changed in, stopping what it asks.
+    pub(in crate::shell) fn stop_reshaping(&mut self, cx: &mut Context<Self>) {
+        let pop = self.open.as_ref().and_then(|open| open.pop.as_ref());
+        if matches!(pop, Some(Pop::Reshape { .. })) {
+            self.close_pop(cx);
+        }
+    }
+
     pub(super) fn close_pop(&mut self, cx: &mut Context<Self>) {
         if let Some(open) = &mut self.open {
             open.pop = None;
@@ -176,6 +190,7 @@ impl Questions {
             // An entity handle is a cheap reference.
             Pop::Value(pick) => pick.picker.clone().into_any_element(),
             Pop::Join => self.join_panel(window, palette, cx),
+            Pop::Reshape { words, .. } => Entity::clone(words).into_any_element(),
             Pop::More => self.more_menu(palette, cx),
             Pop::Boards => self.boards_panel(palette, cx)?,
         };

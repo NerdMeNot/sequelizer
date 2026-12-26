@@ -4,11 +4,12 @@
 //! what stands where the answer goes.
 
 use gpui::{
-    AnyElement, Context, Div, IntoElement, ParentElement, SharedString, Stateful,
+    AnyElement, Context, Div, Focusable as _, IntoElement, ParentElement, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Window, div, prelude::*, px, rgb,
 };
 use sequelizer_engine::chart::{Chart, Look};
 use sequelizer_engine::question::{Blank, CameFrom};
+use sequelizer_sql::reshape::Reshaped;
 
 use super::column::Role;
 use super::drill::first_said;
@@ -22,6 +23,7 @@ use crate::motion::{Refresh, soon};
 use crate::shell::assistant::about::{About, Origin};
 use crate::shell::dashboards::hears::{self, Heard};
 use crate::shell::dashboards::put::{board_row, new_row, tiles};
+use crate::shell::reshape::{Changed, Reshape, ReshapeBox, say_there, suits};
 use crate::theme::Palette;
 use crate::theme::size::{CONTROL, ICON, ICON_SMALL, PAGE, RADIUS, S1, S2, S3, S4, S6};
 use crate::theme::ty::Type as _;
@@ -155,7 +157,8 @@ impl Questions {
                                 window,
                                 palette,
                                 cx,
-                            )),
+                            ))
+                            .children(self.changer(open, window, palette, cx)),
                     )
                     .child(
                         Refresh::new("question-refresh", "Ask it again")
@@ -390,12 +393,99 @@ impl Questions {
             .collect()
     }
 
+    /// "Change…": the answer changed in words, where it stands.
+    fn changer(
+        &self,
+        open: &Open,
+        window: &Window,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> Option<impl IntoElement> {
+        // One looked into isn't a question yet: it is asked about instead.
+        open.kept.as_ref().filter(|_| self.ai_on(cx))?;
+        Some(
+            div()
+                .relative()
+                .child(
+                    Button::new("question-change", "Change\u{2026}")
+                        .kind(Kind::Quiet)
+                        .icon(Icon::Chat)
+                        .render(palette)
+                        .debug_selector(|| "question-change".to_owned())
+                        .on_click(cx.listener(|view, _, window, cx| view.reshape(window, cx))),
+                )
+                .children(self.pop(
+                    |pop| matches!(pop, Pop::Reshape { .. }),
+                    window,
+                    palette,
+                    cx,
+                )),
+        )
+    }
+
+    /// Opens the box an answer is changed in.
+    pub(super) fn reshape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let source = self.source.clone(); // the catalog is shared
+        let assistant = self.assistant();
+        let Some(open) = &mut self.open else {
+            return;
+        };
+        if open.is_unread() {
+            return;
+        }
+        // The box's own copy: the page goes on with this one.
+        let sheet = open.sheet.clone();
+        let suits = match &open.answer {
+            Answer::Read(read) => suits(&read.listed),
+            _ => Vec::new(),
+        };
+        let asked = (open.name(), sheet);
+        let words = cx.new(|cx| ReshapeBox::new(asked, suits, source, assistant, cx));
+        window.focus(&words.focus_handle(cx), cx);
+        let events = cx.subscribe(&words, |view, _, event: &Reshape, cx| match event {
+            // The page's own copy: the event goes once all heard it.
+            Reshape::To(change) => view.take_change(change.clone(), cx),
+            Reshape::Ask(words) => {
+                view.close_pop(cx);
+                view.ask_about(cx);
+                say_there(view.assistant(), words, cx);
+            }
+        });
+        open.pop = Some(Pop::Reshape {
+            words,
+            _events: events,
+        });
+        cx.notify();
+    }
+
+    fn take_change(&mut self, change: Reshaped, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.open else {
+            return;
+        };
+        open.pop = None;
+        let asks_anew = change.sql.is_some();
+        let was = std::mem::take(&mut open.sheet);
+        let (sheet, changed) = Changed::of(was, change, open.changed.take());
+        let look = sheet.look.clone(); // drawn from the rows here
+        open.sheet = sheet;
+        open.changed = Some(changed);
+        if asks_anew {
+            self.run(cx);
+        } else {
+            self.redraw(look, cx);
+        }
+        cx.notify();
+    }
+
     /// Said while a filter was added only for now.
     fn for_now(open: &Open, palette: &Palette, cx: &Context<Self>) -> Option<Div> {
         // An answer looked into is for now already.
         open.kept.as_ref()?;
         let extras = &open.sheet.extras;
-        let said = if let Some(step) = open.sheet.by {
+        let changed = open.changed.as_ref();
+        let said = if let Some(changed) = changed {
+            changed.line()
+        } else if let Some(step) = open.sheet.by {
             if extras.is_empty() {
                 format!(
                     "By {} for now. The question itself hasn\u{2019}t changed.",
@@ -424,17 +514,25 @@ impl Questions {
                 .bg(rgb(palette.dock))
                 .child(div().flex_1().min_w_0().truncate().child(said))
                 .child(
-                    Button::new("extras-clear", "Clear")
-                        .kind(Kind::Quiet)
-                        .small()
-                        .render(palette)
-                        .on_click(cx.listener(|view, _, _, cx| {
-                            if let Some(open) = &mut view.open {
+                    Button::new(
+                        "extras-clear",
+                        if changed.is_some() { "Undo" } else { "Clear" },
+                    )
+                    .kind(Kind::Quiet)
+                    .small()
+                    .render(palette)
+                    .debug_selector(|| "extras-clear".to_owned())
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        if let Some(open) = &mut view.open {
+                            if let Some(changed) = open.changed.take() {
+                                open.sheet = changed.before;
+                            } else {
                                 open.sheet.extras.clear();
                                 open.sheet.by = None;
                             }
-                            view.run(cx);
-                        })),
+                        }
+                        view.run(cx);
+                    })),
                 )
                 .child(
                     Button::new("extras-new", "Save as new")
@@ -898,6 +996,10 @@ impl Questions {
         if let Some((title, sql)) = self.filled() {
             let open = self.open.as_ref().filter(|open| !open.changing());
             let kept = open.and_then(|open| {
+                // Changed in words it is a query of its own until it is kept.
+                if open.changed.is_some() {
+                    return None;
+                }
                 let (_, places) = open.sheet.as_kept(self.source.dialect, today())?;
                 Some((open.kept.as_ref()?.id, places.into()))
             });

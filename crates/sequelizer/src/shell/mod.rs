@@ -42,6 +42,7 @@ mod profile;
 mod query_chart;
 mod questions;
 mod reader;
+mod reshape;
 mod run_bar;
 mod saved;
 mod schema;
@@ -879,7 +880,7 @@ impl Shell {
         let (peek, peek_events) = Self::peek_view(window, cx);
         let (assistant, assistant_events) = Self::assistant_view(window, cx);
         let switched = cx.observe_global_in::<ai_switch::Switches>(window, Self::ai_switched);
-        let questions = questions::window::QuestionsHold::new(window, cx);
+        let questions = questions::window::QuestionsHold::new(&assistant, window, cx);
         let dashboards = dashboards::window::DashboardsHold::new(&questions, &finder, window, cx);
         let found_in = (&questions, &dashboards);
         let converse = Self::converse_view(&assistant, &conversations, found_in, window, cx);
@@ -4219,6 +4220,12 @@ impl Shell {
                 }
             }
             self.assistant.update(cx, Assistant::turned_off);
+            self.questions
+                .view
+                .update(cx, questions::Questions::stop_reshaping);
+            self.dashboards
+                .view
+                .update(cx, dashboards::Dashboards::stop_reshaping);
             if let Some(meaning) = &self.meaning {
                 meaning.view.update(cx, Meaning::turned_off);
             }

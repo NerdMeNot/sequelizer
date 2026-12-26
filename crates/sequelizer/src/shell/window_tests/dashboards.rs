@@ -9,7 +9,10 @@ use crate::shell::Shell;
 use crate::shell::dashboards::Dashboards;
 use crate::shell::questions::Questions;
 
-fn views(shell: &Entity<Shell>, cx: &VisualTestContext) -> (Entity<Questions>, Entity<Dashboards>) {
+pub(super) fn views(
+    shell: &Entity<Shell>,
+    cx: &VisualTestContext,
+) -> (Entity<Questions>, Entity<Dashboards>) {
     shell.read_with(cx, |s, _| {
         let questions = Entity::clone(&s.questions.view);
         (questions, Entity::clone(&s.dashboards.view))
@@ -56,7 +59,11 @@ pub(super) fn keep_drawn(
     cx.run_until_parked();
 }
 
-fn read(view: &Entity<Dashboards>, tiles: usize, cx: &mut VisualTestContext) -> Vec<(u32, usize)> {
+pub(super) fn read(
+    view: &Entity<Dashboards>,
+    tiles: usize,
+    cx: &mut VisualTestContext,
+) -> Vec<(u32, usize)> {
     until(cx, "the tiles", |cx| {
         view.read_with(cx, |view, _| {
             view.reads().is_some_and(|(_, rows)| rows.len() == tiles)
@@ -89,7 +96,7 @@ fn drag(selector: &'static str, by: (f32, f32), cx: &mut VisualTestContext) {
 }
 
 /// "New dashboard", from nothing.
-fn new_blank(cx: &mut VisualTestContext) {
+pub(super) fn new_blank(cx: &mut VisualTestContext) {
     click("dashboard-new", cx);
     click("new-blank", cx);
 }

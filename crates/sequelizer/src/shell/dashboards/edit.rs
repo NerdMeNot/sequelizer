@@ -114,7 +114,13 @@ impl Dashboards {
             open.edit = Some(Box::new(Edit::of(open.board.clone()))); // what Discard goes back to
         }
         open.pop = None;
+        // Changing the dashboard is of what is kept.
+        let had = !std::mem::take(&mut open.changed).is_empty();
         self.focus.focus(window, cx);
+        if had {
+            self.redraw(cx);
+            self.read(cx);
+        }
         cx.notify();
     }
 
@@ -662,9 +668,7 @@ impl Dashboards {
             Some(id) => open
                 .board
                 .tile(id)
-                .and_then(|tile| {
-                    self.sheet_of((&open.board, &open.values, open.by), tile.shown()?, cx)
-                })
+                .and_then(|tile| self.sheet_on(open, tile.id, cx))
                 .and_then(|sheet| {
                     let blank = sheet.blank(name)?;
                     Some((blank.clone(), sheet.value(blank)))

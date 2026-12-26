@@ -475,7 +475,7 @@ impl Dashboards {
         palette: &Palette,
         cx: &Context<Self>,
     ) -> Option<Div> {
-        let sheet = self.sheet_of((&open.board, &open.values, open.by), shown, cx)?;
+        let sheet = self.sheet_of((&open.board, &open.values, open.by), shown, None, cx)?;
         // Its own: what a filter over a column adds is the dashboard's.
         let asks = self.asks_of(shown.question)?;
         let blanks: Vec<&Blank> = asks.blanks.iter().filter(|b| b.changes).collect();

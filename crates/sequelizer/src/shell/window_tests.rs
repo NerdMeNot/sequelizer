@@ -19,6 +19,7 @@ mod offline;
 mod optimise;
 mod questions;
 mod reader;
+mod reshape;
 mod why;
 
 use super::sections::Section;

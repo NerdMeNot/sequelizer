@@ -53,11 +53,11 @@ impl Dashboards {
         };
         // Another filter's value is on its way: what is shown isn't what
         // is asked any more.
-        let asked = self.asked_by(open, shown, cx)?.ok();
+        let asked = self.asked_by(open, tile, cx)?.ok();
         if answer.asked.is_none() || asked != answer.asked {
             return None;
         }
-        let sheet = self.sheet_of((&open.board, &open.values, open.by), shown, cx)?;
+        let sheet = self.sheet_on(open, tile, cx)?;
         let name = self.name_of(shown, cx);
         let to = Asking {
             name: &name,
@@ -175,7 +175,7 @@ impl Dashboards {
         let shown = open.board.tile(tile)?.shown()?;
         Some(Closer {
             name: self.name_of(shown, cx),
-            sheet: self.sheet_of((&open.board, &open.values, open.by), shown, cx)?,
+            sheet: self.sheet_on(open, tile, cx)?,
             drawn: true,
             why: None,
         })

@@ -19,6 +19,7 @@ use super::sheet::Sheet;
 use super::{Faster, KeptFrom, Questions, QuestionsEvent};
 use crate::assets::Icon;
 use crate::charts::events;
+use crate::shell::assistant::Assistant;
 use crate::shell::table::TableView;
 use crate::shell::{ObjectTab, Pending, Shell, came};
 use crate::theme::Palette;
@@ -45,11 +46,15 @@ pub(in crate::shell) struct QuestionsHold {
 }
 
 impl QuestionsHold {
-    pub(in crate::shell) fn new(window: &Window, cx: &mut Context<Shell>) -> Self {
+    pub(in crate::shell) fn new(
+        assistant: &Entity<Assistant>,
+        window: &Window,
+        cx: &mut Context<Shell>,
+    ) -> Self {
         let reader = reader::reader(cx);
         // An entity handle is a cheap reference.
         let shared = reader.clone();
-        let view = cx.new(|cx| Questions::new(shared, cx));
+        let view = cx.new(|cx| Questions::new(shared, assistant.downgrade(), cx));
         let events = cx.subscribe_in(&view, window, Shell::on_questions);
         Self {
             view,

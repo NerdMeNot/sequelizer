@@ -100,7 +100,9 @@ impl Dashboards {
                     self.top(open, tile, name, window, palette, cx)
                 }
             });
-        let chip = self.listens(open, tile, window, palette, cx);
+        let chip = self
+            .listens(open, tile, window, palette, cx)
+            .or_else(|| self.changed_strip(open, id, palette, cx));
         // A low tile has no room for a line of its own: beside the figure.
         let low = spot.h <= 2;
         let chipped = if chip.is_some() && !low {
@@ -216,7 +218,10 @@ impl Dashboards {
                             })),
                     )
                     .children(self.pop(
-                        |pop| matches!(pop, Pop::Menu(tile) if *tile == id),
+                        |pop| match pop {
+                            Pop::Menu(tile) | Pop::Reshape { tile, .. } => *tile == id,
+                            _ => false,
+                        },
                         window,
                         palette,
                         cx,

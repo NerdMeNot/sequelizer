@@ -6,7 +6,7 @@
 //! `put:<question>`, `heading`, `text`, `edit`, `pick:<tile>`,
 //! `move:<tile>=<x>,<y>,<w>,<h>`, `gear:<tile>`, `swap:<tile>`, `filters`, `filter:<name>`, `add`,
 //! `on:<schema.table.column>` (a new filter on it), `date`,
-//! `menu:<tile>`, `mark:<tile>=<n>[,<part>]` (a press on its answer),
+//! `menu:<tile>`, `change:<tile>=<words>` (asked of the answers model), `mark:<tile>=<n>[,<part>]` (a press on its answer),
 //! `offer:<group>,<nth>` (what it offers), `value:<filter>`, `set:<filter>=<value>[,<value>…]`, `by:<span>`, `more`,
 //! `full` (without the Mac's full screen), `every:<minutes>`,
 //! `tab:<name>` (shows that page, or makes it), `undo` and `done`, which writes the store.
@@ -54,6 +54,21 @@ impl Dashboards {
                 view.dev_take(what, of, window, cx);
                 cx.notify();
             });
+        }
+    }
+
+    /// `3=by airline`: says that of the tile, as its box does.
+    fn dev_change(&mut self, of: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((id, said)) = of.split_once('=') else {
+            return;
+        };
+        let Ok(id) = id.parse() else {
+            return;
+        };
+        self.reshape_tile(id, window, cx);
+        let pop = self.open.as_ref().and_then(|open| open.pop.as_ref());
+        if let Some(Pop::Reshape { words, .. }) = pop {
+            words.update(cx, |words, cx| words.dev_say(said, cx));
         }
     }
 
@@ -126,6 +141,7 @@ impl Dashboards {
             "add" => self.open_add(window, cx),
             "on" => self.add_filter_on(of, window, cx),
             "date" => self.add_filter(None, Accepts::Date, window, cx),
+            "change" => self.dev_change(of, window, cx),
             "menu" => {
                 if let Some(id) = tile {
                     self.dev_pop(Pop::Menu(id));

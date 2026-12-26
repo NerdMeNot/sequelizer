@@ -179,6 +179,8 @@ impl Dashboards {
         // An id is given again: no answer outlives its tile.
         open.answers
             .retain(|answer| board.tile(answer.tile).is_some());
+        open.changed
+            .retain(|change| board.tile(change.tile).is_some());
         open.board = board;
         open.saving += 1;
         self.keep(

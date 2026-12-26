@@ -421,6 +421,14 @@ impl Dashboards {
 
     // ---- The small panels ----
 
+    /// Closes the box an answer is changed in, stopping what it asks.
+    pub(in crate::shell) fn stop_reshaping(&mut self, cx: &mut Context<Self>) {
+        let pop = self.open.as_ref().and_then(|open| open.pop.as_ref());
+        if matches!(pop, Some(Pop::Reshape { .. })) {
+            self.close_pop(cx);
+        }
+    }
+
     pub(super) fn close_pop(&mut self, cx: &mut Context<Self>) {
         if let Some(open) = &mut self.open {
             open.pop = None;
@@ -450,6 +458,7 @@ impl Dashboards {
             }
             Pop::More => Self::more_menu(open, palette, cx),
             Pop::Tab(tab) => Self::tab_menu(open, *tab, palette, cx),
+            Pop::Reshape { words, .. } => Entity::clone(words).into_any_element(),
             Pop::Offers(_, _, offers) => offers_panel(offers, palette, cx, Self::take_offer),
         };
         let at = match &open.pop {
@@ -478,7 +487,7 @@ impl Dashboards {
     ) -> Option<AnyElement> {
         let shown = open.board.tile(tile)?.shown()?;
         let question = shown.question;
-        let sql = self.asked_by(open, shown, cx)?.ok().map(|(sql, _)| sql);
+        let sql = self.asked_by(open, tile, cx)?.ok().map(|(sql, _)| sql);
         let called = SharedString::from(self.name_of(shown, cx));
         let took = open.answer(tile).and_then(|answer| match &answer.answer {
             Answer::Read(read) => Some(read.took),
@@ -500,6 +509,21 @@ impl Dashboards {
                                 // The menu may be pressed again.
                                 cx.emit(DashboardsEvent::Ask(about.clone()));
                             })),
+                    )
+                    .child(
+                        menu_row(
+                            "tile-change",
+                            "Change it in words\u{2026}",
+                            None,
+                            true,
+                            palette,
+                        )
+                        .debug_selector(|| "tile-change".to_owned())
+                        .on_click(cx.listener(
+                            move |view, _, window, cx| {
+                                view.reshape_tile(tile, window, cx);
+                            },
+                        )),
                     )
                 })
                 .child(

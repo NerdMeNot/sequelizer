@@ -21,6 +21,7 @@ mod member;
 pub mod narrow;
 mod put_back;
 mod repeats;
+pub mod reshape;
 mod scope;
 mod split;
 mod typed;

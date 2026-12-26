@@ -756,6 +756,7 @@ pub(super) fn turn_view(
         .flex()
         .flex_col()
         .gap(px(S2))
+        .map(|d| assistant.set_apart(d, this, (index, turn), palette))
         .children(
             turn.about
                 .as_ref()

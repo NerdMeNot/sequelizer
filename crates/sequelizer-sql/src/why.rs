@@ -170,6 +170,8 @@ pub struct Stretches {
     pub before: (Day, Day),
     /// The one it is isn't over: both are cut to as many days.
     pub so_far: bool,
+    /// How many stretches `before` is.
+    pub many: i32,
 }
 
 /// What a stretch is held against.
@@ -181,7 +183,24 @@ pub enum Against {
     /// The same one a year earlier; of days, the same weekday a week
     /// earlier.
     Longer,
+    /// A usual one: as many of those before it as are known, averaged.
+    Usual,
 }
+
+/// How many of the stretches before make a usual one: whole weeks of days,
+/// so its weekdays are all there; `None` where there are never enough.
+const fn usual(step: Step) -> Option<i32> {
+    match step {
+        Step::Day => Some(28),
+        Step::Week => Some(8),
+        Step::Month => Some(6),
+        Step::Quarter => Some(4),
+        Step::Hour | Step::Year => None,
+    }
+}
+
+/// The fewest that make one.
+const FEWEST: i32 = 3;
 
 /// The first day after the stretch of `step` that `from` starts.
 fn end_of(step: Step, from: Day, times: i32) -> Option<Day> {
@@ -207,6 +226,7 @@ impl Stretches {
             // Weeks keep their weekdays.
             (Against::Longer, Step::Week) => from.plus_days(-364),
             (Against::Longer, _) => from.plus_months(-12),
+            (Against::Usual, _) => return None,
         };
         let so_far = until > today;
         let whole = (before, end_of(step, before, 1)?);
@@ -215,6 +235,7 @@ impl Stretches {
                 now: (from, until),
                 before: whole,
                 so_far,
+                many: 1,
             });
         }
         // Today isn't over either.
@@ -223,6 +244,26 @@ impl Stretches {
             now: (from, today),
             before: (before, before.plus_days(days).min(whole.1)),
             so_far,
+            many: 1,
+        })
+    }
+
+    /// The stretch of `step` from `from`, against a usual one of those
+    /// before it, `first` the first known; `None` where too few are, or it
+    /// isn't over.
+    #[must_use]
+    pub fn against_usual(step: Step, from: Day, first: Day, today: Day) -> Option<Self> {
+        let until = end_of(step, from, 1).filter(|until| *until <= today)?;
+        let known = (FEWEST..=usual(step)?).rev();
+        // Of days, whole weeks where there is one.
+        let known = known.filter(|many| step != Step::Day || *many < 7 || many % 7 == 0);
+        let mut known = known.filter_map(|many| Some((many, end_of(step, from, -many)?)));
+        let (many, begins) = known.find(|(_, begins)| *begins >= first)?;
+        Some(Self {
+            now: (from, until),
+            before: (begins, from),
+            so_far: false,
+            many,
         })
     }
 
@@ -460,6 +501,34 @@ mod tests {
         assert_eq!(march.before.1, day("2026-03-01"));
         let year = of(Step::Quarter, "2026-07-01", Against::Longer).unwrap();
         assert_eq!(year.before, (day("2025-07-01"), day("2025-10-01")));
+        let usual = |step, from, first| {
+            let two = Stretches::against_usual(step, day(from), day(first), today)?;
+            Some((two.many, two.before.0.iso()))
+        };
+        let many = |many, day: &str| Some((many, day.to_owned()));
+        assert_eq!(
+            usual(Step::Day, "2026-12-08", "2026-01-01"),
+            many(28, "2026-11-10")
+        );
+        assert_eq!(
+            usual(Step::Day, "2026-12-15", "2026-12-01"),
+            many(14, "2026-12-01"),
+            "whole weeks"
+        );
+        assert_eq!(
+            usual(Step::Month, "2026-05-01", "2026-01-01"),
+            many(4, "2026-01-01")
+        );
+        assert_eq!(
+            usual(Step::Month, "2026-03-01", "2026-01-01"),
+            None,
+            "too few"
+        );
+        assert_eq!(
+            usual(Step::Month, "2026-12-01", "2026-01-01"),
+            None,
+            "not over"
+        );
         // Begun today, there is nothing to hold against anything.
         assert_eq!(of(Step::Day, "2026-12-26", Against::Before), None);
         assert_eq!(of(Step::Hour, "2026-12-01", Against::Before), None);

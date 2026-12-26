@@ -89,6 +89,7 @@ impl Assistant {
         let mut turn = Turn::new(self.asked, &question);
         turn.again.kept_as = old.again.kept_as;
         turn.about.clone_from(&old.about); // a cheap reference
+        turn.aside = old.aside;
         turn.own = match words {
             Some(words) => self.typed(words),
             None => old.own.clone(), // a cheap reference
@@ -121,11 +122,12 @@ impl Assistant {
         let others = std::mem::take(&mut turn.again.others);
         let from = turn.again.place;
         let shown = std::mem::replace(turn, Turn::new(0, ""));
-        let (told, kept_as) = (shown.again.told, shown.again.kept_as);
+        let (told, kept_as, aside) = (shown.again.told, shown.again.kept_as, shown.aside);
         let Some(mut next) = reorder(shown, others, from, to) else {
             return;
         };
         next.again.kept_as = kept_as;
+        next.aside = aside;
         if let Some(conversation) = &mut self.conversation {
             if told {
                 conversation.forget_last();

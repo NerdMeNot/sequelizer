@@ -141,6 +141,8 @@ pub struct ThreadTurn {
     pub cost_usd: Option<f64>,
     pub query: Option<ThreadQuery>,
     pub about: Option<ThreadAbout>,
+    /// Asked on the side: what is asked after it doesn't go on from it.
+    pub aside: bool,
 }
 
 /// A thread as the list of recent ones shows it.
@@ -171,8 +173,8 @@ impl Store {
         let tx = self.db.transaction()?;
         tx.prepare(
             "INSERT INTO thread_turn (thread, question, answer, model, input_tokens, output_tokens, cost_usd,
-                                      sql, name, whose, read_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                                      sql, name, whose, read_at, aside)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         )?
         .execute(params![
             thread,
@@ -186,6 +188,7 @@ impl Store {
             turn.query.as_ref().map(|query| &*query.name),
             turn.query.as_ref().map(|query| query.whose.key()),
             read_at(turn),
+            turn.aside,
         ])?;
         let id = tx.last_insert_rowid();
         add_steps(&tx, id, turn)?;
@@ -203,7 +206,7 @@ impl Store {
             .prepare(
                 "UPDATE thread_turn SET question = ?2, answer = ?3, model = ?4,
                  input_tokens = ?5, output_tokens = ?6, cost_usd = ?7,
-                 sql = ?8, name = ?9, whose = ?10, read_at = ?11 WHERE id = ?1",
+                 sql = ?8, name = ?9, whose = ?10, read_at = ?11, aside = ?12 WHERE id = ?1",
             )?
             .execute(params![
                 id,
@@ -217,6 +220,7 @@ impl Store {
                 turn.query.as_ref().map(|query| &*query.name),
                 turn.query.as_ref().map(|query| query.whose.key()),
                 read_at(turn),
+                turn.aside,
             ])?;
         if changed == 0 {
             return Ok(false);
@@ -249,6 +253,32 @@ impl Store {
             })
         })?;
         rows.map(|row| Ok(row?)).collect()
+    }
+
+    /// The threads of `scope` where every one of `words` is somewhere: in
+    /// its name, a question, an answer or a query.
+    pub fn threads_saying(&self, scope: Scope<'_>, words: &[String]) -> Result<Vec<i64>> {
+        /// Past these a search is no narrower.
+        const WORDS: usize = 8;
+        let said = "AND (t.title LIKE ? ESCAPE '\\' OR EXISTS (
+                        SELECT 1 FROM thread_turn u WHERE u.thread = t.id AND (
+                            u.question LIKE ? ESCAPE '\\' OR u.answer LIKE ? ESCAPE '\\'
+                            OR u.name LIKE ? ESCAPE '\\' OR u.sql LIKE ? ESCAPE '\\')))";
+        let words = words.get(..WORDS).unwrap_or(words);
+        let like = words.iter().map(|word| {
+            let plain = word.replace('\\', "\\\\");
+            format!("%{}%", plain.replace('%', "\\%").replace('_', "\\_"))
+        });
+        let held = [scope.connection.to_owned(), scope.database.to_owned()];
+        let held = held
+            .into_iter()
+            .chain(like.flat_map(|word| std::iter::repeat_n(word, 5)));
+        let mut found = self.db.prepare(&format!(
+            "SELECT t.id FROM thread t WHERE t.connection = ? AND t.database = ? {}",
+            said.repeat(words.len())
+        ))?;
+        let found = found.query_map(rusqlite::params_from_iter(held), |row| row.get(0))?;
+        Ok(found.collect::<rusqlite::Result<_>>()?)
     }
 
     /// The newest questions of `scope` that opened a conversation and were
@@ -284,7 +314,7 @@ impl Store {
     pub fn thread_rows(&self, thread: i64) -> Result<Vec<(i64, ThreadTurn)>> {
         let mut turns = self.db.prepare(
             "SELECT id, question, answer, model, input_tokens, output_tokens, cost_usd,
-                    sql, name, whose, read_at
+                    sql, name, whose, read_at, aside
              FROM thread_turn WHERE thread = ?1 ORDER BY id",
         )?;
         let mut abouts = self.db.prepare(
@@ -325,6 +355,7 @@ impl Store {
                     cost_usd: r.get(6)?,
                     query: None,
                     about: None,
+                    aside: r.get(11)?,
                 },
             ))
         })?;

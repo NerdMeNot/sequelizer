@@ -612,6 +612,7 @@ impl Questions {
                     }),
             )
             .child(drawn)
+            .children(Self::outlier_line(open, read, palette, cx))
             .children(open.why.as_ref().map(|(why, _)| why.clone())) // a handle
             .child(
                 div()

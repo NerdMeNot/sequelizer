@@ -87,6 +87,17 @@ pub(in crate::shell) struct Offers {
     pub groups: Vec<Vec<Offer>>,
 }
 
+impl Offers {
+    /// What asks why it changed, where that is offered.
+    pub(in crate::shell) fn why(self) -> Option<WhyAsked> {
+        let mut offers = self.groups.into_iter().flatten();
+        offers.find_map(|offer| match offer.does {
+            Does::Why(asked) => Some(*asked),
+            _ => None,
+        })
+    }
+}
+
 /// A share as people say one: "36%", "0.4%".
 fn percent(part: f64) -> String {
     if part > 0. && part < 1. {
@@ -325,10 +336,13 @@ impl Looked<'_> {
             let mut so_far = false;
             within = Stretches::of(step, from, Against::Before, today())
                 .map(|two| (two.now.0, two.now.1.plus_days(-1)));
-            let others = [Against::Before, Against::Longer]
+            let others = [Against::Before, Against::Longer, Against::Usual]
                 .into_iter()
                 .filter_map(|against| {
-                    let two = Stretches::of(step, from, against, today())?;
+                    let two = match against {
+                        Against::Usual => Stretches::against_usual(step, from, first, today()),
+                        _ => Stretches::of(step, from, against, today()),
+                    }?;
                     if two.before.0 < first {
                         return None;
                     }
@@ -337,9 +351,10 @@ impl Looked<'_> {
                     let sql = write(dialect, figure, side(two.now), side(two.before), &ways)?;
                     Some(Other {
                         against,
-                        said: moment_said(&day, Some(step)),
+                        said: against_said(against, step, (&day, two.many)),
                         sql: asked(sql)?,
-                        days: Some(two.days()),
+                        days: (against != Against::Usual).then(|| two.days()),
+                        many: two.many,
                     })
                 });
             let others: Vec<Other> = others.collect();
@@ -358,6 +373,7 @@ impl Looked<'_> {
                 said: earlier.said.clone(),
                 sql: asked(sql)?,
                 days: earlier.days,
+                many: 1,
             };
             (earlier.now.clone(), false, vec![other])
         };
@@ -788,6 +804,15 @@ const fn finer(step: Step, whole_days: bool) -> &'static [Step] {
 
 /// A value as a menu says it: a moment by the stretch it starts, a number
 /// with its thousands apart, a long text by its start.
+/// What a stretch is held against: "1 Mar 2013", or "the usual day (28
+/// before it)".
+fn against_said(against: Against, step: Step, (day, many): (&str, i32)) -> String {
+    match against {
+        Against::Usual => format!("the usual {} ({many} before it)", step.word()),
+        _ => moment_said(day, Some(step)),
+    }
+}
+
 fn moment_said(value: &str, step: Option<Step>) -> String {
     let day = value.get(..10).and_then(|day| Day::said(day, today()));
     let (Some(step), Some(day)) = (step, day) else {

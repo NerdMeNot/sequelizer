@@ -101,6 +101,21 @@ impl Stretches {
         Some((self.begins(at)?, next.plus_days(-1)))
     }
 
+    /// What the `at`th is called: "8 Feb 2013", "February 2013".
+    #[must_use]
+    pub fn called(&self, at: usize) -> Option<String> {
+        let (from, last) = self.days(at)?;
+        let year = from.year;
+        Some(match last.days_since(from) {
+            0 => format!("{} {year}", from.short()),
+            1..=6 => format!("the week of {} {year}", from.short()),
+            27..=30 => format!("{} {year}", from.month_name()),
+            89..=91 => format!("Q{} {year}", (from.month - 1) / 3 + 1),
+            364..=365 => year.to_string(),
+            _ => format!("the days from {} {year}", from.short()),
+        })
+    }
+
     /// Those that hold any of the days from `from` to `last`.
     #[must_use]
     pub fn marks(&self, from: Day, last: Day) -> Option<std::ops::Range<usize>> {
@@ -742,6 +757,8 @@ mod tests {
         assert_eq!(days.marks(day("2026-10-02"), day("2026-10-31")), Some(1..4));
         assert_eq!(days.marks(day("2026-11-01"), day("2026-11-30")), None);
         assert_eq!(days.marks(day("2026-09-01"), day("2026-09-30")), None);
+        assert_eq!(months.called(0).as_deref(), Some("January 2026"));
+        assert_eq!(days.called(0).as_deref(), Some("1 Oct 2026"));
         assert_eq!(months.days(0), Some((day("2026-01-01"), day("2026-01-31"))));
         // One that began before what is shown, and isn't over in it.
         let (from, last) = months.span(day("2025-06-01"), day("2027-01-01")).unwrap();

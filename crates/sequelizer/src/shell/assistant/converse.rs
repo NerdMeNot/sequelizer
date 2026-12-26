@@ -11,6 +11,7 @@
 //! conversation begins from.
 
 mod add;
+mod find;
 mod start;
 
 use gpui::{
@@ -64,7 +65,15 @@ pub enum ConverseEvent {
     Access(AiAccess),
 }
 
-actions!(converse, [EarlierQuestion, LaterQuestion]);
+actions!(
+    converse,
+    [
+        EarlierQuestion,
+        LaterQuestion,
+        AskOnTheSide,
+        FindInConversation
+    ]
+);
 
 const CONTEXT: &str = "Converse";
 
@@ -72,6 +81,8 @@ pub fn bind_keys(cx: &mut gpui::App) {
     cx.bind_keys([
         KeyBinding::new("alt-up", EarlierQuestion, Some(CONTEXT)),
         KeyBinding::new("alt-down", LaterQuestion, Some(CONTEXT)),
+        KeyBinding::new("ctrl-enter", AskOnTheSide, Some(CONTEXT)),
+        KeyBinding::new("cmd-f", FindInConversation, Some(CONTEXT)),
     ]);
 }
 
@@ -90,6 +101,8 @@ pub struct ConverseView {
     /// The tables added to the next question, `schema.table`.
     attached: Vec<Box<str>>,
     finding: Option<Finding>,
+    /// What is looked for in the conversation shown.
+    looking: Option<find::Looking>,
     /// A saved question being read, to be what the next is about.
     adding: Option<Task<()>>,
     /// Where questions and tiles are found.
@@ -186,6 +199,7 @@ impl ConverseView {
             newest: None,
             attached: Vec::new(),
             finding: None,
+            looking: None,
             adding: None,
             questions,
             dashboards,
@@ -327,7 +341,10 @@ impl ConverseView {
                     .turns
                     .get(index)
                     .map(|turn| turn_view(assistant, &this, index, turn, palette, true, runnable));
+                let found = view.is_found(index);
                 column(READING)
+                    // Its place in the margin is where it was found.
+                    .when(found, |d| d.relative().child(find::found_mark(palette)))
                     .pt(px(if index == 0 { S4 } else { 0. }))
                     .pb(px(if index == last { S4 } else { 32. }))
                     .children(row)
@@ -385,6 +402,34 @@ impl ConverseView {
                 )
             }),
         )
+    }
+
+    /// The conversation over the question box, or what to begin from.
+    fn page(&self, rows: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        if rows == 0 {
+            return self.beginning(window, cx);
+        }
+        let composer = self.composer(window, cx);
+        // Over the list, not in it: a long conversation opens at its end.
+        let began = self.began(cx);
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .children(
+                began.map(|began| centred(column(READING).py(px(S3)).child(began)).flex_none()),
+            )
+            .children(self.looking_bar(cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .child(self.conversation(cx))
+                    .when(!self.following, |d| d.child(Self::jump(cx))),
+            )
+            .child(centred(column(READING).pt(px(S2)).pb(px(S4)).child(composer)).flex_none())
+            .into_any_element()
     }
 
     /// The question box, and what goes with it.
@@ -466,14 +511,17 @@ impl ConverseView {
             "Ask a follow-up, or type SQL"
         };
         input.update(cx, |field, cx| field.set_placeholder(asks, cx));
-        let send = self
-            .assistant
-            .update(cx, |assistant, cx| assistant.send(palette, cx));
+        let (aside, send) = self.assistant.update(cx, |assistant, cx| {
+            (
+                assistant.aside_button(palette, cx),
+                assistant.send(palette, cx),
+            )
+        });
         div().flex().flex_col().gap(px(TIGHT)).child(above).child(
             composer_frame(focused, palette)
                 .children(chips.map(|chips| chips.px(px(S3)).pt(px(S2))))
                 .child(div().px(px(S3)).pt(px(S2)).pb(px(S1)).child(input))
-                .child(foot.child(send)),
+                .child(foot.children(aside).child(send)),
         )
     }
 
@@ -808,31 +856,9 @@ impl Render for ConverseView {
             self.list.reset(rows);
             self.list.set_follow_mode(FollowMode::Tail);
             self.following = true;
+            self.look_again(window, cx);
         }
-        let page = if rows == 0 {
-            self.beginning(window, cx)
-        } else {
-            let composer = self.composer(window, cx);
-            // Over the list, not in it: a long conversation opens at its end.
-            let began = self.began(cx);
-            div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .children(
-                    began.map(|began| centred(column(READING).py(px(S3)).child(began)).flex_none()),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .relative()
-                        .child(self.conversation(cx))
-                        .when(!self.following, |d| d.child(Self::jump(cx))),
-                )
-                .child(centred(column(READING).pt(px(S2)).pb(px(S4)).child(composer)).flex_none())
-                .into_any_element()
-        };
+        let page = self.page(rows, window, cx);
         self.dev_controls(window, cx);
         self.dev_add(window, cx);
         if std::mem::take(&mut self.refocus) {
@@ -852,6 +878,12 @@ impl Render for ConverseView {
             .key_context(CONTEXT)
             .on_action(cx.listener(|view, _: &EarlierQuestion, _, cx| view.step(false, cx)))
             .on_action(cx.listener(|view, _: &LaterQuestion, _, cx| view.step(true, cx)))
+            .on_action(cx.listener(|view, _: &AskOnTheSide, _, cx| {
+                view.assistant.update(cx, Assistant::submit_aside);
+            }))
+            .on_action(cx.listener(|view, _: &FindInConversation, window, cx| {
+                view.look("", window, cx);
+            }))
             .track_focus(&self.root)
             .relative()
             .size_full()
@@ -864,7 +896,11 @@ impl Render for ConverseView {
             }))
             .text_color(rgb(palette.work_text))
             .body()
-            .capture_key_down(cx.listener(|view, event, _, cx| {
+            .capture_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" && view.stop_looking(cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 view.assistant.update(cx, |a, cx| a.esc_offers(event, cx));
             }))
             .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, _, cx| {

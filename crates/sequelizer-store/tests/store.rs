@@ -1162,6 +1162,7 @@ fn questions_answered_before_can_be_asked_again() {
             read_at: Some(at),
         }),
         about: None,
+        aside: false,
     };
     let keep = |store: &mut Store, turns: &[ThreadTurn]| {
         let thread = store.start_thread(PROD, "Late", at).unwrap();
@@ -1220,6 +1221,32 @@ fn questions_answered_before_can_be_asked_again() {
 }
 
 #[test]
+fn a_thread_is_named_and_pinned() {
+    let store = Store::open_in_memory().unwrap();
+    let at = SystemTime::UNIX_EPOCH + Duration::from_hours(500_000);
+    let first = store
+        .start_thread(PROD, "Why are orders slow?", at)
+        .unwrap();
+    // Named by the person; a blank name is no name.
+    assert!(store.rename_thread(first, "  Slow orders ").unwrap());
+    assert!(!store.rename_thread(first, "  ").unwrap());
+    assert_eq!(&*store.threads(PROD, 10).unwrap()[0].title, "Slow orders");
+    assert!(!store.rename_thread(i64::MAX, "Nobody's").unwrap());
+
+    // Pinned, it stays over newer ones until it is let go.
+    let newer = store.start_thread(PROD, "And customers?", at).unwrap();
+    let order = |store: &Store| -> Vec<(i64, bool)> {
+        let listed = store.threads(PROD, 10).unwrap();
+        listed.iter().map(|t| (t.id, t.pinned)).collect()
+    };
+    assert_eq!(order(&store), [(newer, false), (first, false)]);
+    assert!(store.pin_thread(first, true).unwrap());
+    assert_eq!(order(&store), [(first, true), (newer, false)]);
+    assert!(store.pin_thread(first, false).unwrap());
+    assert_eq!(order(&store), [(newer, false), (first, false)]);
+}
+
+#[test]
 fn a_thread_keeps_its_turns_and_steps_and_is_forgotten_whole() {
     use sequelizer_store::{
         AboutFrom, StepKind, ThreadAbout, ThreadQuery, ThreadStep, ThreadTurn, Whose,
@@ -1272,6 +1299,7 @@ fn a_thread_keeps_its_turns_and_steps_and_is_forgotten_whole() {
             on: "Returns".into(),
             since: Some("since 22 Oct 2026".into()),
         }),
+        aside: false,
     };
     let kept = store.add_thread_turn(first, &turn).unwrap();
     let again = ThreadTurn {
@@ -1306,25 +1334,6 @@ fn a_thread_keeps_its_turns_and_steps_and_is_forgotten_whole() {
     assert!(store.replace_thread_turn(kept, &retried).unwrap());
     assert_eq!(store.thread(first).unwrap(), vec![retried, again]);
     assert!(!store.replace_thread_turn(i64::MAX, &turn).unwrap());
-
-    // Named by the person; a blank name is no name.
-    assert!(store.rename_thread(first, "  Slow orders ").unwrap());
-    assert!(!store.rename_thread(first, "  ").unwrap());
-    assert_eq!(&*store.threads(PROD, 10).unwrap()[0].title, "Slow orders");
-    assert!(!store.rename_thread(i64::MAX, "Nobody's").unwrap());
-
-    // Pinned, it stays over newer ones until it is let go.
-    let newer = store.start_thread(PROD, "And customers?", at).unwrap();
-    let order = |store: &Store| -> Vec<(i64, bool)> {
-        let listed = store.threads(PROD, 10).unwrap();
-        listed.iter().map(|t| (t.id, t.pinned)).collect()
-    };
-    assert_eq!(order(&store), [(newer, false), (first, false)]);
-    assert!(store.pin_thread(first, true).unwrap());
-    assert_eq!(order(&store), [(first, true), (newer, false)]);
-    assert!(store.pin_thread(first, false).unwrap());
-    assert_eq!(order(&store), [(newer, false), (first, false)]);
-    assert!(store.forget_thread(newer).unwrap());
 
     assert!(store.forget_thread(first).unwrap());
     assert_eq!(store.thread(first).unwrap().len(), 0);
@@ -2357,4 +2366,52 @@ fn a_lake_keeps_where_it_is_with_its_connection() {
     assert_eq!(kept(&store).lake.as_ref(), Some(&in_a_file));
     store.save_connection(Some(id), &settings(None)).unwrap();
     assert_eq!(kept(&store).lake, None);
+}
+
+#[test]
+fn conversations_are_found_by_what_was_said() {
+    use sequelizer_store::{ThreadQuery, ThreadTurn, Whose};
+
+    let mut store = Store::open_in_memory().unwrap();
+    let ours = Scope {
+        connection: "c",
+        database: "d",
+    };
+    let turn = |question: &str, answer: &str, sql: &str| ThreadTurn {
+        question: question.into(),
+        steps: Vec::new(),
+        answer: answer.into(),
+        model: "".into(),
+        input_tokens: None,
+        output_tokens: None,
+        cost_usd: None,
+        query: Some(ThreadQuery {
+            sql: sql.into(),
+            name: "Sales".into(),
+            whose: Whose::Written,
+            read_at: None,
+        }),
+        about: None,
+        aside: true,
+    };
+    let at = SystemTime::UNIX_EPOCH;
+    let first = store.start_thread(ours, "Sales in May", at).unwrap();
+    let second = store.start_thread(ours, "Refunds", at).unwrap();
+    let one = turn("How much?", "Up 100% on April.", "SELECT 1 FROM pay_ments");
+    store.add_thread_turn(first, &one).unwrap();
+    store
+        .add_thread_turn(second, &turn("Which?", "None.", "SELECT 2"))
+        .unwrap();
+    assert_eq!(store.thread(first).unwrap(), [one]);
+    let found = |words: &[&str]| {
+        let words: Vec<String> = words.iter().map(ToString::to_string).collect();
+        store.threads_saying(ours, &words).unwrap()
+    };
+    assert_eq!(found(&["may", "april"]), [first], "its name and an answer");
+    assert_eq!(found(&["select"]), [first, second]);
+    // As typed: neither is a wildcard.
+    assert_eq!(found(&["0%"]), [first]);
+    assert_eq!(found(&["y_m"]), [first]);
+    assert_eq!(found(&["n_ne"]), Vec::<i64>::new());
+    assert_eq!(found(&["may", "refunds"]), Vec::<i64>::new());
 }

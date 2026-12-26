@@ -111,7 +111,7 @@ pub use filters::bind_keys as bind_filter_keys;
 pub use finder::bind_keys as bind_finder_keys;
 pub use peek::bind_keys as bind_peek_keys;
 
-pub use assistant::converse::{EarlierQuestion, LaterQuestion};
+pub use assistant::converse::{AskOnTheSide, EarlierQuestion, FindInConversation, LaterQuestion};
 
 /// The explorer's actions, for the shortcuts window.
 pub mod explorer_actions {
@@ -2837,6 +2837,13 @@ impl Shell {
                         .assistant
                         .update(cx, |assistant, cx| assistant.open_thread(id, cx));
                     shell.converse_afresh(window, cx);
+                    let words = shell.conversations.read(cx).searched(id, cx);
+                    if let Some(words) = words {
+                        shell
+                            .converse
+                            .view
+                            .update(cx, |view, cx| view.look_in_next(&words, cx));
+                    }
                 }
                 // Go to anything finds them by name, and Questions says
                 // which one a question came from.

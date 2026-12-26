@@ -36,6 +36,7 @@ impl Turn {
             cost_usd: self.spend.cost_usd,
             query: self.kept_query(name),
             about: self.about.as_ref().map(|about| about.kept()),
+            aside: self.aside,
         }
     }
 
@@ -141,6 +142,7 @@ impl Turn {
             about: kept
                 .about
                 .map(|about| std::rc::Rc::new(About::from_kept(about))),
+            aside: kept.aside,
             described: None,
             told: None,
             against: None,
@@ -213,6 +215,11 @@ impl Assistant {
     /// The thread on disk the panel shows, once its first turn is kept.
     pub const fn thread(&self) -> Option<i64> {
         self.thread
+    }
+
+    /// A thread is being read, to be shown.
+    pub const fn is_opening(&self) -> bool {
+        self.opening.is_some()
     }
 
     /// The thread shown, or the one being read to be shown.
@@ -347,15 +354,21 @@ impl Assistant {
         let mut conversation = Conversation::new();
         self.confirm = None;
         let dialect = self.dialect();
+        // One asked on the side is gone on from only while it is the last.
+        let main = kept.iter().rposition(|(_, turn)| !turn.aside).unwrap_or(0);
         self.turns = kept
             .into_iter()
-            .map(|(row, turn)| {
+            .enumerate()
+            .map(|(at, (row, turn))| {
                 self.asked += 1;
                 // As it was told then: never a value of the person's SQL.
                 let answer = turn.answer.clone();
                 let mut turn = Turn::from_kept(self.asked, turn, dialect);
                 turn.again.kept_as = Some(row);
-                conversation.answered(turn.asks(), &answer);
+                if !turn.aside || at > main {
+                    conversation.answered(turn.asks(), &answer);
+                    turn.again.told = true;
+                }
                 turn
             })
             .collect();
@@ -423,6 +436,7 @@ mod tests {
             settled: None,
             noticed: None,
             about: None,
+            aside: true,
             own: None,
             described: None,
             told: None,
@@ -442,6 +456,7 @@ mod tests {
         );
         assert_eq!(back.spend.input_tokens, Some(10));
         assert_eq!(back.spend.cost_usd, Some(0.5));
+        assert!(back.aside);
         assert!(matches!(back.state, State::Done));
     }
 

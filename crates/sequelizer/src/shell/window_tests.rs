@@ -2895,6 +2895,7 @@ fn questions_asked_before_are_asked_again(cx: &mut TestAppContext) {
                         read_at: Some(at),
                     }),
                     about: None,
+                    aside: false,
                 };
                 store.add_thread_turn(thread, &turn).unwrap();
             }

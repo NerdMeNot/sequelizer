@@ -423,6 +423,7 @@ pub(super) fn answer(
             body.into_any_element()
         })
         .children(withheld)
+        .children(outlier(this, index, (asking, ran, shown), palette))
         .children(asking.changed.as_ref().map(|why| {
             // A handle on the view, which draws itself.
             div().px(px(S4)).pb(px(S3)).child(Entity::clone(why))
@@ -440,6 +441,25 @@ pub(super) fn answer(
                 answer_foot(this, (index, home), (asking, ran, shown), looks, palette)
             }
         })
+}
+
+/// What is far from the rest on the chart, and the press to say why.
+fn outlier(
+    this: &WeakEntity<Assistant>,
+    index: usize,
+    (asking, ran, shown): (&Asking, &Ran, Face),
+    palette: &Palette,
+) -> Option<Div> {
+    let ready = shown == Face::Chart && asking.phase == Phase::Done && asking.changed.is_none();
+    let (at, said) = ran.drawn.as_ref().filter(|_| ready)?.outlier()?;
+    let this = WeakEntity::clone(this);
+    let line =
+        crate::shell::why::outlier_line(("why-outlier", index), said, palette, move |_, cx| {
+            this.update(cx, |assistant, cx| assistant.ask_outlier(index, at, cx))
+                // The window closed meanwhile.
+                .ok();
+        });
+    Some(line.px(px(S4)).pb(px(S3)))
 }
 
 /// The rows drawn: one figure large, or the chart that suits them.

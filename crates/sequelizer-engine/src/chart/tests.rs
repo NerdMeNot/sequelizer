@@ -217,6 +217,21 @@ fn rows_that_fit_nothing_stay_a_table_whatever_is_asked() {
 }
 
 #[test]
+fn of_what_stands_out_the_farthest_is_asked_about() {
+    let values = [10., 11., 9., 60., 10., 12., 11., 9., 10., 40., 11., 10.].map(Some);
+    let look = Look::of(Chart::Columns);
+    assert_eq!(look.farthest(&values), Some((3, true)));
+    let low = [100., 101., 99., 10., 100., 102., 101., 99.].map(Some);
+    assert_eq!(look.farthest(&low), Some((3, false)));
+    assert_eq!(look.farthest(&[Some(1.), Some(9.)]), None);
+    let set = Look {
+        stands_above: Some(1.),
+        ..look
+    };
+    assert_eq!(set.farthest(&values), None, "the person said what does");
+}
+
+#[test]
 fn what_stands_out_is_what_was_set_or_what_is_far_from_the_rest() {
     let values: Vec<Option<f64>> = [41., 38., 44., 40., 43., 47., 96., 112., 58.]
         .map(Some)

@@ -81,6 +81,8 @@ pub struct Drawn {
     along: Option<Rc<Stretches>>,
     /// Each mark's figure over them, where there is one of each.
     figures: Rc<[SharedString]>,
+    /// The mark over time farthest from the rest, and whether above it.
+    outlier: Option<(usize, bool)>,
     /// The last stretch of time isn't over yet.
     so_far: bool,
     /// What a ranking's marks add up to, each a part of it.
@@ -151,8 +153,12 @@ impl Drawn {
             .flat_map(|one| &one.values)
             .map(|value| value.map_or_else(SharedString::default, |v| figure(v).into()))
             .collect();
+        let outlier = one
+            .filter(|_| along_time(chart))
+            .and_then(|one| look.farthest(&one.values));
         Self {
             figures,
+            outlier,
             headline: headline(&plot, chart, measure.as_deref(), &adds)
                 .filter(|_| !listed.cut)
                 .or_else(|| turned.as_ref()?.headline().map(SharedString::from)),
@@ -178,6 +184,20 @@ impl Drawn {
     /// The stretches of time its marks are, where they are.
     pub fn along_time(&self) -> Option<&Stretches> {
         self.along.as_deref()
+    }
+
+    /// The stretch of time far from the rest, and that it is, in words.
+    pub fn outlier(&self) -> Option<(usize, String)> {
+        let (at, above) = self.outlier?;
+        let called = self.along.as_ref()?.called(at)?;
+        let mut letters = called.chars();
+        let first = letters.next()?.to_uppercase();
+        let way = if above { "above" } else { "below" };
+        let said = self.figures.get(at)?;
+        Some((
+            at,
+            format!("{first}{} is far {way} the rest: {said}.", letters.as_str()),
+        ))
     }
 
     /// How many series it tells apart by colour.

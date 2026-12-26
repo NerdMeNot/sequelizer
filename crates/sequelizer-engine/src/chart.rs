@@ -920,6 +920,22 @@ impl Look {
             None => unusual(values),
         }
     }
+
+    /// Of the places that stand out by being far from the rest, the one
+    /// farthest from it, and whether it is above.
+    #[must_use]
+    pub fn farthest(&self, values: &[Option<f64>]) -> Option<(usize, bool)> {
+        if self.stands_above.is_some() {
+            return None;
+        }
+        let known: Vec<f64> = values.iter().flatten().copied().collect();
+        let middle = median(&known);
+        unusual(values)
+            .into_iter()
+            .filter_map(|at| Some((at, values.get(at).copied()?? - middle)))
+            .max_by(|(_, a), (_, b)| a.abs().total_cmp(&b.abs()))
+            .map(|(at, apart)| (at, apart > 0.))
+    }
 }
 
 /// The line typed as `60, usual` (or `60`): a value and its word.

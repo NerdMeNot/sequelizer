@@ -183,6 +183,40 @@ impl Questions {
         }
     }
 
+    /// Under the chart: what is far from the rest, and the press to say
+    /// why.
+    pub(super) fn outlier_line(
+        open: &Open,
+        read: &Read,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        if open.why.is_some() || open.reading.is_some() || !matches!(open.mode, Mode::Asked) {
+            return None;
+        }
+        let (at, said) = read.drawn.outlier()?;
+        let view = cx.weak_entity();
+        Some(why::outlier_line(
+            "why-outlier",
+            said,
+            palette,
+            move |_, cx| {
+                view.update(cx, |view, cx| {
+                    let offers = view.offers(Pressed::Mark { at, part: Some(0) }, cx);
+                    match offers.and_then(Offers::why) {
+                        Some(asked) => view.ask_why(asked.against_usual(), cx),
+                        None => {
+                            view.trouble("There is nothing before it to hold it against.".into());
+                        }
+                    }
+                    cx.notify();
+                })
+                // The window closed meanwhile.
+                .ok();
+            },
+        ))
+    }
+
     /// Why a figure of the answer changed, under it.
     fn ask_why(&mut self, asked: WhyAsked, cx: &mut Context<Self>) {
         let Some(open) = &mut self.open else {

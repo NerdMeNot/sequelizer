@@ -15,6 +15,7 @@
 
 pub mod about;
 mod again;
+mod aside;
 pub(super) mod ask;
 mod changed;
 pub(super) mod controls;
@@ -174,6 +175,7 @@ struct Queued {
     question: Box<str>,
     about: Option<Rc<About>>,
     own: Option<Rc<own::Own>>,
+    aside: bool,
 }
 
 /// One item of the "Looking at" tray.
@@ -433,6 +435,8 @@ pub(super) struct Turn {
     /// The query, question or tile it is about, when it was asked with
     /// one.
     about: Option<Rc<About>>,
+    /// Asked on the side: what is asked after it doesn't go on from it.
+    aside: bool,
     /// The person's own SQL, in place of a question.
     own: Option<Rc<own::Own>>,
     /// The description it asked for.
@@ -537,6 +541,7 @@ impl Turn {
             settled: None,
             noticed: None,
             about: None,
+            aside: false,
             described: None,
             told: None,
             against: None,
@@ -565,6 +570,8 @@ pub struct Assistant {
     queued: Option<Queued>,
     /// What the next question is about.
     about: Option<Rc<About>>,
+    /// It is asked on the side.
+    aside: bool,
     /// The menu open over an answer that was pressed.
     offered: Option<changed::Open>,
     /// The newest turn's id when the list was last kept in step.
@@ -680,6 +687,7 @@ impl Assistant {
             tables: Tables::Reading,
             queued: None,
             about: None,
+            aside: false,
             listed_newest: None,
             editing: None,
             tray: Vec::new(),
@@ -798,6 +806,7 @@ impl Assistant {
             question: question.into(),
             about: None,
             own: None,
+            aside: false,
         });
     }
 
@@ -1336,11 +1345,13 @@ impl Assistant {
         // Only Converse shows what it is about, so only there does it go.
         let about = self.about.take_if(|_| self.added);
         let question = question.into();
+        let aside = std::mem::take(&mut self.aside);
         self.ask_about(
             Queued {
                 question,
                 about,
                 own: None,
+                aside,
             },
             cx,
         )
@@ -1362,8 +1373,13 @@ impl Assistant {
         // Told from words only now: what waited was sent before the tables
         // it names were read.
         let own = queued.own.or_else(|| self.typed(&queued.question));
+        let aside = queued.aside && !self.turns.is_empty();
+        if !aside {
+            self.leave_asides();
+        }
         self.asked += 1;
         self.turns.push(Turn {
+            aside,
             // SQL is about itself.
             about: queued.about.filter(|_| own.is_none()),
             own,

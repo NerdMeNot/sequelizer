@@ -61,6 +61,11 @@ fn sections() -> [Section; 7] {
             vec![
                 ("The question before", Box::new(shell::EarlierQuestion)),
                 ("The question after", Box::new(shell::LaterQuestion)),
+                ("Ask on the side", Box::new(shell::AskOnTheSide)),
+                (
+                    "Find in the conversation",
+                    Box::new(shell::FindInConversation),
+                ),
             ],
         ),
         ("Editor", editing()),
@@ -139,6 +144,8 @@ pub fn is_ai(action: &dyn Action) -> bool {
         || action.is::<shell::NewConversation>()
         || action.is::<shell::EarlierQuestion>()
         || action.is::<shell::LaterQuestion>()
+        || action.is::<shell::AskOnTheSide>()
+        || action.is::<shell::FindInConversation>()
 }
 
 /// What ⌘K offers to do, by name: what makes sense from anywhere in a

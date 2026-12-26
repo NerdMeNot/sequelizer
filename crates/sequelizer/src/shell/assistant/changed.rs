@@ -248,13 +248,7 @@ impl Assistant {
         let figures = others.filter_map(|column| {
             self.offered_by(index, (asking, ran), Pressed::Cell { row, column })
         });
-        figures
-            .flat_map(|offers| offers.groups)
-            .flatten()
-            .find_map(|offer| match offer.does {
-                Does::Why(asked) => Some(*asked),
-                _ => None,
-            })
+        figures.into_iter().find_map(Offers::why)
     }
 
     /// The newest question asked why: shown under its rows, read as the
@@ -267,6 +261,21 @@ impl Assistant {
         let asked = ran.and_then(|ran| self.why_of_newest(ran));
         if let Some((asked, index)) = asked.zip(self.turns.len().checked_sub(1)) {
             self.ask_why(index, asked, cx);
+        }
+    }
+
+    /// Why the mark at `at` of the answer at `index` is far from the rest.
+    pub(super) fn ask_outlier(&mut self, index: usize, at: usize, cx: &mut Context<Self>) {
+        let offers = self.offers(index, Pressed::Mark { at, part: Some(0) });
+        if let Some(asked) = offers.and_then(Offers::why) {
+            self.ask_why(index, asked.against_usual(), cx);
+            return;
+        }
+        // Its query can't be told apart here: a question for the model.
+        let turn = self.turns.get(index);
+        let drawn = turn.and_then(|turn| turn.ask.as_ref()?.ran.as_ref()?.drawn.as_ref());
+        if let Some((_, said)) = drawn.and_then(|drawn| drawn.outlier()) {
+            self.compose(&format!("{said} Why?"), cx);
         }
     }
 

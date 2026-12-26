@@ -2,7 +2,8 @@
 //! database, the pinned ones first, then by day, read from Sequelizer's
 //! own file. A click opens one, to read and continue; its menu renames
 //! it, pins it, writes it to a Markdown file or deletes it. A search
-//! narrows the list by name.
+//! narrows the list by what was said in each: its name, a question, an
+//! answer or a query.
 
 use std::fmt::Write as _;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -56,6 +57,9 @@ pub struct ConversationList {
     search: Entity<TextField>,
     /// The search's words, lower-cased.
     words: Vec<String>,
+    /// The conversations that say them, once looked through.
+    saying: Vec<i64>,
+    looking: Option<Task<()>>,
     /// The conversation the assistant shows, marked in the list.
     shown: Option<i64>,
     loading: Option<Task<()>>,
@@ -89,6 +93,7 @@ impl ConversationList {
                     .split_whitespace()
                     .map(str::to_lowercase)
                     .collect();
+                list.look_through(cx);
                 list.regroup();
                 cx.notify();
             }
@@ -104,6 +109,8 @@ impl ConversationList {
             threads: Vec::new(),
             search,
             words: Vec::new(),
+            saying: Vec::new(),
+            looking: None,
             shown: None,
             loading: None,
             items: Vec::new(),
@@ -176,9 +183,64 @@ impl ConversationList {
         }));
     }
 
+    /// Finds the conversations that say the search's words; those of
+    /// before stay listed until then.
+    fn look_through(&mut self, cx: &Context<Self>) {
+        if self.words.is_empty() {
+            self.saying.clear();
+            self.looking = None;
+            return;
+        }
+        // The store's job owns its copies.
+        let (Some((connection, database)), words) = (self.scope.clone(), self.words.clone()) else {
+            return;
+        };
+        let asked = cx.global::<Local>().ask(move |store| {
+            let scope = Scope {
+                connection: &connection,
+                database: &database,
+            };
+            // Unread, their names are still searched.
+            store.threads_saying(scope, &words).unwrap_or_default()
+        });
+        self.looking = Some(cx.spawn(async move |this, cx| {
+            let saying = asked.await.unwrap_or_default();
+            this.update(cx, |list, cx| {
+                list.saying = saying;
+                list.looking = None;
+                list.regroup();
+                cx.notify();
+            })
+            // The window closed meanwhile.
+            .ok();
+        }));
+    }
+
+    /// Types `words` in the search, for tests.
+    #[cfg(all(test, feature = "server-tests"))]
+    pub(super) fn search_for(&self, words: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.read(cx).focus_handle(cx).focus(window, cx);
+        self.search.update(cx, |field, cx| {
+            field.set_text(words, cx);
+            cx.emit(FieldEvent::Changed);
+        });
+    }
+
+    /// The words searched for, where conversation `id` was found by what
+    /// was said in it and not by its name alone.
+    pub(super) fn searched(&self, id: i64, cx: &App) -> Option<String> {
+        self.saying
+            .contains(&id)
+            .then(|| self.search.read(cx).text().trim().to_owned())
+            .filter(|words| !words.is_empty())
+    }
+
     /// Whether the search keeps conversation `thread`: every word of it
-    /// in the first question, in any case.
+    /// in its name, in any case, or said in it.
     fn matches(&self, thread: &ThreadSummary) -> bool {
+        if !self.words.is_empty() && self.saying.contains(&thread.id) {
+            return true;
+        }
         let title = thread.title.to_lowercase();
         self.words.iter().all(|word| title.contains(word.as_str()))
     }
@@ -455,6 +517,7 @@ impl ConversationList {
     fn nothing(&self, palette: &Palette) -> Div {
         let said = match (&self.scope, &self.loading) {
             (_, Some(_)) => "",
+            (Some(_), None) if self.looking.is_some() => "",
             (Some(_), None) if !self.words.is_empty() => "No conversation has every word of that.",
             _ => "Conversations you have about this database will be listed here.",
         };
@@ -782,6 +845,7 @@ mod tests {
             cost_usd: None,
             query: None,
             about: None,
+            aside: false,
         };
         assert_eq!(
             markdown("Orders", &[turn]),

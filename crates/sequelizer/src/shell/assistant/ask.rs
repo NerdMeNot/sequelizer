@@ -1288,7 +1288,7 @@ impl Assistant {
     /// What the newest question is told of the turn before it, and of the
     /// query it was asked about.
     pub(super) fn carried_before(&self, query_text: bool) -> String {
-        let before = self.turns.len().checked_sub(2);
+        let before = self.goes_on_from();
         let mut told = before.map_or_else(String::new, |before| self.asked_before(before));
         if let Some(before) = before {
             told.push_str(&self.carried(before).0);
@@ -1309,6 +1309,7 @@ impl Assistant {
             .get(from..)
             .unwrap_or_default()
             .iter()
+            .filter(|turn| !turn.aside)
             .map(super::Turn::asks)
             .collect();
         if asked.is_empty() {
@@ -1320,9 +1321,7 @@ impl Assistant {
 
     /// The values the turn before the newest used, in its query's order.
     pub(super) fn known_before(&self) -> Vec<ask::Known> {
-        self.turns
-            .len()
-            .checked_sub(2)
+        self.goes_on_from()
             .and_then(|before| self.turns.get(before)?.ask.as_ref())
             .map_or_else(Vec::new, |asking| asking.reading.known())
     }

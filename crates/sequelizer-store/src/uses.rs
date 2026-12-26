@@ -220,6 +220,7 @@ mod tests {
                 read_at: None,
             }),
             about: None,
+            aside: false,
         };
         store.add_thread_turn(thread, &turn).unwrap();
 

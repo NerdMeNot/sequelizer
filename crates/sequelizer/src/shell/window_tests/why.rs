@@ -146,3 +146,31 @@ fn an_event_is_marked_on_the_chart(cx: &mut TestAppContext) {
         cx.debug_bounds("event-1").is_none()
     });
 }
+
+/// A day far from the rest is said under the chart, and pressed is held
+/// against the usual day, not the one before it.
+#[gpui::test]
+fn what_is_far_from_the_rest_is_held_against_the_usual(cx: &mut TestAppContext) {
+    // A refund every other day, and eleven more on the 15th.
+    const DAILY: &str = "SELECT date_trunc('day', timestamp '2026-11-01' + interval '1 day' * \
+                         CASE WHEN id <= 11 THEN 14 ELSE (id - 12) * 2 END) AS day, \
+                         sum(amount) AS refunded FROM sales.refunds GROUP BY 1 ORDER BY 1";
+    let (shell, _sent, cx) = shop_converse("sqz_window_outlier", cx);
+    click("rail-questions", cx);
+    let view = shell.read_with(cx, |s: &Shell, _| Entity::clone(&s.questions.view));
+    keep_drawn(&view, DAILY, "By day", cx);
+    until(cx, "its answer again", |cx| {
+        view.read_with(cx, |view, _| view.reads().is_some())
+    });
+    cx.run_until_parked();
+    click("why-outlier", cx);
+    let why = view.read_with(cx, |view, _| view.why()).expect("it opens");
+    let said = found(&why, cx);
+    // The seven before it had 12.5 to 18.5: 108.5 over fourteen days.
+    assert!(
+        said.starts_with(
+            "15 Nov 2026: 91 refunded, 11.7 times the usual day (14 before it), which had 7.75."
+        ),
+        "{said}"
+    );
+}

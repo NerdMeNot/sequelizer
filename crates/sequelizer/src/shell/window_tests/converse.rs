@@ -579,3 +579,99 @@ fn questions_are_stepped_through_by_keys(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(!left(cx), "back at the end");
 }
+
+/// A question asked on the side knows the conversation, and what is asked
+/// next doesn't go on from it, unless it is brought in; kept so on disk.
+#[gpui::test]
+fn a_question_on_the_side_leaves_the_conversation_where_it_was(cx: &mut TestAppContext) {
+    let (shell, sent, cx) = shop_converse("sqz_window_converse_aside", cx);
+    let assistant = shell.read_with(cx, |s, _| Entity::clone(&s.assistant));
+    let last = |sent: &Sent| sent.lock().unwrap().last().unwrap().clone();
+    asks(&shell, "How much sales?", cx);
+    settled(&shell, cx);
+
+    let aside = |question: &str, cx: &mut VisualTestContext| {
+        assistant.update(cx, |a, cx| a.compose(question, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("ask-aside").is_some());
+        cx.simulate_keystrokes("ctrl-enter");
+        cx.run_until_parked();
+        settled(&shell, cx);
+    };
+    aside("Which zebras?", cx);
+    assert!(last(&sent).contains("How much sales?"), "it knows what was");
+    assert!(cx.debug_bounds("bring-in-1").is_some());
+
+    asks(&shell, "And yaks?", cx);
+    settled(&shell, cx);
+    let told = last(&sent);
+    assert!(told.contains("How much sales?"), "{told}");
+    assert!(!told.contains("zebras"), "{told}");
+    assert!(cx.debug_bounds("bring-in-1").is_none(), "it went on");
+
+    aside("Any newts?", cx);
+    click("bring-in-3", cx);
+    asks(&shell, "And owls?", cx);
+    settled(&shell, cx);
+    let told = last(&sent);
+    assert!(told.contains("newts") && !told.contains("zebras"), "{told}");
+
+    let thread = assistant.read_with(cx, |a, _| a.thread()).unwrap();
+    let kept = cx.read(|cx| {
+        cx.global::<Local>()
+            .ask(move |store| store.thread(thread).unwrap())
+    });
+    let kept: Vec<bool> = wait(kept).unwrap().iter().map(|turn| turn.aside).collect();
+    assert_eq!(kept, [false, true, false, false, false]);
+}
+
+/// ⌘F goes from one turn that says the words to the next, and a
+/// conversation found by what was said in it opens where that is.
+#[gpui::test]
+fn what_was_said_is_found(cx: &mut TestAppContext) {
+    let (shell, _sent, cx) = shop_converse("sqz_window_converse_find", cx);
+    let (list, converse) = shell.read_with(cx, |s, _| {
+        (
+            Entity::clone(&s.conversations),
+            Entity::clone(&s.converse.view),
+        )
+    });
+    for question in ["How much sales?", "Refunds by order?", "How much sales?"] {
+        asks(&shell, question, cx);
+        settled(&shell, cx);
+    }
+    let found = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        converse.read_with(cx, |view, _| (0..3).find(|turn| view.is_found(*turn)))
+    };
+    cx.simulate_keystrokes("cmd-f");
+    cx.simulate_input("much");
+    assert_eq!(found(cx), Some(2), "the newest first");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(found(cx), Some(0));
+    click("found-after", cx);
+    assert_eq!(found(cx), Some(2));
+    cx.simulate_keystrokes("escape");
+    assert_eq!(found(cx), None);
+
+    // From the list, by a word only its second question has.
+    click("conversation-new", cx);
+    cx.run_until_parked();
+    list.update_in(cx, |list, window, cx| {
+        list.search_for("BY ORDER", window, cx);
+    });
+    cx.run_until_parked();
+    until(cx, "it to be found", |cx| {
+        cx.debug_bounds("conversation-0").is_some()
+    });
+    click("conversation-0", cx);
+    until(cx, "it to be shown", |cx| {
+        converse.read_with(cx, |view, _| view.is_found(1))
+    });
+    list.update_in(cx, |list, window, cx| {
+        list.search_for("zebra", window, cx);
+    });
+    until(cx, "nothing to be listed", |cx| {
+        cx.debug_bounds("conversation-0").is_none()
+    });
+}

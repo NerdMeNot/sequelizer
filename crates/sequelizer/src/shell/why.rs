@@ -47,6 +47,20 @@ pub(super) struct Other {
     pub sql: String,
     /// How many days each has, where that is known.
     pub days: Option<(i64, i64)>,
+    /// How many stretches it is: more than one, and it is held against
+    /// their average.
+    pub many: i32,
+}
+
+impl Other {
+    /// On the switch between them.
+    fn tab(&self) -> SharedString {
+        if self.against == Against::Usual {
+            "The usual".into()
+        } else {
+            self.said.clone().into() // drawn text owns its string
+        }
+    }
 }
 
 /// The column a filter goes on: its table's handle, its name and type.
@@ -98,8 +112,12 @@ fn number(cell: Option<&str>) -> Option<f64> {
 }
 
 /// The rows as they were read, for the arithmetic: `cell` gives a row's
-/// value at a column.
-fn rows_of<'c>(rows: usize, cell: impl Fn(usize, usize) -> Option<&'c str>) -> Vec<Row> {
+/// value at a column, and what is held against is `many` stretches.
+fn rows_of<'c>(
+    rows: usize,
+    (many, sums): (i32, bool),
+    cell: impl Fn(usize, usize) -> Option<&'c str>,
+) -> Vec<Row> {
     let own = |text: Option<&str>| text.map(Box::from);
     (0..rows)
         .filter_map(|row| {
@@ -107,12 +125,19 @@ fn rows_of<'c>(rows: usize, cell: impl Fn(usize, usize) -> Option<&'c str>) -> V
                 figure: number(cell(row, at)),
                 weight: number(cell(row, at + 1)).unwrap_or(0.),
             };
+            // An average is one of all their rows already.
+            let many = f64::from(many);
+            let before = point(5);
+            let before = Point {
+                figure: before.figure.map(|v| if sums { v / many } else { v }),
+                weight: before.weight / many,
+            };
             Some(Row {
                 way: cell(row, 0)?.parse().ok()?,
                 value: own(cell(row, 1)),
                 called: own(cell(row, 2)),
                 now: point(3),
-                before: point(5),
+                before,
                 many: cell(row, 7)?.parse().ok()?,
             })
         })
@@ -123,15 +148,27 @@ impl WhyAsked {
     /// What the AI's session read, looked into.
     pub(super) fn of_rows(&self, rows: &[Box<[Option<Box<str>>]>]) -> Option<Why> {
         let cell = |row: usize, at: usize| rows.get(row)?.get(at)?.as_deref();
-        Why::of(rows_of(rows.len(), cell), self.sums)
+        let many = self.others.first()?.many;
+        Why::of(rows_of(rows.len(), (many, self.sums), cell), self.sums)
     }
 
-    fn of_page(&self, page: &Page) -> Option<Why> {
+    /// Held against the usual first, where that is known: what is far from
+    /// the rest isn't told by the one before it.
+    pub(super) fn against_usual(mut self) -> Self {
+        let usual = |other: &Other| other.against == Against::Usual;
+        if let Some(at) = self.others.iter().position(usual) {
+            self.others.swap(0, at);
+        }
+        self
+    }
+
+    fn of_page(&self, page: &Page, other: usize) -> Option<Why> {
         let cell = |row: usize, at: usize| match page.cell(row, at)? {
             sequelizer_engine::result::Cell::Text { text, .. } => Some(text),
             sequelizer_engine::result::Cell::Null => None,
         };
-        Why::of(rows_of(page.rows(), cell), self.sums)
+        let many = self.others.get(other)?.many;
+        Why::of(rows_of(page.rows(), (many, self.sums), cell), self.sums)
     }
 
     fn way_said(&self, split: &Split) -> &str {
@@ -162,6 +199,15 @@ impl WhyAsked {
         let change = now - before;
         if change == 0. {
             return format!("{title}: {}{measure}, the same as {against}.", figure(now));
+        }
+        // Past a tripling, a percentage is no size anyone sees.
+        if before > 0. && now >= before * 3. {
+            return format!(
+                "{title}: {}{measure}, {:.1} times {against}, which had {}.",
+                figure(now),
+                now / before,
+                figure(before)
+            );
         }
         let way = if change > 0. { "up" } else { "down" };
         let percent = why
@@ -360,7 +406,7 @@ impl WhyView {
         self.reading = None;
         let outcome = match read {
             Ok((_, page)) => {
-                self.why = self.asked.of_page(&page).map(Rc::new);
+                self.why = self.asked.of_page(&page, self.other).map(Rc::new);
                 self.failed = self.why.is_none().then(|| "Nothing came back.".into());
                 self.way = 0;
                 format!("ok, {} rows, why it changed", page.rows())
@@ -413,7 +459,7 @@ impl WhyView {
 
     fn head(&self, words: String, palette: &Palette, cx: &Context<Self>) -> Div {
         let others = self.asked.others.iter().enumerate();
-        let choices = others.map(|(at, other)| (at, SharedString::from(other.said.clone()), None));
+        let choices = others.map(|(at, other)| (at, other.tab(), None));
         div()
             .flex()
             .items_start()
@@ -705,6 +751,30 @@ pub(super) fn open(
     cx.new(|cx| WhyView::new(reader, asked, cx))
 }
 
+/// Under a chart, that a stretch of time is far from the rest, and a press
+/// to say why.
+pub(super) fn outlier_line(
+    id: impl Into<gpui::ElementId>,
+    said: String,
+    palette: &Palette,
+    ask: impl Fn(&mut Window, &mut App) + 'static,
+) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(S2))
+        .small()
+        .text_color(rgb(palette.muted))
+        .child(div().min_w_0().truncate().child(said))
+        .child(
+            Button::new(id, "Why?")
+                .small()
+                .render(palette)
+                .debug_selector(|| "why-outlier".to_owned())
+                .on_click(move |_, window, cx| ask(window, cx)),
+        )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -732,6 +802,7 @@ mod tests {
                 said: "January 2013".to_owned(),
                 sql: String::new(),
                 days: Some((28, 31)),
+                many: 1,
             }],
             ways: vec![("carrier".into(), None)],
         }
@@ -773,6 +844,16 @@ mod tests {
             asked
                 .told(&why)
                 .contains("By carrier: UA 2,000 to 1,500 (\u{2212}500);")
+        );
+    }
+
+    #[test]
+    fn what_more_than_tripled_is_said_in_times() {
+        let asked = asked();
+        let why = why(vec![part("UA", 100., 1170.)], 0.6);
+        assert_eq!(
+            asked.change(&why, &asked.others[0]),
+            "February 2013: 1,170 flights, 11.7 times January 2013, which had 100."
         );
     }
 

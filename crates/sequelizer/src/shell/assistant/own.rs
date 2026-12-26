@@ -205,6 +205,7 @@ impl Assistant {
                 question: question.into(),
                 about: None,
                 own: Some(Rc::new(own)),
+                aside: false,
             },
             cx,
         );

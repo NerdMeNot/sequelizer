@@ -927,6 +927,10 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (dashboard, name)
     );
     ",
+    // A question asked on the side of its conversation.
+    "
+    ALTER TABLE thread_turn ADD COLUMN aside INTEGER NOT NULL DEFAULT 0;
+    ",
 ];
 
 /// Brings `db` up to the newest schema this build knows. Each step is one

@@ -18,7 +18,7 @@ sequelizer-sql.workspace = true
 sequelizer-sqlite.workspace = true
 # `rustls`: HTTPS as the AI's gateway already does it. `http2`: one
 # connection to the server, however much is asked at once.
-reqwest = { workspace = true, features = ["http2", "rustls"] }
+reqwest = { workspace = true, features = ["gzip", "http2", "rustls"] }
 # Only its values: what a row holds.
 rusqlite.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }

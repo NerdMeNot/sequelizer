@@ -7,7 +7,7 @@ Mac, `sequelizer-turso`'s `Server` one on a server.
 
 ## How it is asked
 
-Over HTTP, by libSQL's own protocol (Hrana 3), with `reqwest`; no SDK. Two ways, and which one is used
+Over HTTP, by libSQL's own protocol (Hrana 3), with `reqwest`; no SDK. Answers come gzipped (approved 2026-12-26): from the cloud, 32,000 rows took 0.33 s and not 2.9. Two ways, and which one is used
 matters:
 
 - `/v3/pipeline` answers whole. It is many times quicker for many rows, a mistake in it leaves a

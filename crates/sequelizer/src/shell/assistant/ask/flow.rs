@@ -9,6 +9,7 @@ use gpui::{AsyncApp, WeakEntity};
 use sequelizer_ai::{Conversation, Gateway, Spend, Stepped, Tool, Trouble};
 use sequelizer_context::ask;
 use sequelizer_engine::AiAccess;
+use sequelizer_engine::chart::Rows;
 use sequelizer_engine::plan::Explain;
 use sequelizer_engine::result::Limits;
 use sequelizer_sql::behind::{Behind, Made};
@@ -16,6 +17,7 @@ use sequelizer_store::{Actor, Audit, Scope};
 
 use super::{Asking, Grounds, Looked, Phase, Ran, Session, Step, environment_of, taken_as};
 use crate::ai;
+use crate::charts::events;
 use crate::io::Io;
 use crate::local::Local;
 use crate::shell::assistant::own::{CHANGES, Own, too_soon};
@@ -516,7 +518,12 @@ fn landed(this: &WeakEntity<Assistant>, session: &Session, ran: Ran, cx: &mut As
         ),
     };
     this.update(cx, |assistant, cx| {
+        let times = Rows::new(&ran.listed.columns, &ran.listed.rows).times();
+        let marked = assistant.place().map_or_else(Vec::new, |place| {
+            events::during(&place.knowledge, times, cx)
+        });
         if let Some(asking) = assistant.asking_mut() {
+            asking.marked = marked;
             asking.trail.push(Step::done(said, ran.ms));
             asking.ran = Some(ran);
             asking.read_at = Some(SystemTime::now());
@@ -640,6 +647,15 @@ fn summary_request(
                 )
             }
             None => noticed,
+        };
+        let noticed = if asking.marked.is_empty() {
+            noticed
+        } else {
+            format!(
+                "{noticed}\n\nWhat the team marked as having happened in this time \
+                 (say one only where the rows change at it, and never that it was the cause):\n- {}",
+                asking.marked.join("\n- ")
+            )
         };
         let known = asking.reading.known();
         let read = match asking.reading.lines(&known) {

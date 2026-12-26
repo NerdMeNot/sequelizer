@@ -307,6 +307,8 @@ pub(super) struct Asking {
     pub(super) year_open: bool,
     /// They ask why the stretch that starts then is another than before.
     pub(super) asks_why: Option<ask::period::Day>,
+    /// What the team marked as having happened in the time its rows are of.
+    pub(super) marked: Vec<String>,
     /// Why a figure of it changed, while that is looked into.
     pub(super) changed: Option<Entity<WhyView>>,
     /// Why nothing was found, where the data showed it.
@@ -405,6 +407,7 @@ impl Asking {
             face: None,
             year_open: false,
             asks_why: None,
+            marked: Vec::new(),
             changed: None,
             nothing: None,
             why: None,

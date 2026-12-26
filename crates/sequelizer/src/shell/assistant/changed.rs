@@ -17,6 +17,7 @@ use super::ask::view::card_name;
 use super::ask::{Asking, Before, Face, Phase, Ran};
 use super::own::again;
 use super::{Assistant, State};
+use crate::charts::events::MarkEvent;
 use crate::charts::{Drawn, Pressed};
 use crate::editor::Source;
 use crate::local::Local;
@@ -329,6 +330,10 @@ impl Assistant {
             }
             Does::Why(asked) => {
                 self.ask_why(index, *asked, cx);
+                return;
+            }
+            Does::Mark(day) => {
+                window.dispatch_action(Box::new(MarkEvent::On(day)), cx);
                 return;
             }
             Does::Break(..) | Does::Filter(..) => return,

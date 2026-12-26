@@ -17,6 +17,7 @@ use super::reader::MOST_ASKED;
 use super::sheet::Extra;
 use super::{Answer, Back, Mode, Open, Questions, QuestionsEvent, Read};
 use crate::assets::Icon;
+use crate::charts::events::MarkEvent;
 use crate::charts::{Press, Pressed};
 use crate::shell::why::{self, WhyAsked, WhyEvent};
 use crate::theme::Palette;
@@ -104,6 +105,7 @@ impl Questions {
                 self.run(cx);
             }
             Does::Why(asked) => self.ask_why(*asked, cx),
+            Does::Mark(day) => window.dispatch_action(Box::new(MarkEvent::On(day)), cx),
             Does::Sort(sorted) => {
                 if let Some(open) = &mut self.open {
                     open.sheet.sorted = sorted;
@@ -250,6 +252,32 @@ impl Questions {
         };
         // The test's own copy.
         Some(offers.groups.first()?.first()?.said.clone())
+    }
+
+    /// Takes the offer that says `said`; whether there is one.
+    #[cfg(all(test, feature = "server-tests"))]
+    pub(in crate::shell) fn take_offered(
+        &mut self,
+        said: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(Pop::Offers(_, offers)) = self.open.as_ref().and_then(|open| open.pop.as_ref())
+        else {
+            return false;
+        };
+        let place = offers
+            .groups
+            .iter()
+            .enumerate()
+            .find_map(|(group, offers)| {
+                let nth = offers.iter().position(|offer| offer.said == said)?;
+                Some((group, nth))
+            });
+        if let Some(place) = place {
+            self.take_offer(place, window, cx);
+        }
+        place.is_some()
     }
 
     pub(super) fn gather_by(&mut self, step: Step, cx: &mut Context<Self>) {

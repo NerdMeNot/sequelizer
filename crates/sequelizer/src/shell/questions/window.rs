@@ -18,6 +18,7 @@ use super::save::{Found, QuestionSheet, QuestionSheetEvent};
 use super::sheet::Sheet;
 use super::{Faster, KeptFrom, Questions, QuestionsEvent};
 use crate::assets::Icon;
+use crate::charts::events;
 use crate::shell::table::TableView;
 use crate::shell::{ObjectTab, Pending, Shell, came};
 use crate::theme::Palette;
@@ -101,6 +102,7 @@ impl Shell {
             })
         });
         let place = key.clone(); // each section keeps its own
+        events::place(self.window_id, key.clone(), cx);
         self.dashboards
             .view
             .update(cx, |view, cx| view.set_place(place, id, cx));

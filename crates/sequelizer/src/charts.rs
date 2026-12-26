@@ -3,6 +3,7 @@
 //! boxes, lines and areas one path each; every mark answers the pointer
 //! with its figures, and nothing moves by itself.
 
+pub mod events;
 mod marks;
 mod parts;
 mod pivot;
@@ -20,7 +21,7 @@ use gpui::{
     AnyElement, App, Div, InteractiveElement as _, IntoElement, ParentElement, Pixels, Point,
     SharedString, Stateful, StatefulInteractiveElement as _, Styled, Window, div, px, rgb,
 };
-use sequelizer_context::ask::period::{Day, still_going};
+use sequelizer_context::ask::period::{Day, Stretches, still_going};
 use sequelizer_engine::chart::axis::{Axis, moments};
 use sequelizer_engine::chart::{Chart, Held, Look, OTHER, Plot, Rows, Series};
 
@@ -75,6 +76,8 @@ pub struct Drawn {
     line: Option<(f64, Box<str>)>,
     /// The period before, drawn behind.
     before: Option<Vec<Option<f64>>>,
+    /// The stretches of time its marks are, where they are.
+    along: Option<Rc<Stretches>>,
     /// The last stretch of time isn't over yet.
     so_far: bool,
     /// What a ranking's marks add up to, each a part of it.
@@ -123,6 +126,9 @@ impl Drawn {
             Plot::Figure { name, .. } => adds(name),
             Plot::Crossed { .. } | Plot::Pairs { .. } | Plot::Table | Plot::Turned => false,
         } && still_going(read.times(), today);
+        let stretches = matches!(plot, Plot::Along { .. })
+            .then(|| Stretches::of(read.times()))
+            .flatten();
         let labels = match &plot {
             Plot::Along { marks, .. } => moments(marks.iter().map(|m| &**m)),
             _ => Vec::new(),
@@ -145,6 +151,7 @@ impl Drawn {
             chart,
             plot,
             turned: turned.map(Rc::new),
+            along: stretches.filter(|_| along_time(chart)).map(Rc::new),
             up,
             across,
             marked,
@@ -156,6 +163,11 @@ impl Drawn {
 
     pub const fn chart(&self) -> Chart {
         self.chart
+    }
+
+    /// The stretches of time its marks are, where they are.
+    pub fn along_time(&self) -> Option<&Stretches> {
+        self.along.as_deref()
     }
 
     /// How many series it tells apart by colour.
@@ -394,6 +406,14 @@ fn heights(plot: &Plot, chart: Chart) -> Vec<f64> {
         Plot::Pairs { points, .. } => points.iter().map(|(_, y, _)| *y).collect(),
         Plot::Figure { .. } | Plot::Crossed { .. } | Plot::Table | Plot::Turned => Vec::new(),
     }
+}
+
+/// Whether `chart` has time run along its bottom.
+const fn along_time(chart: Chart) -> bool {
+    matches!(
+        chart,
+        Chart::Columns | Chart::Line | Chart::Area | Chart::Stacked
+    )
 }
 
 /// The place of the largest value, the first of equals: months go in their

@@ -109,7 +109,8 @@ fn a_part_of_a_column_is_looked_into() {
             "By day",
             "By something else\u{2026}",
             "Only damaged",
-            "Leave out damaged"
+            "Leave out damaged",
+            "Mark an event here\u{2026}"
         ]
     );
     let rows = looked(&offers, "See the rows");

@@ -12,6 +12,7 @@ use gpui::{
     AnyElement, App, Context, Div, EventEmitter, IntoElement, ParentElement, Render, SharedString,
     Styled, Task, WeakEntity, Window, div, prelude::*, px, relative, rgb,
 };
+use sequelizer_context::ask::Day;
 use sequelizer_engine::filter::Test;
 use sequelizer_engine::question::{Col, Holds, Only};
 use sequelizer_engine::result::{Page, ResultColumn};
@@ -21,6 +22,7 @@ use sequelizer_sql::why::{Against, MOST};
 use super::questions::reader::Reader;
 use super::questions::sheet::Extra;
 use crate::assets::Icon;
+use crate::charts::events;
 use crate::motion::soon;
 use crate::theme::size::{CONTROL_SMALL, HAIR, RADIUS, RADIUS_SMALL, S1, S2, S3, S4};
 use crate::theme::ty::Type as _;
@@ -61,6 +63,8 @@ pub(super) struct WhyAsked {
     pub sums: bool,
     /// It isn't over: as many days of the other are read.
     pub so_far: bool,
+    /// Its first and last day, where it is a stretch of time.
+    pub within: Option<(Day, Day)>,
     pub others: Vec<Other>,
     /// The ways asked for: what each is called, and the column a filter
     /// for one of its values goes on.
@@ -618,7 +622,7 @@ fn bar(share: f64, palette: &Palette) -> Div {
 }
 
 impl Render for WhyView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = theme::palette(cx);
         let other = self.asked.others.get(self.other);
         let read = self.why.as_ref().zip(other);
@@ -632,6 +636,15 @@ impl Render for WhyView {
             .filter(|_| self.reading.is_none())
             .map(|(why, other)| self.asked.lead(why, other))
             .filter(|lead| !lead.is_empty());
+        let within = self.asked.within;
+        let marked = within.and_then(|(from, last)| {
+            let events = events::of(window.window_handle().window_id(), cx);
+            let then = events.iter().filter(|e| e.from <= last && e.last >= from);
+            let then: Vec<String> = then
+                .map(|e| format!("{} ({})", e.words, e.when()))
+                .collect();
+            (!then.is_empty()).then(|| div().child(format!("Marked then: {}", then.join(", "))))
+        });
         let waiting = (self.why.is_none() && self.reading.is_some()).then(|| {
             soon(
                 "why-reading",
@@ -672,6 +685,7 @@ impl Render for WhyView {
             .text_color(rgb(palette.work_text))
             .child(self.head(words, palette, cx))
             .children(lead.map(|lead| div().text_color(rgb(palette.muted)).child(lead)))
+            .children(marked)
             .children(waiting)
             .children(failed)
             .children(
@@ -712,6 +726,7 @@ mod tests {
             measure: "flights".to_owned(),
             sums: true,
             so_far: false,
+            within: None,
             others: vec![Other {
                 against: Against::Before,
                 said: "January 2013".to_owned(),

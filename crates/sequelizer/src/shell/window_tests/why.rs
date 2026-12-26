@@ -110,3 +110,39 @@ fn asked_why_the_answer_comes_with_it(cx: &mut TestAppContext) {
     click("why-close", cx);
     assert!(cx.debug_bounds("why").is_none());
 }
+
+/// What happened is marked from the month pressed, shown on the chart, said
+/// where the change is told, and taken off again from its own words.
+#[gpui::test]
+fn an_event_is_marked_on_the_chart(cx: &mut TestAppContext) {
+    let (shell, _sent, cx) = shop_converse("sqz_window_events", cx);
+    click("rail-questions", cx);
+    let view = shell.read_with(cx, |s: &Shell, _| Entity::clone(&s.questions.view));
+    keep_drawn(&view, BY_MONTH, "By month", cx);
+    until(cx, "its answer again", |cx| {
+        view.read_with(cx, |view, _| view.reads().is_some())
+    });
+    cx.run_until_parked();
+    click("mark-1-0", cx);
+    view.update_in(cx, |view, window, cx| {
+        assert!(view.take_offered("Mark an event here\u{2026}", window, cx));
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("event-sheet").is_some());
+    // The words have the keyboard, the day is the month's first.
+    cx.simulate_input("Prices went up");
+    click("event-keep", cx);
+    until(cx, "the event on the chart", |cx| {
+        cx.run_until_parked();
+        cx.debug_bounds("event-1").is_some()
+    });
+    assert!(cx.debug_bounds("event-sheet").is_none());
+    // It is changed or taken off where it is drawn.
+    click("event-1", cx);
+    assert!(cx.debug_bounds("marked-1").is_some());
+    click("event-forget", cx);
+    until(cx, "the chart without it", |cx| {
+        cx.run_until_parked();
+        cx.debug_bounds("event-1").is_none()
+    });
+}

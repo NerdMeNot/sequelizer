@@ -54,6 +54,8 @@ pub(in crate::shell) enum Does {
     Filter(Box<str>, Option<Box<str>>),
     /// Why the figure is another than the time before.
     Why(Box<WhyAsked>),
+    /// Something that happened then is marked, on every chart.
+    Mark(Day),
     /// In a conversation: these words in the question box, to go on from.
     Ask(String),
 }
@@ -268,8 +270,15 @@ impl Looked<'_> {
                 self.why(read, &held, None).into_iter().collect(),
                 self.closer(read, &held),
                 one,
+                self.mark(at).into_iter().collect(),
             ],
         })
+    }
+
+    /// Marking what happened in the stretch of time at `at`.
+    fn mark(&self, at: usize) -> Option<Offer> {
+        let day = self.drawn.along_time()?.begins(at)?;
+        Some(Offer::new("Mark an event here\u{2026}", Does::Mark(day)))
     }
 
     /// Why the figure at `figure` (the only one, else) isn't what it was
@@ -296,6 +305,7 @@ impl Looked<'_> {
             let day = value.as_ref()?.get(..10)?;
             Some((*at, behind.step(*at)?, Day::said(day, today())?))
         });
+        let mut within = None;
         let (title, so_far, others) = if let Some((at, step, from)) = timed {
             let rest: Vec<(usize, Option<&str>)> = values
                 .iter()
@@ -313,6 +323,8 @@ impl Looked<'_> {
                 within: Some((at, from, until)),
             };
             let mut so_far = false;
+            within = Stretches::of(step, from, Against::Before, today())
+                .map(|two| (two.now.0, two.now.1.plus_days(-1)));
             let others = [Against::Before, Against::Longer]
                 .into_iter()
                 .filter_map(|against| {
@@ -361,6 +373,7 @@ impl Looked<'_> {
             },
             sums,
             so_far,
+            within,
             others,
             ways: ways.into_iter().map(|way| (way.said, way.column)).collect(),
         };

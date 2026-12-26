@@ -1,6 +1,8 @@
 //! Charts on a ruled scale: columns, stacked columns, lines, areas and
 //! pairs of numbers.
 
+use std::rc::Rc;
+
 use gpui::{
     App, Bounds, Div, ParentElement, PathBuilder, Pixels, Point, SharedString, Styled, TextAlign,
     Window, canvas, div, point, prelude::*, px, relative, rgb, rgba,
@@ -8,6 +10,7 @@ use gpui::{
 use sequelizer_engine::chart::axis::{Axis, fitting};
 use sequelizer_engine::chart::{Chart, Series};
 
+use super::events::{Marks, Room};
 use super::{Drawn, Press, Pressed, ink, legend, pressable, said, value_at};
 use crate::theme::Palette;
 use crate::theme::size::{HAIR, RADIUS_SMALL, S1, S2, S3};
@@ -283,12 +286,24 @@ impl Drawn {
                     .pt(px(S2))
                     .child(
                         div()
-                            .relative()
                             .h(px(height))
-                            .children(ruled(self.up, palette))
-                            .when(!strokes.is_empty(), |d| d.child(painted(strokes)))
-                            .child(div().relative().size_full().flex().children(slots))
-                            .children(self.set_line(palette)),
+                            .flex()
+                            .flex_col()
+                            .child(Room(self.along.as_ref().map(Rc::clone)))
+                            .child(
+                                div()
+                                    .relative()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .children(ruled(self.up, palette))
+                                    .when(!strokes.is_empty(), |d| d.child(painted(strokes)))
+                                    .child(div().relative().size_full().flex().children(slots))
+                                    .children(self.set_line(palette))
+                                    .children(self.along.as_ref().map(|along| Marks {
+                                        id: SharedString::from(id.to_owned()),
+                                        along: Rc::clone(along),
+                                    })),
+                            ),
                     )
                     .child(self.names(palette)),
             )

@@ -906,6 +906,18 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE question ADD COLUMN turn TEXT NOT NULL DEFAULT '';
     ALTER TABLE dashboard_tile ADD COLUMN turn TEXT NOT NULL DEFAULT '';
     ",
+    // What happened on a day, marked on a database's charts over time.
+    "
+    CREATE TABLE event (
+        id         INTEGER PRIMARY KEY,
+        connection TEXT NOT NULL,
+        database   TEXT NOT NULL,
+        starts     TEXT NOT NULL,
+        ends       TEXT NOT NULL,
+        words      TEXT NOT NULL
+    );
+    CREATE INDEX event_by_place ON event (connection, database, starts);
+    ",
 ];
 
 /// Brings `db` up to the newest schema this build knows. Each step is one

@@ -17,6 +17,7 @@ mod compare;
 mod conversations;
 mod dashboards;
 mod database;
+mod events;
 mod explorer;
 mod export_rows;
 mod filters;
@@ -69,6 +70,7 @@ use sequelizer_store::{Environment, SavedConnection, Scope};
 use crate::Cancel;
 use crate::ai_switch;
 use crate::assets::Icon;
+use crate::charts::events::MarkEvent;
 use crate::connect::{Ask, plainly};
 use crate::db::{Connection, Credentials, Password, RowValue, Target};
 use crate::editor::{EditorEvent, Source, SqlEditor};
@@ -245,6 +247,10 @@ pub struct Shell {
     /// The database this connection was added to, which it hardly looks
     /// like, until a person says.
     misfit: Option<sequelizer_store::Misfit>,
+    /// The window this is.
+    window_id: gpui::WindowId,
+    /// The sheet an event is marked on, while it is open.
+    marking: Option<(Entity<events::EventSheet>, Subscription)>,
     /// For a connection that asks for its password each time: the field
     /// it is typed in, while not connected.
     asked: Option<(Entity<crate::field::TextField>, Subscription)>,
@@ -919,6 +925,8 @@ impl Shell {
             saved,
             group_suggestion: None,
             misfit: None,
+            window_id: window.window_handle().window_id(),
+            marking: None,
             asked: None,
             siblings: std::rc::Rc::default(),
             places: places::Places::default(),
@@ -4491,6 +4499,7 @@ impl Shell {
             .children(self.exporting.as_ref().map(|(export, _)| export.clone()))
             .children(self.question_sheet(palette))
             .children(self.put_sheet(palette))
+            .children(self.event_sheet(palette))
             .when_some(self.sheet.as_ref(), |d, (sheet, _)| {
                 d.child(
                     div()
@@ -4879,6 +4888,9 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|shell, _: &SaveSql, window, cx| {
                 shell.save_sql(false, window, cx);
+            }))
+            .on_action(cx.listener(|shell, what: &MarkEvent, window, cx| {
+                shell.mark_event(*what, window, cx);
             }))
             .on_action(cx.listener(|shell, _: &SaveSqlAs, window, cx| {
                 shell.save_sql(true, window, cx);

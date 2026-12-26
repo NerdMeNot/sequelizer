@@ -19,18 +19,30 @@ pub struct Day {
 /// wait for, and fewer than three don't say how long a stretch is.
 #[must_use]
 pub fn still_going<'a>(times: impl IntoIterator<Item = &'a str>, today: Day) -> bool {
+    let Some(days) = begun(times) else {
+        return false;
+    };
+    let [_, _, .., last] = days.as_slice() else {
+        return false;
+    };
+    *last <= today && end_of_last(&days).is_some_and(|end| today < end)
+}
+
+/// The days `times` begin at, as the server writes them; `None` where one
+/// is a moment within a day.
+fn begun<'a>(times: impl IntoIterator<Item = &'a str>) -> Option<Vec<Day>> {
     let day = |text: &str| {
         let whole = text.get(11..16).is_none_or(|time| time == "00:00");
         let (year, month) = (text.get(..4)?, text.get(5..7)?);
         let day = text.get(8..10).map_or(Some(1), |day| day.parse().ok())?;
         Day::new(year.parse().ok()?, month.parse().ok()?, day).filter(|_| whole)
     };
-    let Some(days) = times.into_iter().map(day).collect::<Option<Vec<Day>>>() else {
-        return false;
-    };
-    let [_, _, .., last] = days.as_slice() else {
-        return false;
-    };
+    times.into_iter().map(day).collect()
+}
+
+/// The first day after the last of the stretches that begin on `days`.
+fn end_of_last(days: &[Day]) -> Option<Day> {
+    let last = *days.last()?;
     // The shortest gap is a whole stretch: one nothing happened in is left
     // out of most answers.
     let stretch = |of: fn(Day) -> i64| {
@@ -42,15 +54,67 @@ pub fn still_going<'a>(times: impl IntoIterator<Item = &'a str>, today: Day) -> 
         let one = gaps.iter().copied().min().filter(|gap| *gap > 0)?;
         gaps.iter().all(|gap| gap % one == 0).then_some(one)
     };
-    let end = if days.iter().all(|day| day.day == 1) {
+    if days.iter().all(|day| day.day == 1) {
         let months = stretch(|day| i64::from(day.year) * 12 + i64::from(day.month));
         months
             .and_then(|months| i32::try_from(months).ok())
             .map(|months| last.plus_months(months))
     } else {
         stretch(Day::days).map(|days| last.plus_days(days))
-    };
-    *last <= today && end.is_some_and(|end| today < end)
+    }
+}
+
+/// The stretches of time along a chart, each as wide as the next whatever
+/// its length.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stretches {
+    begin: Vec<Day>,
+    end: Day,
+}
+
+impl Stretches {
+    /// Those `times` begin, oldest first; `None` where they aren't days,
+    /// weeks, months or years, or don't say how long one is.
+    #[must_use]
+    pub fn of<'a>(times: impl IntoIterator<Item = &'a str>) -> Option<Self> {
+        let begin = begun(times)?;
+        let end = end_of_last(&begin)?;
+        Some(Self { begin, end })
+    }
+
+    /// The first day of the `at`th.
+    #[must_use]
+    pub fn begins(&self, at: usize) -> Option<Day> {
+        self.begin.get(at).copied()
+    }
+
+    /// Where `day` is along them, as a share of the whole; `None` off
+    /// either end.
+    #[must_use]
+    pub fn place(&self, day: Day) -> Option<f64> {
+        let next = self.begin.partition_point(|begin| *begin <= day);
+        let at = next.checked_sub(1)?;
+        let from = *self.begin.get(at)?;
+        let until = self.begin.get(next).copied().unwrap_or(self.end);
+        if day >= until {
+            return None;
+        }
+        let share = |days: i64| i32::try_from(days).map_or(0., f64::from);
+        // The middle of the day: a day's own mark is under its middle.
+        let within = (share(day.days() - from.days()) + 0.5) / share(until.days() - from.days());
+        let whole = |places: usize| u32::try_from(places).map_or(0., f64::from);
+        Some((whole(at) + within) / whole(self.begin.len()))
+    }
+
+    /// The part of them from `from` to `last`, both ends as shares of the
+    /// whole; `None` where they hold none of it.
+    #[must_use]
+    pub fn span(&self, from: Day, last: Day) -> Option<(f64, f64)> {
+        let first = *self.begin.first()?;
+        let from = self.place(from.max(first))?;
+        let last = self.place(last.min(self.end.plus_days(-1)))?;
+        (from <= last).then_some((from, last))
+    }
 }
 
 impl Day {
@@ -630,6 +694,34 @@ fn month_named(name: &str, year: Option<i32>, today: Day) -> Option<Day> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_day_has_its_place_along_stretches_of_time() {
+        let day = |text| Day::said(text, Day::from_unix(0)).unwrap();
+        let days = Stretches::of(["2026-10-01", "2026-10-02", "2026-10-03", "2026-10-04"]).unwrap();
+        assert_eq!(
+            days.place(day("2026-10-01")),
+            Some(0.125),
+            "under its own mark"
+        );
+        assert_eq!(days.place(day("2026-10-05")), None);
+        assert_eq!(days.place(day("2026-09-30")), None);
+        // February is as wide as any month; a month left out has no mark.
+        let months = Stretches::of(["2026-01-01 00:00:00+00", "2026-02-01", "2026-04-01"]).unwrap();
+        let middle = months.place(day("2026-02-15")).unwrap();
+        assert!((1. / 3. ..0.5).contains(&middle), "{middle}");
+        assert_eq!(months.begins(1), Some(day("2026-02-01")));
+        assert!(months.place(day("2026-04-30")).is_some());
+        assert_eq!(months.place(day("2026-05-01")), None);
+        // One that began before what is shown, and isn't over in it.
+        let (from, last) = months.span(day("2025-06-01"), day("2027-01-01")).unwrap();
+        assert!(from < 0.02 && last > 0.98, "{from} {last}");
+        assert_eq!(months.span(day("2025-06-01"), day("2025-07-01")), None);
+        assert_eq!(
+            Stretches::of(["2026-10-01 08:30:00", "2026-10-01 09:30:00"]),
+            None
+        );
+    }
+
     #[test]
     fn a_stretch_of_time_is_going_on_until_it_ends() {
         let going = |times: &[&str], today: (i32, u8, u8)| {

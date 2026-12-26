@@ -1810,6 +1810,15 @@ fn a_lone_databases_knowledge_goes_with_it_when_it_joins_another() {
         ..Default::default()
     };
     store.save_question(scope, &question).unwrap();
+    let board = sequelizer_engine::dashboard::Board::named("Orders");
+    store.add_dashboard(scope, &board).unwrap();
+    let event = sequelizer_store::Event {
+        id: 0,
+        from: "2026-10-04".into(),
+        last: "2026-10-04".into(),
+        words: "Prices went up".into(),
+    };
+    store.keep_event(scope, &event).unwrap();
 
     store
         .move_to_group(uat, Joining::Group(orders), false)
@@ -1825,6 +1834,8 @@ fn a_lone_databases_knowledge_goes_with_it_when_it_joins_another() {
     );
     assert_eq!(store.knowledge(scope, Some(&name)).unwrap(), None);
     assert_eq!(store.questions(now).unwrap().len(), 1);
+    assert_eq!(store.dashboards(now).unwrap().len(), 1);
+    assert_eq!(store.events(now).unwrap().len(), 1);
 }
 
 #[test]

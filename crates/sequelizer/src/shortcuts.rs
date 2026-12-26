@@ -9,6 +9,7 @@ use gpui::{
 };
 use sequelizer_engine::Capabilities;
 
+use crate::charts::events::MarkEvent;
 use crate::settings::{row, sheet, title};
 use crate::theme::size::{S2, S3};
 use crate::theme::{self, Palette};
@@ -159,6 +160,10 @@ pub fn commands(can: Capabilities) -> Vec<(&'static str, Box<dyn Action>)> {
         ("Show saved SQL", Box::new(shell::ShowSaved)),
         ("The database's own page", Box::new(shell::ShowDatabase)),
         ("What changed in the database", Box::new(shell::ShowChanged)),
+        (
+            "Mark an event on the charts",
+            Box::new(MarkEvent::On(crate::units::today())),
+        ),
         ("New query tab", Box::new(shell::NewTab)),
         ("New conversation", Box::new(shell::NewConversation)),
         ("Back where you came from", Box::new(shell::GoBack)),

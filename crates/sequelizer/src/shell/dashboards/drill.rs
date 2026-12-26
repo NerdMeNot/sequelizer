@@ -10,6 +10,7 @@ use sequelizer_engine::question::{Accepts, Blank};
 
 use super::hears::same_as;
 use super::{Answer, Dashboards, DashboardsEvent, LookedInto, Open, Pop};
+use crate::charts::events::MarkEvent;
 use crate::charts::{Press, Pressed};
 use crate::shell::questions::column::Within;
 use crate::shell::questions::drill::{Asking, Closer, Does, Looked, Offer, Offers, short};
@@ -116,7 +117,7 @@ impl Dashboards {
     pub(super) fn take_offer(
         &mut self,
         (group, nth): (usize, usize),
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(open) = &mut self.open else {
@@ -148,6 +149,7 @@ impl Dashboards {
                     self.look_into(Closer { why, ..closer }, None, cx);
                 }
             }
+            Does::Mark(day) => window.dispatch_action(Box::new(MarkEvent::On(day)), cx),
             Does::Copy(value) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(value.into()));
             }

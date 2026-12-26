@@ -3,6 +3,7 @@
 //! transaction: it is as it was, or as it was made. Never an answer's rows.
 
 use rusqlite::{Row, Transaction, params};
+use sequelizer_engine::chart::pivot::Turn;
 use sequelizer_engine::chart::{Chart, Look};
 use sequelizer_engine::dashboard::grid::Spot;
 use sequelizer_engine::dashboard::{Board, Fed, Fills, Shown, Shows, Tab, Tile, least};
@@ -89,7 +90,7 @@ impl Store {
             .db
             .prepare(
                 "SELECT tile, tab, x, y, w, h, kind, words, question, name, chart, stands_above,
-                        line_at, line_word, before, hide_empty
+                        line_at, line_word, before, hide_empty, turn
                  FROM dashboard_tile WHERE dashboard = ?1 ORDER BY tab, y, x, tile",
             )?
             .query_map([id], tile)?
@@ -202,6 +203,7 @@ fn tile(row: &Row<'_>) -> rusqlite::Result<Tile> {
                     stands_above: row.get("stands_above")?,
                     line: line_at.map(|at| (at, word)),
                     before: row.get("before")?,
+                    turn: Turn::of_text(&row.get::<_, String>("turn")?),
                 }),
                 None => None,
             };
@@ -269,8 +271,8 @@ fn write_tile(tx: &Transaction<'_>, id: i64, tile: &Tile) -> Result<()> {
         // its tile along.
         "INSERT INTO dashboard_tile (dashboard, tile, x, y, w, h, kind, words, question, name,
                                      chart, stands_above, line_at, line_word, before, hide_empty,
-                                     tab)
-         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17
+                                     tab, turn)
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18
          WHERE ?9 IS NULL OR EXISTS (SELECT 1 FROM question WHERE id = ?9)",
         params![
             id,
@@ -290,6 +292,7 @@ fn write_tile(tx: &Transaction<'_>, id: i64, tile: &Tile) -> Result<()> {
             look.is_some_and(|look| look.before),
             shown.is_some_and(|shown| shown.hide_empty),
             tile.tab,
+            look.map_or_else(String::new, |look| look.turn.as_text()),
         ],
     )?;
     let Some(shown) = shown.filter(|_| kept > 0) else {
@@ -353,6 +356,7 @@ mod tests {
                 stands_above: Some(60.),
                 line: Some((42., "usual".into())),
                 before: true,
+                turn: Turn::of_text("largest"),
                 ..Look::of(Chart::Columns)
             }),
             hide_empty: true,

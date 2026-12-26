@@ -576,40 +576,8 @@ impl Questions {
                 }
             });
         let fills = open.lists_rows();
-        let press = matches!(open.mode, Mode::Asked).then(|| Self::press(cx));
-        // Why it changed is read beside the change: both are in view.
-        let tall = if open.why.is_some() {
-            CHART * 0.6
-        } else {
-            CHART
-        };
         let fills = fills && open.why.is_none();
-        let drawn = if rows == 0 {
-            div()
-                .py(px(S6))
-                .text_color(rgb(palette.muted))
-                .child("No rows match.")
-                .into_any_element()
-        } else {
-            read.drawn
-                .view("answer", tall, press.as_ref(), palette)
-                .unwrap_or_else(|| {
-                    let ways = Ways {
-                        press,
-                        sorted: open.sheet.sorted,
-                    };
-                    div()
-                        .map(|d| {
-                            if fills {
-                                d.flex_1().min_h_0()
-                            } else {
-                                d.h(px(tall + S6 * 2.))
-                            }
-                        })
-                        .child(charts::table("answer", &read.listed, &ways, palette))
-                        .into_any_element()
-                })
-        };
+        let drawn = Self::drawn(open, read, fills, palette, cx);
         div()
             .flex()
             .flex_col()
@@ -663,6 +631,50 @@ impl Questions {
                     )
                     .children(Self::step_switch(open, read, palette, cx)),
             )
+            .into_any_element()
+    }
+
+    /// The rows as they are drawn: filling the page where they are listed.
+    fn drawn(
+        open: &Open,
+        read: &Read,
+        fills: bool,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        if read.listed.rows.is_empty() {
+            return div()
+                .py(px(S6))
+                .text_color(rgb(palette.muted))
+                .child("No rows match.")
+                .into_any_element();
+        }
+        let press = matches!(open.mode, Mode::Asked).then(|| Self::press(cx));
+        if fills && let Some(turned) = read.drawn.filling("answer", press.as_ref(), palette) {
+            return div().flex_1().min_h_0().child(turned).into_any_element();
+        }
+        // Why it changed is read beside the change: both are in view.
+        let tall = if open.why.is_some() {
+            CHART * 0.6
+        } else {
+            CHART
+        };
+        if let Some(drawn) = read.drawn.view("answer", tall, press.as_ref(), palette) {
+            return drawn;
+        }
+        let ways = Ways {
+            press,
+            sorted: open.sheet.sorted,
+        };
+        div()
+            .map(|d| {
+                if fills {
+                    d.flex_1().min_h_0()
+                } else {
+                    d.h(px(tall + S6 * 2.))
+                }
+            })
+            .child(charts::table("answer", &read.listed, &ways, palette))
             .into_any_element()
     }
 

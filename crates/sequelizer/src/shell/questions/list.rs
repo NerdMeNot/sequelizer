@@ -33,6 +33,7 @@ pub(in crate::shell) const fn chart_icon(chart: Chart) -> Icon {
         Chart::Figure => Icon::Hash,
         Chart::Goal => Icon::Flag,
         Chart::Table => Icon::Table,
+        Chart::Pivot => Icon::Crossing,
         Chart::Bars => Icon::BarsAcross,
         Chart::Share => Icon::Slice,
         Chart::Heatmap => Icon::Cells,

@@ -1,13 +1,16 @@
-//! An answer drawn: the twelve charts, each worked out once as its rows
+//! An answer drawn: the thirteen charts, each worked out once as its rows
 //! arrive ([`Drawn`]) and then only painted. Bars and columns are plain
 //! boxes, lines and areas one path each; every mark answers the pointer
 //! with its figures, and nothing moves by itself.
 
 mod marks;
 mod parts;
+mod pivot;
 mod table;
 mod times;
 
+use pivot::Turned;
+pub use pivot::turning;
 pub use table::{Listed, Ways, first_rows, table};
 pub use times::over_time;
 
@@ -76,6 +79,8 @@ pub struct Drawn {
     so_far: bool,
     /// What a ranking's marks add up to, each a part of it.
     whole: Option<f64>,
+    /// The rows turned, for a pivot table.
+    turned: Option<Rc<Turned>>,
     /// The answer in a figure: "519 refunds".
     pub headline: Option<SharedString>,
 }
@@ -95,6 +100,9 @@ impl Drawn {
         } else {
             read.drawn_as(look.chart)
         };
+        let turned = matches!(plot, Plot::Turned)
+            .then(|| Turned::of(listed, &look.turn))
+            .flatten();
         let one = match &plot {
             Plot::Along { series, .. } => match series.as_slice() {
                 [one] => Some(one),
@@ -113,7 +121,7 @@ impl Drawn {
             // A fall that is only a stretch not over yet isn't one.
             Plot::Along { series, .. } => series.iter().all(|one| adds(&one.name)),
             Plot::Figure { name, .. } => adds(name),
-            Plot::Crossed { .. } | Plot::Pairs { .. } | Plot::Table => false,
+            Plot::Crossed { .. } | Plot::Pairs { .. } | Plot::Table | Plot::Turned => false,
         } && still_going(read.times(), today);
         let labels = match &plot {
             Plot::Along { marks, .. } => moments(marks.iter().map(|m| &**m)),
@@ -129,11 +137,14 @@ impl Drawn {
             _ => None,
         };
         Self {
-            headline: headline(&plot, chart, measure.as_deref(), &adds).filter(|_| !listed.cut),
+            headline: headline(&plot, chart, measure.as_deref(), &adds)
+                .filter(|_| !listed.cut)
+                .or_else(|| turned.as_ref()?.headline().map(SharedString::from)),
             whole: whole(&plot, chart, &adds).filter(|_| !listed.cut),
             labels: labels.into_iter().map(SharedString::from).collect(),
             chart,
             plot,
+            turned: turned.map(Rc::new),
             up,
             across,
             marked,
@@ -151,7 +162,7 @@ impl Drawn {
     pub const fn series(&self) -> usize {
         match &self.plot {
             Plot::Along { series, .. } => series.len(),
-            Plot::Figure { .. } | Plot::Crossed { .. } | Plot::Pairs { .. } | Plot::Table => 1,
+            _ => 1,
         }
     }
 
@@ -178,7 +189,7 @@ impl Drawn {
             },
             Plot::Crossed { values, .. } => *values.get(part?)?.get(at)?,
             Plot::Figure { now, .. } => Some(*now),
-            Plot::Pairs { .. } | Plot::Table => None,
+            Plot::Pairs { .. } | Plot::Table | Plot::Turned => None,
         };
         Some((held, value))
     }
@@ -195,6 +206,12 @@ impl Drawn {
     ) -> Option<AnyElement> {
         let drawn = match (&self.plot, self.chart) {
             (Plot::Table, _) => return None,
+            (Plot::Turned, _) => {
+                let turned = self.turned.as_ref()?;
+                div()
+                    .h(px(height.min(turned.tall(usize::MAX))))
+                    .child(Turned::view(turned, id, usize::MAX, press, palette))
+            }
             (Plot::Along { marks, series }, Chart::Bars) => parts::bars(
                 id,
                 (marks, series),
@@ -241,15 +258,34 @@ impl Drawn {
         Some(drawn.into_any_element())
     }
 
-    /// How many bars a ranking has; `None` for any other chart.
+    /// A pivot table, filling what holds it; `None` for any other chart.
+    pub fn filling(
+        &self,
+        id: &str,
+        press: Option<&Press>,
+        palette: &Palette,
+    ) -> Option<AnyElement> {
+        let turned = self.turned.as_ref()?;
+        Some(
+            div()
+                .size_full()
+                .max_h(px(turned.tall(usize::MAX)))
+                .child(Turned::view(turned, id, usize::MAX, press, palette))
+                .into_any_element(),
+        )
+    }
+
+    /// How many bars a ranking has, or lines a pivot table; `None` for any
+    /// other chart.
     pub fn ranked(&self) -> Option<usize> {
         match (&self.plot, self.chart) {
             (Plot::Along { marks, .. }, Chart::Bars) => Some(marks.len()),
-            _ => None,
+            _ => self.turned.as_ref().map(|turned| turned.lines()),
         }
     }
 
-    /// A ranking's first `shown` bars, where that is what it is.
+    /// A ranking's first `shown` bars or a pivot table's first lines, where
+    /// that is what it is, as tall as they are.
     pub fn leading(
         &self,
         id: &str,
@@ -257,13 +293,17 @@ impl Drawn {
         press: Option<&Press>,
         palette: &Palette,
     ) -> Option<AnyElement> {
-        match (&self.plot, self.chart) {
-            (Plot::Along { marks, series }, Chart::Bars) => Some(
-                parts::bars(id, (marks, series), &self.marked, shown, press, palette)
-                    .into_any_element(),
-            ),
-            _ => None,
+        if let (Plot::Along { marks, series }, Chart::Bars) = (&self.plot, self.chart) {
+            let bars = parts::bars(id, (marks, series), &self.marked, shown, press, palette);
+            return Some(bars.into_any_element());
         }
+        let turned = self.turned.as_ref()?;
+        Some(
+            div()
+                .h(px(turned.tall(shown)))
+                .child(Turned::view(turned, id, shown, press, palette))
+                .into_any_element(),
+        )
     }
 
     /// The chart on a tile of a dashboard: a figure's way there is beside
@@ -352,7 +392,7 @@ fn heights(plot: &Plot, chart: Chart) -> Vec<f64> {
             .flat_map(|s| s.values.iter().flatten().copied())
             .collect(),
         Plot::Pairs { points, .. } => points.iter().map(|(_, y, _)| *y).collect(),
-        Plot::Figure { .. } | Plot::Crossed { .. } | Plot::Table => Vec::new(),
+        Plot::Figure { .. } | Plot::Crossed { .. } | Plot::Table | Plot::Turned => Vec::new(),
     }
 }
 
@@ -377,9 +417,10 @@ pub fn likely(listed: &Listed, now: Chart) -> Vec<Chart> {
         Chart::Columns,
         Chart::Line,
         Chart::Table,
+        Chart::Pivot,
         Chart::Figure,
     ];
-    let mut shown = Vec::with_capacity(6);
+    let mut shown = Vec::with_capacity(7);
     for chart in first {
         if !shown.contains(&chart) && (chart == Chart::Table || rows.fits(chart)) {
             shown.push(chart);

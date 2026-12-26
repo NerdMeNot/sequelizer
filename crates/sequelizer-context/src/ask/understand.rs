@@ -82,8 +82,18 @@ where that value can't be a real one, leave it out, and say so in the note.
 - Beside an average for each of several groups, show how many it is of: one of a single row says little.
 - Counting for each name there is, rows that have none are a group of their own, said as such (No publisher): don't let a join drop them without a word. \
 Which one is the most is asked of those that have a name.
+- Two things crossed (a pivot table, one thing by another) are a row for each pair, never a column for each value: they are turned when they are shown.
 - Figures over time are in time's order. Name each result column plainly, in a few words.
 Before you answer, hold the query against the question once more: would its rows answer exactly what was asked?";
+
+/// Whether the question asks for its answer as a pivot table.
+#[must_use]
+pub fn asks_pivot(question: &str) -> bool {
+    let words = question.to_lowercase();
+    ["pivot", "crosstab", "cross tab", "cross-tab"]
+        .iter()
+        .any(|word| words.contains(word))
+}
 
 /// Said after the rules where it may look when a table's rows are from.
 pub const SPAN_RULES: &str = "\
@@ -1173,6 +1183,13 @@ SELECT 1
             assert_eq!(of("by: month"), None);
         });
         assert!(UNDERSTAND_RULES.contains("why: 2019-06-01"));
+    }
+
+    #[test]
+    fn a_pivot_table_is_asked_for_by_its_names() {
+        assert!(asks_pivot("Pivot flights by carrier and month"));
+        assert!(asks_pivot("a cross-tab of status by kind"));
+        assert!(!asks_pivot("flights by carrier and month"));
     }
 
     #[test]

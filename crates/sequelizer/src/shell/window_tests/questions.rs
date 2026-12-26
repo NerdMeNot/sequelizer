@@ -527,3 +527,38 @@ fn narrow_rows_have_their_chart_beside_them(cx: &mut TestAppContext) {
         "records aren't a chart"
     );
 }
+
+/// Rows of two things crossed are turned: a figure is pressed as its row's
+/// own cell is, and how it is turned is kept with the question.
+#[gpui::test]
+fn a_question_is_a_pivot_table(cx: &mut TestAppContext) {
+    let (shell, _sent, cx) = shop_converse("sqz_window_q_pivot", cx);
+    click("rail-questions", cx);
+    let view = questions(&shell, cx);
+    let crossed = "SELECT 'status ' || status AS status, 'kind ' || id % 2 AS kind, \
+                   count(*) AS refunds FROM sales.refunds GROUP BY 1, 2 ORDER BY 1, 2";
+    super::dashboards::keep_drawn(&view, crossed, "Crossed", cx);
+    view.update_in(cx, |view, window, cx| {
+        view.dev_take("look", "", window, cx);
+    });
+    cx.run_until_parked();
+    click("chart-pivot", cx);
+    assert_eq!(
+        view.read_with(cx, |v, _| v.reads().unwrap().0),
+        Chart::Pivot
+    );
+    assert!(cx.debug_bounds("pivot").is_some());
+    // Status runs down unless it is asked across.
+    click("pivot-across-0", cx);
+    cx.run_until_parked();
+    let across = view.read_with(cx, |view, _| view.all()[0].look.turn.across.clone());
+    assert_eq!(across.as_deref(), Some("status"));
+    view.update_in(cx, |view, window, cx| {
+        view.dev_take("done", "", window, cx);
+    });
+    cx.run_until_parked();
+    // A crossing's rows are looked into as the row's own.
+    click("cell-0-2", cx);
+    click("offer-0-0", cx);
+    assert!(view.read_with(cx, |view, _| view.is_looking_into()));
+}

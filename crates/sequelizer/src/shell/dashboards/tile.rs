@@ -352,7 +352,13 @@ impl Dashboards {
     ) -> AnyElement {
         let name = format!("tile-{id}");
         let legend = if read.drawn.series() > 1 { LEGEND } else { 0. };
-        let height = (room - UNDER - legend).max(40.);
+        // A table's names are its own: nothing is said under it.
+        let under = if read.drawn.chart() == Chart::Pivot {
+            0.
+        } else {
+            UNDER
+        };
+        let height = (room - under - legend).max(40.);
         match read
             .drawn
             .on_tile(&name, called, height, press.as_ref(), palette)

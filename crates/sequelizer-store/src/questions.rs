@@ -5,6 +5,7 @@
 use std::time::SystemTime;
 
 use rusqlite::{Row, Transaction, params};
+use sequelizer_engine::chart::pivot::Turn;
 use sequelizer_engine::chart::{Chart, Look};
 use sequelizer_engine::question::{Accepts, Asks, Blank, CameFrom, built_from, built_text};
 
@@ -50,7 +51,7 @@ pub struct Version {
 }
 
 const COLUMNS: &str = "id, name, answers, folder, starred, came, thread, chart, stands_above, \
-                       line_at, line_word, before, created_at, ran_at";
+                       line_at, line_word, before, turn, created_at, ran_at";
 
 impl Store {
     /// A database's questions, by name.
@@ -292,6 +293,7 @@ fn question(row: &Row<'_>) -> rusqlite::Result<Question> {
             stands_above: row.get("stands_above")?,
             line: line_at.map(|at| (at, word)),
             before: row.get("before")?,
+            turn: Turn::of_text(&row.get::<_, String>("turn")?),
         },
         filters: Vec::new(),
         created_at: time(row.get("created_at")?),
@@ -319,14 +321,15 @@ fn write_look(tx: &Transaction<'_>, id: i64, look: &Look) -> Result<()> {
         .map_or((None, ""), |(at, word)| (Some(*at), &**word));
     tx.execute(
         "UPDATE question SET chart = ?2, stands_above = ?3, line_at = ?4, line_word = ?5,
-                before = ?6 WHERE id = ?1",
+                before = ?6, turn = ?7 WHERE id = ?1",
         params![
             id,
             look.chart.key(),
             look.stands_above,
             line_at,
             word,
-            look.before
+            look.before,
+            look.turn.as_text(),
         ],
     )?;
     Ok(())
@@ -409,6 +412,7 @@ mod tests {
             },
             look: Look {
                 line: Some((60., "usual".into())),
+                turn: Turn::of_text("shaded\nacross reason"),
                 ..Look::of(Chart::Columns)
             },
             ..NewQuestion::default()

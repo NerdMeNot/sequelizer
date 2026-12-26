@@ -12,6 +12,7 @@ use super::list::chart_icon;
 use super::page::section;
 use super::{Answer, Open, Questions, Side, today};
 use crate::assets::Icon;
+use crate::charts::turning;
 use crate::field::{FieldEvent, TextField};
 use crate::theme::Palette;
 use crate::theme::size::{RADIUS, S1, S2, S3, S4, TIGHT};
@@ -179,6 +180,27 @@ impl Questions {
             .flex()
             .flex_col()
             .gap(px(S4))
+            .children(match &open.answer {
+                Answer::Read(read) if now == Chart::Pivot => {
+                    let turn = &open.sheet.look.turn;
+                    turning(
+                        &read.listed,
+                        turn,
+                        palette,
+                        cx,
+                        |view: &mut Self, what, cx| {
+                            view.change_look(
+                                |look| Look {
+                                    turn: what.on(look.turn),
+                                    ..look
+                                },
+                                cx,
+                            );
+                        },
+                    )
+                }
+                _ => None,
+            })
             .when(along || now == Chart::Bars, |d| {
                 d.child(labelled("Stand out above", &form.above))
             })
@@ -252,6 +274,7 @@ impl Questions {
             .child(icon(chart_icon(chart), 16., ink))
             .child(div().text_center().child(match chart {
                 Chart::Stacked => "Stacked",
+                Chart::Pivot => "Pivot",
                 _ => chart.name(),
             }));
         if enabled {

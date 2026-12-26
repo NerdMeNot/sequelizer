@@ -143,7 +143,7 @@ pub const fn least(shows: &Shows, chart: Chart) -> (u16, u16) {
     match (shows, chart) {
         (Shows::Heading(_) | Shows::Text(_), _) => (2, 1),
         (Shows::Question(_), Chart::Figure | Chart::Goal) => (2, 2),
-        (Shows::Question(_), Chart::Table) => (3, 3),
+        (Shows::Question(_), Chart::Table | Chart::Pivot) => (3, 3),
         (Shows::Question(_), _) => (3, 4),
     }
 }

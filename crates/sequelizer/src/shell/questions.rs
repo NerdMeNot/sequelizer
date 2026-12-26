@@ -1256,7 +1256,7 @@ impl Open {
     fn lists_rows(&self) -> bool {
         matches!(self.mode, Mode::Asked)
             && matches!(&self.answer, Answer::Read(read)
-                if read.drawn.chart() == Chart::Table && !read.listed.rows.is_empty())
+                if matches!(read.drawn.chart(), Chart::Table | Chart::Pivot) && !read.listed.rows.is_empty())
     }
 
     /// What is open as a question to keep.

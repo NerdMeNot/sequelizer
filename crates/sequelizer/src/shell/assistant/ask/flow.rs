@@ -502,6 +502,11 @@ pub(super) fn made(
 }
 
 fn landed(this: &WeakEntity<Assistant>, session: &Session, ran: Ran, cx: &mut AsyncApp) {
+    let ran = if ask::asks_pivot(&session.question) {
+        ran.turned()
+    } else {
+        ran
+    };
     let said = match ran.sent {
         0 => format!("Read {}", session.on),
         sent => format!(

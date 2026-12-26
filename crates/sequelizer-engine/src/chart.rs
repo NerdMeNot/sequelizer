@@ -1,8 +1,9 @@
-//! The twelve ways an answer's rows are drawn, each for one job: which of
+//! The thirteen ways an answer's rows are drawn, each for one job: which of
 //! them fit the rows, which one to start with, and the figures each draws.
 //! Worked out from the values alone; nothing here draws.
 
 pub mod axis;
+pub mod pivot;
 
 /// The most points along a chart.
 pub const POINTS: usize = 400;
@@ -26,6 +27,7 @@ pub enum Chart {
     Goal,
     #[default]
     Table,
+    Pivot,
     Stacked,
     Bars,
     Share,
@@ -36,13 +38,14 @@ pub enum Chart {
 
 impl Chart {
     /// Every one, in the order they are offered.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Columns,
         Self::Line,
         Self::Area,
         Self::Figure,
         Self::Goal,
         Self::Table,
+        Self::Pivot,
         Self::Stacked,
         Self::Bars,
         Self::Share,
@@ -61,6 +64,7 @@ impl Chart {
             Self::Figure => "figure",
             Self::Goal => "goal",
             Self::Table => "table",
+            Self::Pivot => "pivot",
             Self::Stacked => "stacked",
             Self::Bars => "bars",
             Self::Share => "share",
@@ -84,6 +88,7 @@ impl Chart {
             Self::Figure => "Figure",
             Self::Goal => "Goal",
             Self::Table => "Table",
+            Self::Pivot => "Pivot table",
             Self::Stacked => "Stacked columns",
             Self::Bars => "Bars",
             Self::Share => "Share",
@@ -101,6 +106,7 @@ impl Chart {
             Self::Area => "Needs a date and one number",
             Self::Figure | Self::Goal => "Needs a number",
             Self::Table => "",
+            Self::Pivot => "Needs two things to cross, each pair once, and a number",
             Self::Stacked => "Needs a date, a number, and what it is made of",
             Self::Bars => "Needs a name and a number",
             Self::Share => "Needs a few names and a number, none below zero",
@@ -166,6 +172,8 @@ pub enum Plot {
     },
     /// The rows themselves.
     Table,
+    /// The rows turned ([`pivot`]), by whoever holds them.
+    Turned,
 }
 
 impl<'a, R: AsRef<[Option<Box<str>>]>> Rows<'a, R> {
@@ -419,6 +427,7 @@ impl<'a, R: AsRef<[Option<Box<str>>]>> Rows<'a, R> {
                     && !numbers.is_empty()
                     && self.falls()
             }
+            Chart::Pivot => self.turns(),
             Chart::Heatmap => self.crossing().is_some(),
             Chart::Scatter => count >= 3 && numbers.len() >= 2 && times.is_empty(),
         }
@@ -445,6 +454,7 @@ impl<'a, R: AsRef<[Option<Box<str>>]>> Rows<'a, R> {
             Chart::Columns
         };
         [
+            Chart::Pivot,
             Chart::Stacked,
             over_time,
             Chart::Heatmap,
@@ -455,6 +465,8 @@ impl<'a, R: AsRef<[Option<Box<str>>]>> Rows<'a, R> {
         .find(|chart| match chart {
             // Several measures side by side aren't parts of one total.
             Chart::Stacked => numbers == 1 && self.fits(Chart::Stacked),
+            // Several figures of two things crossed are read side by side.
+            Chart::Pivot => numbers > 1 && self.fits(Chart::Pivot) && self.is_dense(),
             // Months of several years, each bar called only "Jan".
             Chart::Bars => self.fits(Chart::Bars) && !self.names_repeat(),
             chart => self.fits(*chart),
@@ -495,6 +507,7 @@ impl<'a, R: AsRef<[Option<Box<str>>]>> Rows<'a, R> {
     pub fn plot(&self, chart: Chart) -> Plot {
         match self.drawn_as(chart) {
             Chart::Table => Plot::Table,
+            Chart::Pivot => Plot::Turned,
             Chart::Figure | Chart::Goal => self.figure().unwrap_or(Plot::Table),
             Chart::Heatmap => self.crossed().unwrap_or(Plot::Table),
             Chart::Scatter => self.pairs().unwrap_or(Plot::Table),
@@ -557,8 +570,15 @@ impl<'a, R: AsRef<[Option<Box<str>>]>> Rows<'a, R> {
                 }
                 None => Some(Vec::new()),
             },
-            Plot::Table => None,
+            // Its cells are the rows' own, pressed as such.
+            Plot::Table | Plot::Turned => None,
         }
+    }
+
+    /// Whether half the places where two things cross have a row.
+    fn is_dense(&self) -> bool {
+        let pivot = self.pivot(&pivot::Turn::default(), &[]);
+        pivot.is_some_and(|pivot| self.rows.len() * 2 >= pivot.heads.len() * pivot.lines.len())
     }
 
     /// Whether bars named by a part of a date would share their names.
@@ -874,6 +894,8 @@ pub struct Look {
     pub line: Option<(f64, Box<str>)>,
     /// The period before is drawn behind.
     pub before: bool,
+    /// How a pivot table is turned.
+    pub turn: pivot::Turn,
 }
 
 impl Look {

@@ -13,6 +13,7 @@
 
 use gpui::{Context, Window};
 use sequelizer_context::Name;
+use sequelizer_engine::chart::pivot::Turn;
 use sequelizer_engine::chart::{Chart, Look};
 use sequelizer_engine::question::{CameFrom, Step, Sum};
 use sequelizer_store::NewQuestion;
@@ -110,6 +111,15 @@ impl Questions {
                         ..open.sheet.look.clone() // changed, then kept
                     };
                     self.redraw(look, cx);
+                }
+            }
+            // As it is kept: `turn:largest`, `turn:shaded`, `turn:across <column>`.
+            "turn" => {
+                if let Some(open) = &self.open {
+                    let look = open.sheet.look.clone(); // changed, then kept
+                    let turn = format!("{}\n{of}", look.turn.as_text());
+                    let turn = Turn::of_text(&turn);
+                    self.redraw(Look { turn, ..look }, cx);
                 }
             }
             // In the store's own order: list the pages kept so far.

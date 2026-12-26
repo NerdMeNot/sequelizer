@@ -62,6 +62,7 @@ const ICONS: &[(&str, &str)] = &[
     icon!("chart-bar-horizontal.svg"),
     icon!("chart-pie-slice.svg"),
     icon!("grid-nine.svg"),
+    icon!("grid-four.svg"),
     icon!("chart-scatter.svg"),
     icon!("funnel.svg"),
     icon!("eye.svg"),
@@ -150,6 +151,8 @@ pub enum Icon {
     BarsAcross,
     Slice,
     Cells,
+    /// A pivot table.
+    Crossing,
     Scatter,
     Funnel,
     /// Hold here to move it.
@@ -231,6 +234,7 @@ impl Icon {
             Self::BarsAcross => "icons/chart-bar-horizontal.svg",
             Self::Slice => "icons/chart-pie-slice.svg",
             Self::Cells => "icons/grid-nine.svg",
+            Self::Crossing => "icons/grid-four.svg",
             Self::Scatter => "icons/chart-scatter.svg",
             Self::Funnel => "icons/funnel.svg",
             Self::Grip => "icons/dots-six-vertical.svg",
@@ -358,6 +362,7 @@ mod tests {
             Icon::BarsAcross,
             Icon::Slice,
             Icon::Cells,
+            Icon::Crossing,
             Icon::Scatter,
             Icon::Funnel,
             Icon::Grip,

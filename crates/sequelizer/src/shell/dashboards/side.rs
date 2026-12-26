@@ -353,9 +353,41 @@ impl Dashboards {
             panel
                 .children(Self::shown_as(open, tile, &look, palette, cx))
                 .children(line)
+                .children(Self::turned(open, tile, &look, palette, cx))
                 .children(self.own_filters(open, tile, shown, window, palette, cx))
                 .child(Self::hides(tile.id, shown.hide_empty, palette, cx))
                 .child(Self::tile_foot(tile.id, shown.question, palette, cx)),
+        )
+    }
+
+    /// How a pivot table on it is turned.
+    fn turned(
+        open: &Open,
+        tile: &Tile,
+        look: &Look,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        let Answer::Read(read) = &open.answer(tile.id)?.answer else {
+            return None;
+        };
+        if look.chart != Chart::Pivot {
+            return None;
+        }
+        let id = tile.id;
+        charts::turning(
+            &read.listed,
+            &look.turn,
+            palette,
+            cx,
+            move |view: &mut Self, what, cx| {
+                let change = |look: Look| Look {
+                    turn: what.on(look.turn),
+                    ..look
+                };
+                view.change_look(id, change, None, cx);
+                view.read(cx);
+            },
         )
     }
 
@@ -396,6 +428,7 @@ impl Dashboards {
                 .child(icon(chart_icon(chart), ICON, ink))
                 .child(match chart {
                     Chart::Stacked => "Stacked",
+                    Chart::Pivot => "Pivot",
                     _ => chart.name(),
                 })
                 .on_click(cx.listener(move |view, _, _, cx| {

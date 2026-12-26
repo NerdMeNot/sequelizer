@@ -456,7 +456,10 @@ fn drawing(
     }
     let drawn = ran.drawn.as_ref()?;
     let Some(all) = drawn.ranked().filter(|all| *all > BARS_WHOLE) else {
-        return drawn.view(&id, DRAWN, Some(&press(this, index)), palette);
+        // A pivot table that is short enough to read whole takes its height.
+        let press = press(this, index);
+        let whole = drawn.leading(&id, BARS_WHOLE, Some(&press), palette);
+        return whole.or_else(|| drawn.view(&id, DRAWN, Some(&press), palette));
     };
     let (shown, label) = if asking.whole == Some(Face::Chart) {
         (all, "Show less".to_owned())

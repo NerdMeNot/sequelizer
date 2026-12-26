@@ -181,6 +181,19 @@ impl Ran {
         }
     }
 
+    /// These rows as a pivot table, where they can be one.
+    fn turned(self) -> Self {
+        let rows = Rows::new(&self.listed.columns, &self.listed.rows);
+        if !rows.fits(Chart::Pivot) {
+            return self;
+        }
+        let drawn = Drawn::of(&self.listed, &Look::of(Chart::Pivot), None);
+        Self {
+            drawn: Some(Rc::new(drawn)),
+            ..self
+        }
+    }
+
     pub(super) const fn slow(&self) -> bool {
         self.ms >= SLOW_MS
     }

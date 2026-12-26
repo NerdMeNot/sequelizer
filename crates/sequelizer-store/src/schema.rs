@@ -901,6 +901,11 @@ const MIGRATIONS: &[&str] = &[
         endpoint   TEXT
     );
     ",
+    // How a pivot table is turned, as `sequelizer-engine`'s `Turn` writes it.
+    "
+    ALTER TABLE question ADD COLUMN turn TEXT NOT NULL DEFAULT '';
+    ALTER TABLE dashboard_tile ADD COLUMN turn TEXT NOT NULL DEFAULT '';
+    ",
 ];
 
 /// Brings `db` up to the newest schema this build knows. Each step is one

@@ -60,7 +60,7 @@ impl Preview {
     pub(super) fn of(question: &Question, read: Answered) -> Self {
         let Listed { columns, rows, .. } = &read.listed;
         let drawn = Box::new(Drawn::of(&read.listed, &question.look, read.before));
-        let rows = (drawn.chart() == Chart::Table).then(|| {
+        let rows = matches!(drawn.chart(), Chart::Table | Chart::Pivot).then(|| {
             // The few it shows; the rest are let go.
             let few = rows.iter().take(ROWS).cloned().collect();
             Box::new(Listed::new(columns.clone(), few))

@@ -221,7 +221,7 @@ fn value(cell: Option<&str>) -> Option<f64> {
 
 /// A figure the query worked out, set apart by thousands; one that is a
 /// name, as a year is, as it is.
-fn written<'c>(name: &str, cell: &'c str) -> Cow<'c, str> {
+pub(super) fn written<'c>(name: &str, cell: &'c str) -> Cow<'c, str> {
     let plain = value(Some(cell)).is_none_or(|value| written_plain(name, value));
     let set = if plain { None } else { separated(cell) };
     set.map_or(Cow::Borrowed(cell), Cow::Owned)

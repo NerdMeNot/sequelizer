@@ -1680,6 +1680,7 @@ impl Shell {
             confirm: self.typed_name(),
             uses: Entity::clone(&self.uses),
             can: self.can(),
+            saved: self.saved.as_ref().map(|saved| saved.id),
         };
         let view = cx.new(|cx| {
             let mut view = TableView::new(opened, window, cx);
@@ -1720,10 +1721,22 @@ impl Shell {
                     let name = view.read(cx).qualified();
                     shell.ask_about_column(&name, column.as_deref(), window, cx);
                 }
+                TableEvent::AskThis(words) => {
+                    let name = view.read(cx).qualified();
+                    shell.ask_about(Some(&name.to_string()), window, cx);
+                    if shell.converse_shown() {
+                        let assistant = Entity::clone(&shell.assistant);
+                        assistant.update(cx, |assistant, cx| assistant.compose(words, cx));
+                    }
+                }
                 TableEvent::Filtered => {
                     if let Some(connection) = shell.link.connection() {
                         view.update(cx, |view, cx| view.read_data(connection, cx));
                     }
+                }
+                TableEvent::Narrow => {
+                    let assistant = shell.assistant.downgrade();
+                    view.update(cx, |view, cx| view.narrow_by(assistant, window, cx));
                 }
                 TableEvent::Commit => shell.commit_edits(view, window, cx),
                 TableEvent::Export => {
@@ -4199,6 +4212,11 @@ impl Shell {
         if ai_switch::is_off(self.saved.as_ref().map(|saved| saved.id), cx) {
             if self.editing.is_some() {
                 self.close_edit(false, window, cx);
+            }
+            for tab in &self.tabs {
+                if let Some(view) = tab.object.as_ref().and_then(ObjectTab::table) {
+                    view.update(cx, |view, cx| view.stop_narrowing(cx));
+                }
             }
             self.assistant.update(cx, Assistant::turned_off);
             if let Some(meaning) = &self.meaning {

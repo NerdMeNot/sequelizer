@@ -18,6 +18,7 @@ mod learn;
 mod lex;
 pub mod listed;
 mod member;
+pub mod narrow;
 mod put_back;
 mod repeats;
 mod scope;

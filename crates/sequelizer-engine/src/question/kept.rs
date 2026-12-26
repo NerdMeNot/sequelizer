@@ -148,6 +148,8 @@ fn holds_parts(holds: &Holds) -> Vec<String> {
             Test::Contains(v) => one("contains", v),
             Test::Above(v) => one("above", v),
             Test::Below(v) => one("below", v),
+            Test::AtLeast(v) => one("at-least", v),
+            Test::AtMost(v) => one("at-most", v),
             Test::IsNull => vec!["null".to_owned()],
             Test::IsNotNull => vec!["not-null".to_owned()],
             Test::InLast { amount, unit } => {
@@ -180,6 +182,8 @@ fn holds_of(parts: &[String]) -> Option<Holds> {
         ["contains", v] => Holds::Fixed(Test::Contains((*v).into())),
         ["above", v] => Holds::Fixed(Test::Above((*v).into())),
         ["below", v] => Holds::Fixed(Test::Below((*v).into())),
+        ["at-least", v] => Holds::Fixed(Test::AtLeast((*v).into())),
+        ["at-most", v] => Holds::Fixed(Test::AtMost((*v).into())),
         ["null"] => Holds::Fixed(Test::IsNull),
         ["not-null"] => Holds::Fixed(Test::IsNotNull),
         ["last", amount, unit] => Holds::Fixed(Test::InLast {
@@ -249,6 +253,8 @@ mod tests {
             Test::Contains("%".into()),
             Test::Above("1".into()),
             Test::Below("2".into()),
+            Test::AtLeast("3".into()),
+            Test::AtMost("4".into()),
             Test::IsNull,
             Test::IsNotNull,
             Test::InLast {

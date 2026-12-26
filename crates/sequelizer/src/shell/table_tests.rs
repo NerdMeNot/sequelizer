@@ -159,6 +159,7 @@ fn bench_with<'a>(
                 uses: cx.new(|_| super::super::uses::Uses::default()),
                 can: sequelizer_engine::Engine::Postgres
                     .capabilities(sequelizer_engine::Version::new(17, 0)),
+                saved: None,
             },
             window,
             cx,

@@ -63,6 +63,8 @@ pub fn condition(filter: &Filter) -> String {
         ),
         Test::Above(v) => format!("{column} > {}", typed(v, ty)),
         Test::Below(v) => format!("{column} < {}", typed(v, ty)),
+        Test::AtLeast(v) => format!("{column} >= {}", typed(v, ty)),
+        Test::AtMost(v) => format!("{column} <= {}", typed(v, ty)),
         Test::IsNull => format!("{column} IS NULL"),
         Test::IsNotNull => format!("{column} IS NOT NULL"),
         Test::PathEquals { path, value } => {
@@ -814,6 +816,14 @@ mod tests {
         assert_eq!(
             c(Test::Below("5".into())),
             "\"Total\" < E'5'::numeric(10,2)"
+        );
+        assert_eq!(
+            c(Test::AtLeast("5".into())),
+            "\"Total\" >= E'5'::numeric(10,2)"
+        );
+        assert_eq!(
+            c(Test::AtMost("5".into())),
+            "\"Total\" <= E'5'::numeric(10,2)"
         );
         assert_eq!(c(Test::IsNull), "\"Total\" IS NULL");
         assert_eq!(c(Test::IsNotNull), "\"Total\" IS NOT NULL");

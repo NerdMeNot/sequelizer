@@ -14,6 +14,7 @@ mod lake;
 mod long_values;
 mod monitor;
 mod moving;
+mod narrow;
 mod offline;
 mod optimise;
 mod questions;

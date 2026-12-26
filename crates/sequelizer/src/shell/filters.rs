@@ -25,6 +25,10 @@ use crate::theme::{self, Palette};
 use crate::ui::{Button, Kind, backdrop, icon, popover_shadow};
 use crate::units;
 
+mod words;
+
+use words::{Asked, Held};
+
 actions!(filter_bar, [Close]);
 
 const CONTEXT: &str = "FilterBar";
@@ -53,6 +57,10 @@ const MARK: f32 = 14.;
 pub enum FilterEvent {
     /// The filters changed: read the rows again.
     Changed,
+    /// What is typed is to be read as filters.
+    Ask,
+    /// What is typed is a question for a conversation.
+    Converse,
 }
 
 /// The server's plan for the filters.
@@ -85,6 +93,10 @@ struct Draft {
     plan: Option<Planned>,
     /// The tests are listed, to pick another.
     testing: bool,
+    /// What is typed, asked about as words.
+    asked: Option<Asked>,
+    /// Said over the column's values: which the person is to pick.
+    note: Option<SharedString>,
     _field_events: [Subscription; 2],
     reading_common: Option<Task<()>>,
 }
@@ -112,6 +124,10 @@ pub struct FilterBar {
     /// for screenshots. For development, never in normal use.
     dev_open: Option<String>,
     planning: Option<Task<()>>,
+    /// The saved connection, whose AI switch says whether words are read.
+    saved: Option<i64>,
+    /// The filters before the ones words made, until they change again.
+    before: Option<Vec<Filter>>,
 }
 
 impl EventEmitter<FilterEvent> for FilterBar {}
@@ -123,8 +139,10 @@ impl Focusable for FilterBar {
 }
 
 impl FilterBar {
-    pub(super) fn new(cx: &Context<Self>) -> Self {
+    pub(super) fn new(saved: Option<i64>, cx: &Context<Self>) -> Self {
         Self {
+            saved,
+            before: None,
             focus: cx.focus_handle(),
             columns: Vec::new(),
             filters: Vec::new(),
@@ -227,7 +245,9 @@ impl FilterBar {
                 | Test::NotEquals(v)
                 | Test::Contains(v)
                 | Test::Above(v)
-                | Test::Below(v),
+                | Test::Below(v)
+                | Test::AtLeast(v)
+                | Test::AtMost(v),
             ) => (v.to_string(), Unit::Hour, Vec::new()),
             Some(Test::InLast { amount, unit }) => (amount.to_string(), *unit, Vec::new()),
             // The draft's own copy: changing it leaves the filter as it is
@@ -245,18 +265,19 @@ impl FilterBar {
                 .frameless()
                 .with_placeholder("Type a value")
         });
-        let find = cx.new(|cx| {
-            TextField::new("", cx)
-                .frameless()
-                .with_placeholder("Find a column")
-        });
+        let hint = if self.takes_words(cx) {
+            "A column, or in your own words"
+        } else {
+            "Find a column"
+        };
+        let find = cx.new(|cx| TextField::new("", cx).frameless().with_placeholder(hint));
         let events = [
             cx.subscribe_in(&field, window, |bar, _, event, _, cx| match event {
                 FieldEvent::Changed => bar.draft_changed(cx),
                 FieldEvent::Submit => bar.apply(cx),
             }),
             cx.subscribe_in(&find, window, |bar, _, event, window, cx| match event {
-                FieldEvent::Changed => cx.notify(),
+                FieldEvent::Changed => bar.stop_asking(cx),
                 FieldEvent::Submit => bar.pick_found(window, cx),
             }),
         ];
@@ -273,6 +294,8 @@ impl FilterBar {
             common: None,
             plan: None,
             testing: false,
+            asked: None,
+            note: None,
             _field_events: events,
             reading_common: None,
         });
@@ -307,8 +330,17 @@ impl FilterBar {
             .map(|(at, (name, type_name))| (at, &**name, Family::of(type_name)))
     }
 
-    /// Return in the box: the first column found.
+    /// Return in the box: the first column found, else what is typed as
+    /// words; and the filters they became, once those are there.
     fn pick_found(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .draft
+            .as_ref()
+            .is_some_and(|draft| draft.asked.is_some())
+        {
+            self.apply_held(cx);
+            return;
+        }
         let first = self.draft.as_ref().and_then(|draft| {
             let find = draft.find.read(cx);
             self.found(find.text().trim()).next().map(|(at, ..)| at)
@@ -316,6 +348,8 @@ impl FilterBar {
         if let Some(at) = first {
             self.pick_column(at, cx);
             self.refocus(window, cx);
+        } else {
+            self.ask(cx);
         }
     }
 
@@ -326,6 +360,7 @@ impl FilterBar {
         };
         draft.column = Some(column);
         draft.testing = false;
+        draft.note = None;
         draft.chosen.clear();
         draft.common = None;
         // Each type starts at the test that suits it best.
@@ -575,6 +610,7 @@ impl FilterBar {
 
     fn changed(&mut self, cx: &mut Context<Self>) {
         self.exact = None;
+        self.before = None;
         self.plan_applied(cx);
         cx.emit(FilterEvent::Changed);
         cx.notify();
@@ -678,7 +714,31 @@ impl FilterBar {
             })
             .collect();
         let none = columns.is_empty();
-        let complete = self.drafted(cx).is_some();
+        let ask = self.words_row(typed, none, palette, cx);
+        let is_asked = draft.asked.is_some();
+        let complete = draft
+            .holds()
+            .map_or_else(|| !is_asked && self.drafted(cx).is_some(), Held::may_apply);
+        let list = div()
+            .id("filter-columns")
+            .max_h(px(LIST))
+            .overflow_y_scroll()
+            .p(px(S1))
+            .children(columns)
+            .when(none && ask.is_none(), |d| {
+                d.child(
+                    div()
+                        .p(px(S2))
+                        .small()
+                        .text_color(rgb(palette.muted))
+                        .child("No column by that name"),
+                )
+            })
+            .children(ask);
+        let list = match &draft.asked {
+            Some(asked) => Self::asked_view(asked, palette),
+            None => list.into_any_element(),
+        };
         let panel = div()
             .id("filter-editor")
             .debug_selector(|| "filter-editor".to_owned())
@@ -707,55 +767,8 @@ impl FilterBar {
                     .child(mark(Some(Icon::Search), palette.muted))
                     .child(div().flex_1().min_w_0().child(draft.find.clone())),
             )
-            .child(
-                div()
-                    .id("filter-columns")
-                    .max_h(px(LIST))
-                    .overflow_y_scroll()
-                    .p(px(S1))
-                    .children(columns)
-                    .when(none, |d| {
-                        d.child(
-                            div()
-                                .p(px(S2))
-                                .small()
-                                .text_color(rgb(palette.muted))
-                                .child("No column by that name"),
-                        )
-                    }),
-            )
-            .child(
-                row()
-                    .h(px(FIND + S1))
-                    .pl(px(S3))
-                    .pr(px(S2))
-                    .border_t_1()
-                    .border_color(rgb(palette.border))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .children(self.warning(draft, palette)),
-                    )
-                    .when_some(draft.editing, |d, at| {
-                        d.child(
-                            Button::new("filter-delete", "Remove")
-                                .kind(Kind::Quiet)
-                                .small()
-                                .render(palette)
-                                .on_click(cx.listener(move |bar, _, _, cx| bar.remove(at, cx))),
-                        )
-                    })
-                    .child(
-                        Button::new("filter-apply", "Apply")
-                            .kind(Kind::Primary)
-                            .small()
-                            .disabled(!complete)
-                            .render(palette)
-                            .debug_selector(|| "filter-apply".to_owned())
-                            .on_click(cx.listener(|bar, _, _, cx| bar.apply(cx))),
-                    ),
-            );
+            .child(list)
+            .child(self.foot(draft, complete, palette, cx));
         div()
             .absolute()
             .top_full()
@@ -763,6 +776,53 @@ impl FilterBar {
             .child(backdrop(window, cx, |bar: &mut Self, cx| bar.close(cx)))
             .child(deferred(anchored().snap_to_window().child(panel)).with_priority(1))
             .into_any_element()
+    }
+
+    /// Under the list: what to know before applying it, and Apply.
+    fn foot(
+        &self,
+        draft: &Draft,
+        complete: bool,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> gpui::Div {
+        row()
+            .h(px(FIND + S1))
+            .pl(px(S3))
+            .pr(px(S2))
+            .border_t_1()
+            .border_color(rgb(palette.border))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .children(self.warning(draft, palette)),
+            )
+            .when_some(draft.editing, |d, at| {
+                d.child(
+                    Button::new("filter-delete", "Remove")
+                        .kind(Kind::Quiet)
+                        .small()
+                        .render(palette)
+                        .on_click(cx.listener(move |bar, _, _, cx| bar.remove(at, cx))),
+                )
+            })
+            .children(Self::converse_button(draft, palette, cx))
+            .child(
+                Button::new("filter-apply", "Apply")
+                    .kind(Kind::Primary)
+                    .small()
+                    .disabled(!complete)
+                    .render(palette)
+                    .debug_selector(|| "filter-apply".to_owned())
+                    .on_click(cx.listener(|bar, _, _, cx| {
+                        if bar.draft.as_ref().is_some_and(|d| d.asked.is_some()) {
+                            bar.apply_held(cx);
+                        } else {
+                            bar.apply(cx);
+                        }
+                    })),
+            )
     }
 
     fn column_row(
@@ -813,6 +873,17 @@ impl FilterBar {
         };
         div()
             .pb(px(S1))
+            .children(draft.note.clone().map(|note| {
+                div()
+                    .debug_selector(|| "filter-note".to_owned())
+                    // Its words share the values' edge.
+                    .pl(px(S2 + MARK + S2))
+                    .pr(px(S2))
+                    .py(px(S1))
+                    .small()
+                    .text_color(rgb(palette.muted))
+                    .child(note)
+            }))
             .child(
                 row()
                     .child(mark(None, palette.muted))
@@ -1012,6 +1083,8 @@ pub(super) fn test_of(kind: TestKind, text: &str, unit: Unit, chosen: &[Box<str>
         TestKind::Contains => Test::Contains(value()?),
         TestKind::Above => Test::Above(value()?),
         TestKind::Below => Test::Below(value()?),
+        TestKind::AtLeast => Test::AtLeast(value()?),
+        TestKind::AtMost => Test::AtMost(value()?),
         TestKind::IsNull => Test::IsNull,
         TestKind::IsNotNull => Test::IsNotNull,
         TestKind::PathEquals => return None,
@@ -1056,6 +1129,14 @@ impl Render for FilterBar {
             let value = value.to_owned();
             cx.defer_in(window, move |bar, window, cx| {
                 bar.open(None, at, window, cx);
+                // `?unpaid, over 100` says it in words and asks.
+                if let Some(said) = asked.strip_prefix('?') {
+                    if let Some(draft) = &bar.draft {
+                        draft.find.update(cx, |find, cx| find.set_text(said, cx));
+                    }
+                    bar.ask(cx);
+                    return;
+                }
                 if contains {
                     bar.pick_kind(TestKind::Contains, cx);
                 }
@@ -1124,6 +1205,7 @@ impl Render for FilterBar {
                     )
                     .children(editor),
             )
+            .children(self.undo_button(palette, cx))
             .child(div().flex_1())
             .children(self.matching(palette))
     }

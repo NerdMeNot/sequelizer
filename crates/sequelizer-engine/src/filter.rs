@@ -26,6 +26,10 @@ pub enum Test {
     Contains(Box<str>),
     Above(Box<str>),
     Below(Box<str>),
+    /// This or above; a time from this on.
+    AtLeast(Box<str>),
+    /// This or below.
+    AtMost(Box<str>),
     IsNull,
     IsNotNull,
     /// A time within the last `amount` units, up to now.
@@ -125,11 +129,14 @@ impl Family {
     #[must_use]
     pub const fn tests(self) -> &'static [TestKind] {
         use TestKind::{
-            Above, Below, Contains, Equals, InLast, IsNotNull, IsNull, NotEquals, OneOf,
+            Above, AtLeast, AtMost, Below, Contains, Equals, InLast, IsNotNull, IsNull, NotEquals,
+            OneOf,
         };
         match self {
-            Self::Number => &[Equals, NotEquals, Above, Below, OneOf, IsNull, IsNotNull],
-            Self::Time => &[InLast, Above, Below, Equals, IsNull, IsNotNull],
+            Self::Number => &[
+                Equals, NotEquals, Above, AtLeast, Below, AtMost, OneOf, IsNull, IsNotNull,
+            ],
+            Self::Time => &[InLast, AtLeast, Above, Below, Equals, IsNull, IsNotNull],
             Self::Text => &[
                 Equals, OneOf, Contains, NotEquals, Above, Below, IsNull, IsNotNull,
             ],
@@ -149,6 +156,8 @@ pub enum TestKind {
     Contains,
     Above,
     Below,
+    AtLeast,
+    AtMost,
     IsNull,
     IsNotNull,
     InLast,
@@ -168,8 +177,12 @@ impl TestKind {
             (Self::Contains, _) => "contains",
             (Self::Above, Family::Time) => "is after",
             (Self::Below, Family::Time) => "is before",
+            (Self::AtLeast, Family::Time) => "is from",
+            (Self::AtMost, Family::Time) => "is up to",
             (Self::Above, _) => "is more than",
             (Self::Below, _) => "is less than",
+            (Self::AtLeast, _) => "is at least",
+            (Self::AtMost, _) => "is at most",
             (Self::IsNull, _) => "is empty (NULL)",
             (Self::IsNotNull, _) => "is not empty",
             (Self::InLast, _) => "in the last",
@@ -194,6 +207,8 @@ impl Test {
             Self::Contains(_) => TestKind::Contains,
             Self::Above(_) => TestKind::Above,
             Self::Below(_) => TestKind::Below,
+            Self::AtLeast(_) => TestKind::AtLeast,
+            Self::AtMost(_) => TestKind::AtMost,
             Self::IsNull => TestKind::IsNull,
             Self::IsNotNull => TestKind::IsNotNull,
             Self::InLast { .. } => TestKind::InLast,
@@ -230,6 +245,14 @@ impl Filter {
             Test::Below(v) => match Family::of(&self.type_name) {
                 Family::Time => format!("{column} before {v}"),
                 _ => format!("{column} < {v}"),
+            },
+            Test::AtLeast(v) => match Family::of(&self.type_name) {
+                Family::Time => format!("{column} from {v}"),
+                _ => format!("{column} ≥ {v}"),
+            },
+            Test::AtMost(v) => match Family::of(&self.type_name) {
+                Family::Time => format!("{column} up to {v}"),
+                _ => format!("{column} ≤ {v}"),
             },
             Test::IsNull => format!("{column} is NULL"),
             Test::IsNotNull => format!("{column} is not NULL"),
@@ -307,6 +330,14 @@ mod tests {
         assert_eq!(
             filter("placed_at", "date", Test::Above("2026-12-01".into())).describe(),
             "placed_at after 2026-12-01"
+        );
+        assert_eq!(
+            filter("placed_at", "date", Test::AtLeast("2026-12-01".into())).describe(),
+            "placed_at from 2026-12-01"
+        );
+        assert_eq!(
+            filter("total", "bigint", Test::AtMost("5".into())).describe(),
+            "total ≤ 5"
         );
         assert_eq!(
             filter("total", "numeric(10,2)", Test::Below("5".into())).describe(),

@@ -175,11 +175,16 @@ pub(super) enum TableEvent {
     /// A new conversation with this table added to its question, begun
     /// with one of its columns where that was asked about.
     Ask(Option<Box<str>>),
+    /// A new conversation with this table added, and this question in its
+    /// box, unsent.
+    AskThis(String),
     /// The table has no key to page by: show Data through the tab's own
     /// statement and the server cursor instead.
     NoKey,
     /// The filters changed: read Data again through them.
     Filtered,
+    /// What is typed in the filters is to be read by the assistant.
+    Narrow,
     /// The reviewed edits are to be committed: run them on the
     /// connection.
     Commit,
@@ -339,6 +344,8 @@ pub(super) struct Opened<'a> {
     /// What is kept for the window's database.
     pub(super) uses: Entity<Uses>,
     pub(super) can: Capabilities,
+    /// The saved connection it is read on, if it is one.
+    pub(super) saved: Option<i64>,
 }
 
 impl TableView {
@@ -455,19 +462,26 @@ impl TableView {
             confirm,
             uses,
             can,
+            saved,
         } = opened;
         let editor = cx.new(|cx| {
             let mut editor = SqlEditor::read_only("", cx);
             editor.set_source(source, cx);
             editor
         });
-        let filters = cx.new(|cx| FilterBar::new(cx));
+        let filters = cx.new(|cx| FilterBar::new(saved, cx));
         let filter_events =
             cx.subscribe(&filters, |view, _, event: &FilterEvent, cx| match event {
                 FilterEvent::Changed => {
                     // Other rows than the question it was kept as.
                     view.question = None;
                     cx.emit(TableEvent::Filtered);
+                }
+                FilterEvent::Ask => cx.emit(TableEvent::Narrow),
+                FilterEvent::Converse => {
+                    if let Some(words) = view.filters.update(cx, FilterBar::hand_over) {
+                        cx.emit(TableEvent::AskThis(words));
+                    }
                 }
             });
         let grid_events = cx.subscribe_in(
@@ -815,6 +829,28 @@ impl TableView {
             type_name: type_name.into(),
             test,
         })
+    }
+
+    /// The filters Data is held to.
+    #[cfg(all(test, feature = "server-tests"))]
+    pub(super) fn applied_filters<'a>(&self, cx: &'a gpui::App) -> &'a [Filter] {
+        self.filters.read(cx).filters()
+    }
+
+    /// Has `assistant` read what is typed in the filters.
+    pub(super) fn narrow_by(
+        &self,
+        assistant: gpui::WeakEntity<super::assistant::Assistant>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.filters
+            .update(cx, |bar, cx| bar.answered_by(assistant, window, cx));
+    }
+
+    /// AI was turned off: nothing is being read for the filters.
+    pub(super) fn stop_narrowing(&self, cx: &mut Context<Self>) {
+        self.filters.update(cx, FilterBar::stop_asking);
     }
 
     /// Narrows Data by `filters` too; the rows are read again.

@@ -179,6 +179,8 @@ pub(in crate::shell) fn test_said(test: &Test, family: Family) -> String {
         Test::Contains(v) => format!("holds {v}"),
         Test::Above(v) => format!("{} {v}", if timely { "after" } else { "over" }),
         Test::Below(v) => format!("{} {v}", if timely { "before" } else { "under" }),
+        Test::AtLeast(v) => format!("{} {v}", if timely { "from" } else { "at least" }),
+        Test::AtMost(v) => format!("{} {v}", if timely { "up to" } else { "at most" }),
         Test::IsNull => "is empty".to_owned(),
         Test::IsNotNull => "is not empty".to_owned(),
         Test::InLast { amount: 1, unit } => format!("in the last {}", unit.word(1)),

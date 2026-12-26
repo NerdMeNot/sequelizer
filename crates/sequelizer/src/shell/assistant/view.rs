@@ -2002,7 +2002,7 @@ pub(super) fn composer_frame(focused: bool, palette: &Palette) -> Div {
 /// Words that shine while something works: a soft band of light passes
 /// over them, left to right, every 1.6 s. Only while drawn; nothing runs
 /// once the work ends.
-pub(super) fn shimmer(
+pub(in crate::shell) fn shimmer(
     id: impl Into<gpui::ElementId>,
     words: impl Into<SharedString>,
     palette: &Palette,

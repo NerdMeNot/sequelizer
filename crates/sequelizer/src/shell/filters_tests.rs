@@ -56,7 +56,7 @@ fn bench(
         super::bind_keys(cx);
     });
     let (bar, cx) = cx.add_window_view(|_, cx| {
-        let mut bar = FilterBar::new(cx);
+        let mut bar = FilterBar::new(None, cx);
         bar.set_table(
             vec![
                 ("id".into(), "bigint".into()),

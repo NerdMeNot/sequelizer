@@ -24,6 +24,7 @@ pub mod describe;
 pub mod draft;
 pub mod edit;
 mod keep;
+pub mod narrow;
 mod noticed;
 mod own;
 mod quiet;

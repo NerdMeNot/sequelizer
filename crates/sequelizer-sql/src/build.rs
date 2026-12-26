@@ -225,6 +225,8 @@ pub fn condition(dialect: Dialect, column: &str, only: &Only) -> Option<String> 
             Test::NotEquals(v) => format!("{column} IS DISTINCT FROM {}", value(v)),
             Test::Above(v) => format!("{column} > {}", value(v)),
             Test::Below(v) => format!("{column} < {}", value(v)),
+            Test::AtLeast(v) => format!("{column} >= {}", value(v)),
+            Test::AtMost(v) => format!("{column} <= {}", value(v)),
             Test::OneOf(values) if values.is_empty() => return None,
             Test::OneOf(values) => {
                 let values: Vec<String> = values.iter().map(|v| value(v)).collect();
@@ -447,6 +449,10 @@ mod tests {
         assert_eq!(
             said(&only("bigint", Test::Above("12".into()))).as_deref(),
             Some("x > 12")
+        );
+        assert_eq!(
+            said(&only("bigint", Test::AtLeast("12".into()))).as_deref(),
+            Some("x >= 12")
         );
         assert_eq!(
             said(&only("bigint", Test::Above("1; DROP".into()))).as_deref(),

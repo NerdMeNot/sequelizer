@@ -170,6 +170,8 @@ fn condition(filter: &Filter) -> String {
         ),
         Test::Above(v) => format!("{column} > {}", typed(v)),
         Test::Below(v) => format!("{column} < {}", typed(v)),
+        Test::AtLeast(v) => format!("{column} >= {}", typed(v)),
+        Test::AtMost(v) => format!("{column} <= {}", typed(v)),
         Test::IsNull => format!("{column} IS NULL"),
         Test::IsNotNull => format!("{column} IS NOT NULL"),
         Test::PathEquals { path, value } => format!(

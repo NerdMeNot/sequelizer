@@ -106,7 +106,7 @@ pub async fn write(
 }
 
 /// Where the window is connected, and the rules as they are kept now.
-fn where_and_how(
+pub(super) fn where_and_how(
     this: &WeakEntity<Assistant>,
     cx: &AsyncApp,
 ) -> Result<(Place, impl Future<Output = Option<Rules>> + use<>), Trouble> {
@@ -176,13 +176,16 @@ async fn probe(
         .map_err(|error| refused("Couldn't check", &error.to_string()))
 }
 
-fn refused(said: &str, fix: &str) -> Trouble {
+pub(super) fn refused(said: &str, fix: &str) -> Trouble {
     Trouble::new(said, fix)
 }
 
 /// Checks the rules allow it: a model, room under the month's limit,
 /// and (for values) reads and sample rows allowed here.
-fn allowed(rules: Option<Rules>, values: bool) -> Result<(Rules, Box<str>, &'static str), Trouble> {
+pub(super) fn allowed(
+    rules: Option<Rules>,
+    values: bool,
+) -> Result<(Rules, Box<str>, &'static str), Trouble> {
     let rules = rules.ok_or_else(|| refused(super::NO_RULES.0, super::NO_RULES.1))?;
     let model = rules.model.clone().ok_or_else(|| {
         rules.keyless.map_or_else(
@@ -306,7 +309,7 @@ async fn draft(
 
 /// What the model writes when asked `question` after `preamble`, without
 /// a code fence, and the tokens it took; its spend is recorded.
-async fn written(
+pub(super) async fn written(
     rules: &Rules,
     (model, vendor): (Box<str>, &'static str),
     (preamble, question): (String, &str),

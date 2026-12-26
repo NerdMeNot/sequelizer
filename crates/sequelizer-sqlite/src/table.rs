@@ -123,6 +123,8 @@ fn condition(filter: &Filter) -> String {
         // In order, a number is one whatever the column is.
         Test::Above(v) => format!("{named} > {}", written(Some(v), &filter.type_name)),
         Test::Below(v) => format!("{named} < {}", written(Some(v), &filter.type_name)),
+        Test::AtLeast(v) => format!("{named} >= {}", written(Some(v), &filter.type_name)),
+        Test::AtMost(v) => format!("{named} <= {}", written(Some(v), &filter.type_name)),
         Test::IsNull => format!("{named} IS NULL"),
         Test::IsNotNull => format!("{named} IS NOT NULL"),
         Test::PathEquals { path, value } => format!(

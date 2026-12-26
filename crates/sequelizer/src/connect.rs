@@ -32,6 +32,7 @@ mod lake;
 mod save_as;
 mod saved;
 mod steps;
+mod store;
 
 pub use form_view::bind_keys;
 

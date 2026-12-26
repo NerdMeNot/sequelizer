@@ -58,6 +58,17 @@ futures-sink = { version = "0.3.34", default-features = false }
 rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 tokio-rustls = { version = "0.26.6", default-features = false }
 rustls-platform-verifier = { version = "0.7.1", default-features = false }
+# The AWS profile a person names for a lake's or a DuckDB database's files (approved
+# 2026-12-26): its keys, single sign-on (`sso`), another program (`credentials-process`)
+# or a role, as AWS's own tools read them. `default-https-client` is what `sso` and roles
+# ask Amazon through (rustls on aws-lc-rs, already built); `rt-tokio` its timers. Nothing
+# is read unless a profile is named.
+aws-config = { version = "1.13.4", default-features = false, features = ["credentials-process", "default-https-client", "rt-tokio", "sso"] }
+# Both already built by aws-config, which doesn't pass on what is used of them: the
+# `ProvideCredentials` trait, and the type that says which files profiles are in.
+aws-credential-types = { version = "1.3.1", default-features = false }
+aws-runtime = { version = "1.10.4", default-features = false }
+
 # SSH tunnels to a database behind a bastion (approved 2026-12-09). Crypto is
 # aws-lc-rs, already compiled for rustls. Ciphers AES-GCM and AES-CTR, ECDH key
 # exchange beside curve25519, RSA and ECDSA keys (Ed25519 is always in). Left

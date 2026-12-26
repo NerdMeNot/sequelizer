@@ -23,6 +23,7 @@ pub mod compare;
 pub mod dashboard;
 pub mod drafted;
 pub mod sessions;
+pub mod storage;
 pub mod trouble;
 pub mod why;
 pub use session::Transaction;
@@ -97,6 +98,12 @@ impl Engine {
     #[must_use]
     pub const fn is_file(self) -> bool {
         matches!(self, Self::DuckDb | Self::Sqlite)
+    }
+
+    /// Whether it reads files in a store in the cloud, or on the web.
+    #[must_use]
+    pub const fn reads_stores(self) -> bool {
+        matches!(self, Self::DuckDb | Self::DuckLake)
     }
 
     /// The name people know it by.

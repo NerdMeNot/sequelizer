@@ -565,6 +565,7 @@ pub fn target_of(saved: &SavedConnection) -> Target {
         route: saved.route.clone(),
         trusted_hosts: Box::default(),
         lake: saved.lake.as_ref().map(|lake| Arc::new(lake.into())),
+        keys: saved.keys.clone().map(Arc::new),
         file: saved.file.clone().map(|path| crate::db::FileTarget {
             engine: saved.engine,
             path,

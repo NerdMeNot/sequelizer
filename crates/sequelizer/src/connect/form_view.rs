@@ -913,7 +913,7 @@ const fn tls_word(tls: TlsMode) -> &'static str {
 
 /// A field's name, over it; `aside` a quieter word after it.
 /// A part of the form's own heading, and what it is for.
-fn part(name: &'static str, what: &'static str, palette: &Palette) -> Div {
+pub(super) fn part(name: &'static str, what: &'static str, palette: &Palette) -> Div {
     div()
         .flex()
         .items_center()

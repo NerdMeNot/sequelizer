@@ -227,11 +227,19 @@ impl AiLake {
     }
 
     /// Opens the `DuckDB` file at `path` to read.
-    pub fn open_file(path: &str) -> Result<Self> {
+    pub fn open_file(path: &str, storage: Storage<'_>) -> Result<Self> {
         Ok(Self {
-            lake: Lake::open_file(path, false)?,
+            lake: Lake::open_file_with(path, false, storage)?,
             copy: None,
         })
+    }
+
+    /// Signs in to the store its files are in again.
+    pub fn renew(&self, keys: &crate::Keys<'_>) -> Result<()> {
+        if let Some(copy) = &self.copy {
+            copy.of.renew(keys)?;
+        }
+        self.lake.renew(keys)
     }
 
     /// Stops what it runs, from any thread.

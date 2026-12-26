@@ -60,6 +60,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use sequelizer_context::{Catalog, Shift};
 use sequelizer_engine::lake::LakePlace;
 use sequelizer_engine::overview::{Reading, TableReading};
+use sequelizer_engine::storage::StoreKeys;
 use sequelizer_engine::{AiAccess, Engine, ObjectKind, Route, SshKey, Surface, TlsMode};
 
 /// What can go wrong with the local store.
@@ -218,6 +219,8 @@ pub struct ConnectionSettings<'a> {
     pub lake: Option<&'a LakePlace>,
     /// The database's file, for an engine that keeps one in a file.
     pub file: Option<&'a str>,
+    /// How its files in a store are reached, when that needs a key.
+    pub keys: Option<&'a StoreKeys>,
 }
 
 /// Where a saved connection's password comes from, as the person chose.
@@ -302,6 +305,8 @@ pub struct SavedConnection {
     pub lake: Option<LakePlace>,
     /// The database's file, for an engine that keeps one in a file.
     pub file: Option<Box<str>>,
+    /// How its files in a store are reached, when that needs a key.
+    pub keys: Option<StoreKeys>,
 }
 
 impl SavedConnection {
@@ -508,6 +513,7 @@ impl Store {
             password,
             lake,
             file,
+            keys,
         } = *settings;
         let tx = self.db.transaction()?;
         let group = group::place(&tx, joining)?;
@@ -575,6 +581,7 @@ impl Store {
             _ => error.into(),
         })?;
         lake::write(&tx, saved, lake)?;
+        lake::write_keys(&tx, saved, keys)?;
         if id.is_none() {
             connection_ai::start_new(&tx, saved, environment)?;
         }
@@ -589,6 +596,7 @@ impl Store {
     /// Every saved connection, the most recently used first.
     pub fn connections(&self) -> Result<Vec<SavedConnection>> {
         let mut lakes = lake::all(&self.db)?;
+        let mut keys = lake::all_keys(&self.db)?;
         let mut statement = self.db.prepare(
             "SELECT c.id, c.name, engine, host, port, database, login, tls, e.id, ai_access,
                     last_used_at, ssh_host, ssh_port, ssh_user, ssh_key, server_version,
@@ -677,6 +685,7 @@ impl Store {
                     .ok_or_else(|| unreadable("password source", &password))?,
                 lake: lakes.remove(&id),
                 file: file.map(String::into_boxed_str),
+                keys: keys.remove(&id),
             })
         })
         .collect()

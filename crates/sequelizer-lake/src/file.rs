@@ -10,7 +10,6 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::Arc;
 
 use sequelizer_context::{Name, Reference as Points};
 use sequelizer_engine::rows::{KeyColumn, RowKey};
@@ -19,51 +18,86 @@ use sequelizer_engine::{
     TypeDetails, TypeShape,
 };
 
+use crate::address::is_far;
 use crate::catalog::{Row, TableName, number, owned, text};
 use crate::rows::read_text;
-use crate::shared::{self, Instance, What};
+use crate::shared::{self, What};
 use crate::sql::{literal, name, plain_name};
 use crate::table::{ROW_HASH, ROW_ID};
-use crate::{Error, Holds, Lake, Result, address, settings, version_of};
+use crate::{Error, Holds, Lake, Result, Storage, address, settings, sign_in, version_of};
 
-/// The file attached as `alias` to a new `DuckDB`.
-fn attached(path: &str, alias: &str) -> Result<duckdb::Connection> {
+/// The file attached as `alias` to a new `DuckDB`, `with` what the store
+/// it is in needs.
+fn attached(path: &str, alias: &str, with: Storage<'_>) -> Result<duckdb::Connection> {
     let connection = duckdb::Connection::open_in_memory_with_flags(settings()?)?;
+    if let Storage::Keys(keys) = with {
+        sign_in(&connection, &keys.sign_in())?;
+    }
+    let only_read = if is_far(path) { ", READ_ONLY" } else { "" };
     connection.execute_batch(&format!(
-        "ATTACH {} AS {} (TYPE duckdb)",
+        "ATTACH {} AS {} (TYPE duckdb{only_read})",
         literal(path),
         name(alias)
     ))?;
     Ok(connection)
 }
 
-/// The one `DuckDB` this program has the file open in.
-fn instance(path: &str, alias: &str) -> Result<Arc<Instance>> {
-    shared::instance(path, What::File, || attached(path, alias))
-}
-
 impl Lake {
     /// Opens the `DuckDB` file at `path`; with `make`, a new one where
     /// there is none.
     pub fn open_file(path: &str, make: bool) -> Result<Self> {
-        if !make && !Path::new(path).is_file() {
+        Self::open_file_with(path, make, Storage::Plain)
+    }
+
+    /// Opens the `DuckDB` file at `path`, on this computer or in a store,
+    /// signed in to `storage`: for the file itself, and for the files its
+    /// queries read there.
+    pub fn open_file_with(path: &str, make: bool, storage: Storage<'_>) -> Result<Self> {
+        let far = is_far(path);
+        if !far && !make && !Path::new(path).is_file() {
             return Err(Error::NoFile(path.into()));
         }
         let alias = address::alias(sequelizer_engine::lake::name_of(path));
-        let shared = instance(path, &alias)?;
-        let person = shared.connection()?;
+        let open = || attached(path, &alias, storage);
+        // One in a store is never written, so nothing has to be shared.
+        let shared = if far {
+            None
+        } else {
+            Some(shared::instance(path, What::File, open)?)
+        };
+        let person = match &shared {
+            Some(shared) => shared.connection()?,
+            None => open().map_err(|error| Error::Files(Box::new(error)))?,
+        };
         let using = format!("USE {}", name(&alias));
         person.execute_batch(&using)?;
         let side = person.try_clone()?;
         side.execute_batch(&using)?;
+        if let (Some(_), Storage::Keys(keys)) = (&shared, storage) {
+            // Another window may have opened it, without them.
+            sign_in(&side, &keys.sign_in())?;
+        }
         let version: String = side.query_row("SELECT version()", [], |row| row.get(0))?;
-        Ok(Self::made(
-            (person, side),
-            &alias,
-            Holds::File(path.into()),
-            version_of(version.trim_start_matches('v')),
-            Some(shared),
-        ))
+        let version = version_of(version.trim_start_matches('v'));
+        let holds = Holds::File(path.into());
+        Ok(Self {
+            is_only_read: far,
+            ..Self::made((person, side), &alias, holds, version, shared)
+        })
+    }
+
+    /// How large the file is, wherever it is.
+    pub(crate) fn whole_bytes(&self, path: &str) -> Result<u64> {
+        if !is_far(path) {
+            return Ok(Self::file_bytes(path));
+        }
+        let sql = format!(
+            "SELECT block_size * total_blocks FROM pragma_database_size() \
+             WHERE database_name = {}",
+            literal(self.alias())
+        );
+        let sized = self.read(&sql, 1)?;
+        Ok(sized.first().and_then(|row| number(row, 0)).unwrap_or(0))
     }
 
     /// The file's size, with what isn't put in its place yet.

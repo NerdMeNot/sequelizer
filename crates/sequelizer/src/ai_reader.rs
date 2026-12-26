@@ -11,7 +11,7 @@ use std::future::Future;
 
 use sequelizer_engine::result::{Limits, Rows};
 use sequelizer_engine::{AiAccess, AiScope, Engine, Marked, Personal};
-use sequelizer_lake::AiLake;
+use sequelizer_lake::{AiLake, Keys};
 use sequelizer_pg::Server;
 use sequelizer_sqlite::AiSqlite;
 use tokio::sync::{mpsc, oneshot};
@@ -210,10 +210,12 @@ trait Inside: Sized {
     fn is_old(&self) -> Result<bool, Error>;
     fn read(&self, sql: &str, reading: Reading) -> Result<Rows, Error>;
     fn plan(&self, sql: &str, reading: Reading, timed: bool) -> Result<Box<[Box<str>]>, Error>;
+    /// Signs in again to the store its files are in.
+    fn renew(&self, keys: &Keys<'_>) -> Result<(), Error>;
 }
 
 macro_rules! inside {
-    ($session:ty, $driver:ident, $canceller:path, $is_old:expr) => {
+    ($session:ty, $driver:ident, $canceller:path, $is_old:expr, $renew:expr) => {
         impl Inside for $session {
             fn canceller(&self) -> Canceller {
                 $canceller(Self::canceller(self))
@@ -221,6 +223,10 @@ macro_rules! inside {
 
             fn is_old(&self) -> Result<bool, Error> {
                 $is_old(self)
+            }
+
+            fn renew(&self, keys: &Keys<'_>) -> Result<(), Error> {
+                $renew(self, keys)
             }
 
             fn read(&self, sql: &str, reading: Reading) -> Result<Rows, Error> {
@@ -250,13 +256,21 @@ macro_rules! inside {
     };
 }
 
-inside!(AiLake, sequelizer_lake, Canceller::Lake, |lake: &Self| Ok(
-    lake.is_old()?
-));
+inside!(
+    AiLake,
+    sequelizer_lake,
+    Canceller::Lake,
+    |lake: &Self| Ok(lake.is_old()?),
+    |lake: &Self, keys: &Keys<'_>| Ok(Self::renew(lake, keys)?)
+);
 // It reads the file itself, as it is now.
-inside!(AiSqlite, sequelizer_sqlite, Canceller::Sqlite, |_| Ok(
-    false
-));
+inside!(
+    AiSqlite,
+    sequelizer_sqlite,
+    Canceller::Sqlite,
+    |_| Ok(false),
+    |_, _| Ok(())
+);
 
 /// Opens the AI's own session on the lake or file, on a thread of its own,
 /// which then answers `queue` until the handle drops.
@@ -271,11 +285,20 @@ async fn open_inside(
         .name(format!("{} (AI)", target.engine().key()))
         .spawn(move || match (&target.file, &target.lake) {
             (Some(file), _) if file.engine == Engine::Sqlite => {
-                hold(&|| Ok(AiSqlite::open(&file.path)?), reply, queue);
+                hold(&|_| Ok(AiSqlite::open(&file.path)?), read, reply, queue);
             }
-            (Some(file), _) => hold(&|| Ok(AiLake::open_file(&file.path)?), reply, queue),
+            (Some(file), _) => hold(
+                &|read| {
+                    let storage = db::storage::storage(read.signed.as_ref());
+                    Ok(AiLake::open_file(&file.path, storage)?)
+                },
+                read,
+                reply,
+                queue,
+            ),
             (None, Some(lake)) => hold(
-                &|| db::lake::at(&target, lake, &read, |at| Ok(AiLake::open(at)?)),
+                &|read| db::lake::at(&target, lake, read, |at| Ok(AiLake::open(at)?)),
+                read,
                 reply,
                 queue,
             ),
@@ -290,16 +313,17 @@ async fn open_inside(
 
 /// Opens the session, says how that went, and answers `queue`.
 fn hold<S: Inside>(
-    open: &dyn Fn() -> Result<S, Error>,
+    open: &dyn Fn(&db::Read) -> Result<S, Error>,
+    read: db::Read,
     reply: oneshot::Sender<Result<(), Error>>,
     queue: mpsc::Receiver<Request>,
 ) {
     // Outlives what is open: closing it is inside the engine too.
     let session = Session::new();
-    match open() {
+    match open(&read) {
         Ok(held) => {
             if reply.send(Ok(())).is_ok() {
-                serve_inside(held, open, queue, &session);
+                serve_inside(held, open, read, queue, &session);
             }
         }
         // Whoever asked may have gone.
@@ -311,21 +335,29 @@ fn hold<S: Inside>(
 
 fn serve_inside<S: Inside>(
     mut held: S,
-    open: &dyn Fn() -> Result<S, Error>,
+    open: &dyn Fn(&db::Read) -> Result<S, Error>,
+    mut signs_in: db::Read,
     mut queue: mpsc::Receiver<Request>,
     session: &Session,
 ) {
     session.stopped_by(held.canceller());
     // A lake in a file is read from a copy of its catalog, taken again
     // once the lake has changed.
-    let current = |held: &mut S| {
+    let current = |held: &mut S, signs_in: &db::Read| {
         if held.is_old()? {
-            *held = open()?;
+            *held = open(signs_in)?;
             session.stopped_by(held.canceller());
         }
         Ok::<_, Error>(())
     };
     while let Some(request) = session.next(&mut queue) {
+        if let Some(signed) = &mut signs_in.signed {
+            signed.freshen(|keys| held.renew(keys));
+        }
+        let explain = |error| match &signs_in.signed {
+            Some(signed) => signed.explain(error),
+            None => error,
+        };
         // The asker may have gone; each is over either way.
         match request {
             Request::Read {
@@ -342,8 +374,8 @@ fn serve_inside<S: Inside>(
                     limits,
                     personal: (personal, marked),
                 };
-                let read = current(&mut held).and_then(|()| held.read(&sql, reading));
-                reply.send(read).ok();
+                let read = current(&mut held, &signs_in).and_then(|()| held.read(&sql, reading));
+                reply.send(read.map_err(explain)).ok();
             }
             Request::Timed {
                 sql,
@@ -358,8 +390,9 @@ fn serve_inside<S: Inside>(
                     limits: Limits::default(),
                     personal: (personal, marked),
                 };
-                let plan = current(&mut held).and_then(|()| held.plan(&sql, reading, true));
-                reply.send(plan).ok();
+                let plan =
+                    current(&mut held, &signs_in).and_then(|()| held.plan(&sql, reading, true));
+                reply.send(plan.map_err(explain)).ok();
             }
             Request::Explain {
                 sql,
@@ -374,8 +407,9 @@ fn serve_inside<S: Inside>(
                     limits: Limits::default(),
                     personal: (Personal::Sent, Marked::default()),
                 };
-                let plan = current(&mut held).and_then(|()| held.plan(&sql, reading, false));
-                reply.send(plan).ok();
+                let plan =
+                    current(&mut held, &signs_in).and_then(|()| held.plan(&sql, reading, false));
+                reply.send(plan.map_err(explain)).ok();
             }
         }
     }

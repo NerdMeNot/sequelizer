@@ -39,6 +39,7 @@ pub(crate) mod embedded;
 mod error;
 mod inside;
 pub(crate) mod lake;
+pub(crate) mod storage;
 
 pub use error::Error;
 use lake::LakeRequest;
@@ -120,6 +121,7 @@ use sequelizer_engine::result::{Origin, Outcome, Page};
 pub use sequelizer_engine::rows::{
     CommonValues, Export, Fields, Part, RowKey, RowValue, RowsPlan, TableQuery, TableRows,
 };
+use sequelizer_engine::storage::StoreKeys;
 use sequelizer_pg::{ConnectOptions, Named, Server, Tls};
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -158,7 +160,7 @@ pub enum Secret {
     KeyFile,
     /// The key of the TLS client certificate.
     TlsKey,
-    /// The key to the store a lake's files are in.
+    /// What the store its files are in is signed in to with.
     Storage,
 }
 
@@ -196,7 +198,8 @@ pub struct Credentials {
     pub key_file: Password,
     /// The TLS client certificate's key, read only when there is one.
     pub tls_key: Password,
-    /// The key to a lake's store of files, read only when it has one.
+    /// What the store of files is signed in to with, read only when that
+    /// needs one.
     pub storage: Password,
 }
 
@@ -286,10 +289,12 @@ pub struct Target {
     pub trusted_hosts: Box<[Box<str>]>,
     /// The TLS files the person chose, copied in.
     pub tls_files: TlsCopies,
-    /// For a lake: what lists its tables and how its files are reached.
+    /// For a lake: what lists its tables.
     pub lake: Option<Arc<LakeTarget>>,
     /// For an engine that keeps a database in a file: which.
     pub file: Option<FileTarget>,
+    /// How the files in a store are reached, when that needs a key.
+    pub keys: Option<Arc<StoreKeys>>,
 }
 
 /// A database that is a file.
@@ -1068,9 +1073,9 @@ pub fn unused_accounts(
         (!matches!(key, Some(SshKey::Kept(_)))).then(|| key_file_account_for(id)),
         (!client_certificate).then(|| tls_key_account_for(id)),
         saved
-            .lake
+            .keys
             .as_ref()
-            .is_none_or(|lake| lake.keys.is_none())
+            .is_none_or(|keys| !keys.way.has_secret())
             .then(|| storage_account_for(id)),
     ]
     .into_iter()
@@ -1192,6 +1197,8 @@ pub(crate) struct Read {
     tls: Option<sequelizer_pg::TlsFiles>,
     tls_key: Option<Box<str>>,
     storage: Option<Box<str>>,
+    /// Signed in to the store its files are in.
+    pub(crate) signed: Option<storage::SignedIn>,
     remember: Vec<(Box<str>, Box<str>)>,
 }
 
@@ -1214,14 +1221,18 @@ impl Read {
         } else {
             (None, None)
         };
-        let has_keys = target
-            .lake
+        let has_secret = target
+            .keys
             .as_ref()
-            .is_some_and(|lake| lake.place.keys.is_some());
-        let (storage, remember_storage) = if has_keys {
+            .is_some_and(|keys| keys.way.has_secret());
+        let (storage, remember_storage) = if has_secret {
             read_password(credentials.storage).await?
         } else {
             (None, None)
+        };
+        let signed = match &target.keys {
+            Some(keys) => Some(storage::SignedIn::new(keys, storage.as_deref()).await?),
+            None => None,
         };
         let copies = &target.tls_files;
         let tls =
@@ -1256,6 +1267,7 @@ impl Read {
             tls,
             tls_key,
             storage,
+            signed,
             remember,
         })
     }
@@ -2497,6 +2509,7 @@ pub(crate) mod server_tests {
             trusted_hosts: Box::default(),
             tls_files: super::TlsCopies::default(),
             lake: None,
+            keys: None,
             file: None,
         }
     }
@@ -2677,6 +2690,7 @@ mod tests {
             trusted_hosts: Box::default(),
             tls_files: super::TlsCopies::default(),
             lake: None,
+            keys: None,
             file: None,
         }
     }
@@ -2752,6 +2766,7 @@ mod tests {
             replica: false,
             password,
             lake: None,
+            keys: None,
             file: None,
         };
         // A second login's password, which older builds kept, always goes.

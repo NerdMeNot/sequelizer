@@ -935,6 +935,33 @@ const MIGRATIONS: &[&str] = &[
     "
     ALTER TABLE saved_connection ADD COLUMN file TEXT;
     ",
+    // How the files of a lake, or of a DuckDB database, are reached: apart
+    // from the lake, as both have them. No secret is here.
+    "
+    CREATE TABLE store_keys (
+        connection     INTEGER PRIMARY KEY REFERENCES saved_connection (id) ON DELETE CASCADE,
+        store          TEXT    NOT NULL,
+        way            TEXT    NOT NULL,
+        key_id         TEXT    NOT NULL,
+        region         TEXT,
+        endpoint       TEXT,
+        role           TEXT,
+        external_id    TEXT,
+        tenant         TEXT,
+        kms_key        TEXT,
+        project        TEXT,
+        bucket_in_host INTEGER NOT NULL DEFAULT 0,
+        requester_pays INTEGER NOT NULL DEFAULT 0,
+        unchecked      INTEGER NOT NULL DEFAULT 0
+    );
+    INSERT INTO store_keys (connection, store, way, key_id, region, endpoint)
+        SELECT connection, store, 'key', coalesce(key_id, ''), region, endpoint
+        FROM lake WHERE store IS NOT NULL;
+    ALTER TABLE lake DROP COLUMN store;
+    ALTER TABLE lake DROP COLUMN key_id;
+    ALTER TABLE lake DROP COLUMN region;
+    ALTER TABLE lake DROP COLUMN endpoint;
+    ",
 ];
 
 /// Brings `db` up to the newest schema this build knows. Each step is one
@@ -1182,6 +1209,39 @@ mod tests {
             count("SELECT count(*) FROM sqlite_master WHERE name = 'connection_admin'"),
             0
         );
+    }
+
+    #[test]
+    fn a_lakes_key_becomes_its_connections_own() {
+        let mut db = Connection::open_in_memory().unwrap();
+        let before = MIGRATIONS
+            .iter()
+            .position(|step| step.contains("CREATE TABLE store_keys"))
+            .unwrap();
+        for step in &MIGRATIONS[..before] {
+            db.execute_batch(step).unwrap();
+        }
+        db.pragma_update(None, "user_version", i64::try_from(before).unwrap())
+            .unwrap();
+        db.execute_batch(
+            "INSERT INTO database_group (id, name, created_at) VALUES (90, 'shop', 0);
+             INSERT INTO saved_connection (id, name, engine, host, port, database, login, tls, environment_id, ai_access, group_id, created_at)
+               VALUES (1, 'a', 'ducklake', 'h', 5432, 'd', 'u', 'off', 4, 'suggest', 90, 0),
+                      (2, 'b', 'ducklake', '', 0, 'd', '', 'off', 4, 'suggest', 90, 0);
+             INSERT INTO lake (connection, catalog, path, schema, store, key_id, region, endpoint)
+               VALUES (1, 'postgres', NULL, 'lake', 's3', 'AKIA', 'eu-west-1', 'http://h:9'),
+                      (2, 'duckdb', '/a.ducklake', NULL, NULL, NULL, NULL, NULL);",
+        )
+        .unwrap();
+
+        migrate(&mut db).unwrap();
+
+        let keys = crate::lake::all_keys(&db).unwrap();
+        assert_eq!(keys.len(), 1);
+        assert_eq!(&*keys[&1].id, "AKIA");
+        assert_eq!(keys[&1].region.as_deref(), Some("eu-west-1"));
+        assert_eq!(keys[&1].endpoint.as_deref(), Some("http://h:9"));
+        assert_eq!(crate::lake::all(&db).unwrap().len(), 2);
     }
 
     #[test]

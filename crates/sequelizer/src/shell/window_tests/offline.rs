@@ -49,6 +49,7 @@ fn opening(
                     replica: false,
                     password: &PasswordFrom::Ask,
                     lake: None,
+                    keys: None,
                     file: None,
                 },
             )

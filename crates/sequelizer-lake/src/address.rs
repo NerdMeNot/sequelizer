@@ -3,8 +3,9 @@
 
 use std::fmt;
 
-pub use sequelizer_engine::lake::ObjectStore as Store;
 use sequelizer_engine::lake::name_of;
+pub use sequelizer_engine::storage::ObjectStore as Store;
+use sequelizer_engine::storage::{SignIn, StoreKeys};
 
 use crate::Opening;
 use crate::listed::Listed;
@@ -50,17 +51,16 @@ pub enum Storage<'a> {
     Keys(Keys<'a>),
 }
 
-/// Keys to a store of objects.
+/// What signs in to a store of files, as it is now: a profile's keys, and
+/// Azure's token, are only good for a while.
 #[derive(Clone, Copy)]
 pub struct Keys<'a> {
-    pub kind: Store,
+    pub to: &'a StoreKeys,
     pub id: &'a str,
+    /// The key's secret, the token or the connection string.
     pub secret: &'a str,
     pub session: Option<&'a str>,
     pub region: Option<&'a str>,
-    /// `host[:port]` of a store that isn't Amazon's; with `http://` one
-    /// without TLS.
-    pub endpoint: Option<&'a str>,
 }
 
 /// Says where, never with what.
@@ -88,14 +88,14 @@ impl fmt::Debug for Storage<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Plain => f.write_str("without keys"),
-            Self::Keys(keys) => write!(f, "with {} keys", keys.kind.key()),
+            Self::Keys(keys) => write!(f, "with {keys:?}"),
         }
     }
 }
 
 impl fmt::Debug for Keys<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} keys", self.kind.key())
+        write!(f, "{} keys", self.to.store.key())
     }
 }
 
@@ -105,38 +105,112 @@ const STORAGE_SECRET: &str = "sequelizer_storage";
 const CATALOG_SECRET: &str = "sequelizer_catalog";
 
 impl Keys<'_> {
-    /// The statement that lets the session use them.
-    pub(crate) fn secret(&self) -> String {
-        let mut parts = vec![
-            format!("TYPE {}", self.kind.key()),
-            format!("KEY_ID {}", literal(self.id)),
-            format!("SECRET {}", literal(self.secret)),
-        ];
-        if let Some(session) = self.session {
-            parts.push(format!("SESSION_TOKEN {}", literal(session)));
+    /// The statement that lets the session use them, in place of any it
+    /// had.
+    pub(crate) fn sign_in(&self) -> String {
+        let parts = match self.to.store {
+            Store::S3 | Store::R2 | Store::Gcs => self.of_s3(),
+            Store::Azure => self.of_azure(),
+            // Only that address is ever sent the token.
+            Store::Web => {
+                let to = self.to.endpoint.as_deref().unwrap_or_default();
+                vec![
+                    "TYPE http".to_owned(),
+                    format!("BEARER_TOKEN {}", literal(self.secret)),
+                    format!(
+                        "SCOPE {}",
+                        literal(&format!("{}/", to.trim_end_matches('/')))
+                    ),
+                ]
+            }
+        };
+        format!(
+            "CREATE OR REPLACE TEMPORARY SECRET {STORAGE_SECRET} ({})",
+            parts.join(", ")
+        )
+    }
+
+    /// S3's words, which R2 and Google Cloud take too.
+    fn of_s3(&self) -> Vec<String> {
+        let more = &self.to.more;
+        let mut parts = vec![format!("TYPE {}", self.to.store.key())];
+        let mut say = |word: &str, value: Option<&str>| {
+            parts.extend(value.map(|value| format!("{word} {}", literal(value))));
+        };
+        match self.to.way {
+            SignIn::Token => say("BEARER_TOKEN", Some(self.secret)),
+            SignIn::Anyone => {}
+            _ => {
+                say("KEY_ID", Some(self.id));
+                say("SECRET", Some(self.secret));
+                say("SESSION_TOKEN", self.session);
+            }
         }
-        if let Some(region) = self.region {
-            parts.push(format!("REGION {}", literal(region)));
-        }
-        match (self.kind, self.endpoint) {
-            (Store::R2, Some(account)) => parts.push(format!("ACCOUNT_ID {}", literal(account))),
+        say("REGION", self.region);
+        say("KMS_KEY_ID", more.kms_key.as_deref());
+        say("USER_PROJECT", more.project.as_deref());
+        match (self.to.store, self.to.endpoint.as_deref()) {
+            (Store::R2, account) => say("ACCOUNT_ID", account),
             (_, Some(endpoint)) => {
                 let (host, tls) = match endpoint.split_once("://") {
                     Some((scheme, host)) => (host, !scheme.eq_ignore_ascii_case("http")),
                     None => (endpoint, true),
                 };
-                parts.push(format!("ENDPOINT {}", literal(host.trim_end_matches('/'))));
+                say("ENDPOINT", Some(host.trim_end_matches('/')));
+                // One name for every bucket, unless told otherwise: a
+                // store of one's own seldom has a host name for each.
+                let style = if more.bucket_in_host { "vhost" } else { "path" };
+                say("URL_STYLE", Some(style));
                 parts.push(format!("USE_SSL {tls}"));
-                // One name for every bucket: a store of one's own seldom has
-                // a host name for each.
-                parts.push("URL_STYLE 'path'".to_owned());
+                if more.unchecked {
+                    parts.push("VERIFY_SSL false".to_owned());
+                }
             }
             (_, None) => {}
         }
-        format!(
-            "CREATE TEMPORARY SECRET {STORAGE_SECRET} ({})",
-            parts.join(", ")
-        )
+        if more.requester_pays {
+            parts.push("REQUESTER_PAYS true".to_owned());
+        }
+        parts
+    }
+
+    fn of_azure(&self) -> Vec<String> {
+        let account = self.to.endpoint.as_deref().unwrap_or_default();
+        let mut parts = vec!["TYPE azure".to_owned()];
+        let mut say = |word: &str, value: &str| parts.push(format!("{word} {}", literal(value)));
+        match self.to.way {
+            SignIn::ConnectionString => {
+                say("CONNECTION_STRING", self.secret);
+                return parts;
+            }
+            SignIn::Principal => {
+                say("PROVIDER", "service_principal");
+                say(
+                    "TENANT_ID",
+                    self.to.more.tenant.as_deref().unwrap_or_default(),
+                );
+                say("CLIENT_ID", self.id);
+                say("CLIENT_SECRET", self.secret);
+            }
+            SignIn::Token | SignIn::AzureLogin => {
+                say("PROVIDER", "access_token");
+                say("ACCESS_TOKEN", self.secret);
+            }
+            SignIn::Anyone => {}
+            SignIn::Key | SignIn::Profile => {
+                say(
+                    "CONNECTION_STRING",
+                    &format!(
+                        "DefaultEndpointsProtocol=https;AccountName={account};\
+                         AccountKey={};EndpointSuffix=core.windows.net",
+                        self.secret
+                    ),
+                );
+                return parts;
+            }
+        }
+        say("ACCOUNT_NAME", account);
+        parts
     }
 }
 
@@ -239,6 +313,8 @@ impl Catalog<'_> {
     pub(crate) fn must_exist(&self) -> crate::Result<()> {
         match self {
             Self::Postgres { .. } => Ok(()),
+            // One in a store is found out by opening it.
+            Self::DuckDb { path } if is_far(path) => Ok(()),
             Self::DuckDb { path } | Self::Sqlite { path } => {
                 if std::path::Path::new(path).is_file() {
                     Ok(())
@@ -258,6 +334,12 @@ impl Catalog<'_> {
             Self::DuckDb { path } | Self::Sqlite { path } => name_of(path),
         }
     }
+}
+
+/// Whether the file at `path` is in a store or on the web: `DuckDB` only
+/// reads one there.
+pub(crate) fn is_far(path: &str) -> bool {
+    Store::of(path).is_some()
 }
 
 /// A value of libpq's `key=value` words.
@@ -405,6 +487,8 @@ fn words_of(text: &str) -> Vec<(String, String)> {
 
 #[cfg(test)]
 mod tests {
+    use sequelizer_engine::storage::StoreOptions;
+
     use super::*;
 
     const POSTGRES: Catalog<'_> = Catalog::Postgres {
@@ -460,37 +544,95 @@ mod tests {
         );
     }
 
+    fn keys(store: Store, way: SignIn, endpoint: Option<&str>) -> StoreKeys {
+        StoreKeys {
+            store,
+            way,
+            id: "id".into(),
+            region: None,
+            endpoint: endpoint.map(Box::from),
+            more: StoreOptions::default(),
+        }
+    }
+
+    fn signs_in(to: &StoreKeys) -> String {
+        Keys {
+            to,
+            id: &to.id,
+            secret: "it's",
+            session: None,
+            region: None,
+        }
+        .sign_in()
+    }
+
     #[test]
     fn a_store_of_ones_own_is_reached_by_its_endpoint() {
-        let keys = Keys {
-            kind: Store::S3,
-            id: "id",
-            secret: "s",
-            session: None,
-            region: Some("us-east-1"),
-            endpoint: Some("http://127.0.0.1:9000/"),
-        };
-        let sql = keys.secret();
+        let own = keys(Store::S3, SignIn::Key, Some("http://127.0.0.1:9000/"));
+        let sql = signs_in(&own);
         assert!(
-            sql.contains("ENDPOINT '127.0.0.1:9000', USE_SSL false"),
+            sql.starts_with("CREATE OR REPLACE TEMPORARY SECRET"),
             "{sql}"
         );
-        assert!(sql.contains("URL_STYLE 'path'"), "{sql}");
-        assert!(sql.starts_with("CREATE TEMPORARY SECRET"), "{sql}");
-        let amazon = Keys {
-            endpoint: None,
-            ..keys
-        }
-        .secret();
-        assert!(!amazon.contains("ENDPOINT") && !amazon.contains("URL_STYLE"));
-        let r2 = Keys {
-            kind: Store::R2,
-            endpoint: Some("abc123"),
-            region: None,
-            ..keys
+        assert!(sql.contains("SECRET 'it''s'"), "{sql}");
+        assert!(
+            sql.contains("ENDPOINT '127.0.0.1:9000', URL_STYLE 'path', USE_SSL false"),
+            "{sql}"
+        );
+        assert!(!sql.contains("VERIFY_SSL"), "{sql}");
+        let by_host = StoreKeys {
+            endpoint: Some("minio.example.com".into()),
+            more: StoreOptions {
+                bucket_in_host: true,
+                unchecked: true,
+                requester_pays: true,
+                kms_key: Some("arn:k".into()),
+                ..StoreOptions::default()
+            },
+            ..own
         };
-        assert!(r2.secret().contains("ACCOUNT_ID 'abc123'"));
-        assert_eq!(format!("{keys:?}"), "s3 keys");
+        let sql = signs_in(&by_host);
+        for part in [
+            "URL_STYLE 'vhost'",
+            "USE_SSL true",
+            "VERIFY_SSL false",
+            "REQUESTER_PAYS true",
+            "KMS_KEY_ID 'arn:k'",
+        ] {
+            assert!(sql.contains(part), "{part} in {sql}");
+        }
+        let amazon = signs_in(&keys(Store::S3, SignIn::Key, None));
+        assert!(!amazon.contains("ENDPOINT") && !amazon.contains("URL_STYLE"));
+        let r2 = signs_in(&keys(Store::R2, SignIn::Key, Some("abc123")));
+        assert!(r2.contains("ACCOUNT_ID 'abc123'"), "{r2}");
+    }
+
+    #[test]
+    fn each_way_in_says_what_it_needs_and_no_more() {
+        let public = signs_in(&keys(Store::S3, SignIn::Anyone, None));
+        assert!(!public.contains("KEY_ID"), "{public}");
+        let google = signs_in(&keys(Store::Gcs, SignIn::Token, None));
+        assert!(google.contains("BEARER_TOKEN") && !google.contains("KEY_ID"));
+        let azure = |way| signs_in(&keys(Store::Azure, way, Some("shop")));
+        assert!(azure(SignIn::Key).contains("AccountName=shop;AccountKey=it''s;"));
+        assert!(!azure(SignIn::ConnectionString).contains("ACCOUNT_NAME"));
+        assert!(azure(SignIn::Principal).contains("CLIENT_ID 'id', CLIENT_SECRET"));
+        assert!(azure(SignIn::AzureLogin).contains("ACCESS_TOKEN 'it''s', ACCOUNT_NAME 'shop'"));
+        assert!(!azure(SignIn::Anyone).contains("it''s"));
+    }
+
+    #[test]
+    fn a_token_for_the_web_goes_to_its_own_address_alone() {
+        let to = keys(Store::Web, SignIn::Token, Some("https://files.example.com"));
+        let sql = signs_in(&to);
+        // Ended, or files.example.com.evil.net would be sent it too.
+        assert!(sql.contains("SCOPE 'https://files.example.com/'"), "{sql}");
+    }
+
+    #[test]
+    fn a_file_in_a_store_is_told_from_one_here() {
+        assert!(is_far("s3://b/shop.duckdb") && is_far("https://a.example/x.duckdb"));
+        assert!(!is_far("/data/shop.duckdb") && !is_far("shop.duckdb"));
     }
 
     #[test]

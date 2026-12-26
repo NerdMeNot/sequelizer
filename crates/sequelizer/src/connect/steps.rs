@@ -75,9 +75,9 @@ impl Who {
                     || format!("the catalog on {}:{}", target.host, target.port),
                     |path| format!("the catalog in {path}"),
                 );
-                let files = place.keys.as_ref().map_or_else(
+                let files = target.keys.as_ref().map_or_else(
                     || "its files".to_owned(),
-                    |keys| format!("its files on {}", keys.store.display_name()),
+                    |keys| format!("its files on {}", keys.described()),
                 );
                 (catalog.into(), files.into())
             }),

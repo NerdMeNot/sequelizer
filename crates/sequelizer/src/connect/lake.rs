@@ -1,7 +1,7 @@
 //! What the form asks for a lake: what lists its tables (a PostgreSQL
-//! database, or a file), how its files are reached, and where a new one
-//! would keep them. A `ducklake:` address, or the whole `ATTACH`, is read
-//! into the same fields.
+//! database, or a file), and where a new one would keep its files. A
+//! `ducklake:` address, or the whole `ATTACH`, is read into the same
+//! fields.
 
 use std::path::PathBuf;
 
@@ -10,11 +10,12 @@ use gpui::{
     prelude::*, px,
 };
 use sequelizer_engine::Engine;
-use sequelizer_engine::lake::{LakeCatalog, LakePlace, ObjectStore, StoreKeys};
+use sequelizer_engine::lake::{LakeCatalog, LakePlace};
+use sequelizer_engine::storage::ObjectStore;
 use sequelizer_lake::{Pasted, PastedCatalog};
 use sequelizer_store::SavedConnection;
 
-use super::form::{Form, plain, secret};
+use super::form::{Form, plain};
 use super::form_view::{check_box, label, labeled, note, row};
 use crate::db::LakeTarget;
 use crate::field::TextField;
@@ -44,12 +45,6 @@ pub(super) struct LakeFields {
     pub(super) path: Entity<TextField>,
     /// The PostgreSQL schema the lake's own tables are in.
     schema: Entity<TextField>,
-    /// Whose keys the files are reached with; `None`: none are needed.
-    store: Option<ObjectStore>,
-    key_id: Entity<TextField>,
-    pub(super) key_secret: Entity<TextField>,
-    region: Entity<TextField>,
-    endpoint: Entity<TextField>,
     /// Make a new lake where there is none.
     make: bool,
     /// Where a new one keeps its files.
@@ -59,7 +54,6 @@ pub(super) struct LakeFields {
 impl LakeFields {
     pub(super) fn new(saved: Option<&SavedConnection>, cx: &mut App) -> Self {
         let place = saved.and_then(|saved| saved.lake.as_ref());
-        let keys = place.and_then(|place| place.keys.as_ref());
         let schema = place.and_then(|place| match &place.catalog {
             LakeCatalog::Postgres { schema } => schema.as_deref(),
             LakeCatalog::DuckDb { .. } | LakeCatalog::Sqlite { .. } => None,
@@ -78,37 +72,14 @@ impl LakeFields {
                 cx,
             ),
             schema: plain(schema.unwrap_or_default(), "public", cx),
-            store: keys.map(|keys| keys.store),
-            key_id: plain(keys.map_or("", |keys| &keys.id), "", cx),
-            key_secret: secret(keys.is_some(), cx),
-            region: plain(
-                keys.and_then(|keys| keys.region.as_deref())
-                    .unwrap_or_default(),
-                "us-east-1",
-                cx,
-            ),
-            endpoint: plain(
-                keys.and_then(|keys| keys.endpoint.as_deref())
-                    .unwrap_or_default(),
-                "",
-                cx,
-            ),
             make: false,
             files: plain("", "s3://bucket/shop/", cx),
         }
     }
 
     /// Its text fields, for the form to listen to.
-    pub(super) const fn fields(&self) -> [&Entity<TextField>; 7] {
-        [
-            &self.path,
-            &self.schema,
-            &self.key_id,
-            &self.key_secret,
-            &self.region,
-            &self.endpoint,
-            &self.files,
-        ]
+    pub(super) const fn fields(&self) -> [&Entity<TextField>; 3] {
+        [&self.path, &self.schema, &self.files]
     }
 
     /// Where the lake is, as typed, or what is missing.
@@ -127,23 +98,9 @@ impl LakeFields {
                 schema: text(&self.schema),
             },
             Lists::DuckDb => LakeCatalog::DuckDb { path: path()? },
-            Lists::Sqlite => LakeCatalog::Sqlite { path: path()? },
-        };
-        let keys = match self.store {
-            Some(store) => {
-                let id = text(&self.key_id).ok_or("Fill in the key’s ID, under Files.")?;
-                let endpoint = text(&self.endpoint);
-                if store == ObjectStore::R2 && endpoint.is_none() {
-                    return Err("Fill in the Cloudflare account’s ID, under Files.".into());
-                }
-                Some(StoreKeys {
-                    store,
-                    id,
-                    region: text(&self.region).filter(|_| store == ObjectStore::S3),
-                    endpoint: endpoint.filter(|_| store != ObjectStore::Gcs),
-                })
-            }
-            None => None,
+            Lists::Sqlite => LakeCatalog::Sqlite {
+                path: here_only(path()?)?,
+            },
         };
         let make = if self.make {
             let files = text(&self.files)
@@ -153,7 +110,7 @@ impl LakeFields {
             None
         };
         Ok(LakeTarget {
-            place: LakePlace { catalog, keys },
+            place: LakePlace { catalog },
             reach_files: true,
             make,
         })
@@ -173,15 +130,12 @@ pub(super) fn at_home(path: &str) -> Box<str> {
     }
 }
 
-/// Whose keys files at `path` are opened with, by how it starts.
-fn store_of(path: &str) -> Option<ObjectStore> {
-    let (scheme, _) = path.split_once("://")?;
-    match scheme.to_ascii_lowercase().as_str() {
-        "s3" | "s3a" | "s3n" => Some(ObjectStore::S3),
-        "r2" => Some(ObjectStore::R2),
-        "gcs" | "gs" => Some(ObjectStore::Gcs),
-        _ => None,
+/// `path`, unless it is in a store, where `SQLite` can't read.
+pub(super) fn here_only(path: Box<str>) -> Result<Box<str>, Box<str>> {
+    if ObjectStore::of(&path).is_some() {
+        return Err("An SQLite file opens only from this Mac. Download it first.".into());
     }
+    Ok(path)
 }
 
 impl Form {
@@ -225,9 +179,7 @@ impl Form {
     /// Whether what a lake needs is there.
     pub(super) fn lake_filled(&self, cx: &App) -> bool {
         let has = |field: &Entity<TextField>| !field.read(cx).text().trim().is_empty();
-        (!self.is_file() || has(&self.lake.path))
-            && (self.lake.store.is_none() || has(&self.lake.key_id))
-            && (!self.lake.make || has(&self.lake.files))
+        (!self.is_file() || has(&self.lake.path)) && (!self.lake.make || has(&self.lake.files))
     }
 
     /// A lake's address, pasted: its parts, each in its field.
@@ -251,9 +203,6 @@ impl Form {
             None => {}
         }
         if let Some(files) = pasted.data_path {
-            if self.lake.store.is_none() {
-                self.lake.store = store_of(&files);
-            }
             fill(&self.lake.files, &files, cx);
         }
     }
@@ -403,86 +352,9 @@ impl Form {
 
     /// How the lake's files are reached, and making a new one.
     pub(super) fn files_part(&self, body: Div, palette: &Palette, cx: &Context<Self>) -> Div {
-        let store = segmented(
-            palette,
-            "lake-store",
-            [
-                (None, "No key", None),
-                (Some(ObjectStore::S3), "S3", None),
-                (Some(ObjectStore::R2), "Cloudflare R2", None),
-                (Some(ObjectStore::Gcs), "Google Cloud", None),
-            ],
-            self.lake.store,
-            cx,
-            |form: &mut Self, store, _, cx| {
-                form.lake.store = store;
-                form.edited(cx);
-            },
-        );
-        let what = match self.lake.store {
-            None => {
-                "The catalog says where the files are. Files on this Mac, or in a bucket anyone may read, need no key."
-            }
-            Some(ObjectStore::S3) => {
-                "Amazon S3, or any store that speaks its API, such as MinIO: give that one’s address as the endpoint, starting with http:// if it has no TLS."
-            }
-            Some(ObjectStore::R2) => "An R2 API token’s key, and the account it belongs to.",
-            Some(ObjectStore::Gcs) => {
-                "An HMAC key: in the Google Cloud console, Cloud Storage › Settings › Interoperability."
-            }
-        };
-        body.child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(TIGHT))
-                .child(div().flex().child(store)),
-        )
-        .children(self.lake.store.map(|_| {
-            row([
-                (
-                    1.,
-                    labeled(palette, "Key ID", None, &self.lake.key_id, false),
-                ),
-                (
-                    1.,
-                    labeled(palette, "Secret", None, &self.lake.key_secret, false),
-                ),
-            ])
-        }))
-        .children(self.store_place(palette))
-        .child(note(palette, what))
-        .child(self.new_lake(palette, cx))
-    }
-
-    /// Where the store is, for those that need saying.
-    fn store_place(&self, palette: &Palette) -> Option<Div> {
-        match self.lake.store? {
-            ObjectStore::S3 => Some(row([
-                (
-                    1.,
-                    labeled(palette, "Region", None, &self.lake.region, false),
-                ),
-                (
-                    1.,
-                    labeled(
-                        palette,
-                        "Endpoint",
-                        Some("if not Amazon’s"),
-                        &self.lake.endpoint,
-                        false,
-                    ),
-                ),
-            ])),
-            ObjectStore::R2 => Some(row([
-                (
-                    1.,
-                    labeled(palette, "Account ID", None, &self.lake.endpoint, false),
-                ),
-                (1., div().into_any_element()),
-            ])),
-            ObjectStore::Gcs => None,
-        }
+        const NONE: &str = "The catalog says where the files are. Files on this Mac, or in a bucket anyone may read, need no key.";
+        self.store_part(body, NONE, palette, cx)
+            .child(self.new_lake(palette, cx))
     }
 
     fn new_lake(&self, palette: &Palette, cx: &Context<Self>) -> Div {
@@ -525,39 +397,33 @@ impl Form {
             Lists::DuckDb => vec![("DuckDB file", text(&self.lake.path))],
             Lists::Sqlite => vec![("SQLite file", text(&self.lake.path))],
         };
-        if let Some(store) = self.lake.store {
-            parts.push(("files", store.display_name().into()));
-        }
+        parts.extend(self.store.said().map(|store| ("files", store)));
         parts.retain(|(_, value)| !value.is_empty());
         parts
     }
 
-    /// `SEQUELIZER_DEV_STORE=<s3|r2|gcs>,<key id>,<secret>[,<region>[,<endpoint>]]`
-    /// and `SEQUELIZER_DEV_MAKE=<where its files go>`: types a lake's key,
-    /// and asks for a new lake. For development, never in normal use.
+    /// `SEQUELIZER_DEV_MAKE=<where its files go>`: asks for a new lake.
+    /// For development, never in normal use.
     pub(super) fn drive_lake(&mut self, cx: &mut Context<Self>) {
-        let fill = |field: &Entity<TextField>, value: Option<&str>, cx: &mut Context<Self>| {
-            field.update(cx, |field, cx| {
-                field.set_text(value.unwrap_or_default(), cx);
-            });
-        };
-        if let Ok(spec) = std::env::var("SEQUELIZER_DEV_STORE") {
-            let mut parts = spec.split(',');
-            self.lake.store = parts.next().and_then(ObjectStore::from_key);
-            fill(&self.lake.key_id, parts.next(), cx);
-            fill(&self.lake.key_secret, parts.next(), cx);
-            fill(&self.lake.region, parts.next(), cx);
-            fill(&self.lake.endpoint, parts.next(), cx);
-        }
         if let Ok(files) = std::env::var("SEQUELIZER_DEV_MAKE") {
             self.lake.make = true;
-            fill(&self.lake.files, Some(&files), cx);
+            self.lake
+                .files
+                .update(cx, |field, cx| field.set_text(&files, cx));
         }
     }
 
-    pub(super) fn new_store_secret(&self, cx: &App) -> Option<Box<str>> {
-        let text = self.lake.key_secret.read(cx).text();
-        (self.is_lake() && self.lake.store.is_some() && !text.is_empty()).then(|| text.into())
+    /// Where the files are, as far as it is typed, to know their store by.
+    pub(super) fn files_at(&self, cx: &App) -> Box<str> {
+        let of = |field: &Entity<TextField>| -> Box<str> { field.read(cx).text().trim().into() };
+        if self.is_one_file() {
+            return of(&self.file.path);
+        }
+        let files = of(&self.lake.files);
+        match self.lake.file(cx) {
+            Some(path) if files.is_empty() => path.into(),
+            _ => files,
+        }
     }
 }
 
@@ -571,17 +437,12 @@ pub(super) const fn address_hint(engine: Engine) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use sequelizer_engine::lake::ObjectStore;
-
-    use super::{at_home, store_of};
+    use super::{at_home, here_only};
 
     #[test]
-    fn a_store_is_told_by_how_its_files_are_written() {
-        assert_eq!(store_of("s3://lake/shop/"), Some(ObjectStore::S3));
-        assert_eq!(store_of("R2://lake/"), Some(ObjectStore::R2));
-        assert_eq!(store_of("gs://lake/"), Some(ObjectStore::Gcs));
-        assert_eq!(store_of("/data/lake/"), None);
-        assert_eq!(store_of("https://files.example.com/"), None);
+    fn a_file_in_a_store_is_not_sqlites() {
+        assert!(here_only("s3://b/a.sqlite".into()).is_err());
+        assert!(here_only("/data/a.sqlite".into()).is_ok());
     }
 
     #[test]

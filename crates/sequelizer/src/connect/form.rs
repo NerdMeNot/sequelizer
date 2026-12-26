@@ -17,6 +17,7 @@ use gpui::{
     App, AppContext as _, AsyncApp, Context, Entity, EventEmitter, FocusHandle, Focusable,
     SharedString, Subscription, Task, WeakEntity, Window,
 };
+use sequelizer_engine::storage::StoreKeys;
 use sequelizer_engine::{
     AiAccess, ConnectProblem, Engine, Hue, Protection, Route, SshKey, TlsMode,
 };
@@ -27,6 +28,7 @@ use sequelizer_store::{
 use super::file::{FileFields, file_address};
 use super::lake::{LakeFields, address_hint};
 use super::steps::{Check, CheckEvent, Who};
+use super::store::StoreFields;
 use super::{files, guess};
 use crate::db::{
     self, Connection, Credentials, FileTarget, LakeTarget, Password, Target, TlsCopies,
@@ -197,6 +199,8 @@ pub struct Form {
     /// What a lake needs besides.
     pub(super) lake: LakeFields,
     pub(super) file: FileFields,
+    /// How files in a store are reached, for a lake or a file.
+    pub(super) store: StoreFields,
     pub(super) password: Entity<TextField>,
     /// Kept by Sequelizer once the server accepts it, or asked each time.
     pub(super) password_from: PasswordFrom,
@@ -260,6 +264,7 @@ struct Typed {
     files: TlsFiles,
     lake: Option<LakeTarget>,
     file: Option<FileTarget>,
+    keys: Option<StoreKeys>,
 }
 
 impl Typed {
@@ -284,6 +289,7 @@ impl Typed {
             password: &self.password,
             lake: self.lake.as_ref().map(|lake| &lake.place),
             file: self.file.as_ref().map(|file| &*file.path),
+            keys: self.keys.as_ref(),
         }
     }
 
@@ -303,6 +309,7 @@ impl Typed {
             trusted_hosts: Box::default(),
             lake: self.lake.clone().map(Arc::new),
             file: self.file.clone(),
+            keys: self.keys.clone().map(Arc::new),
             tls_files: TlsCopies {
                 saved: None,
                 ca: self.files.ca.as_ref().map(bytes),
@@ -397,7 +404,7 @@ impl Form {
             tunnel_fields(route, saved.is_some(), cx);
         let key = Key::of(route);
         let via = route.map_or(Via::Direct, |_| Via::Bastion);
-        let lake = LakeFields::new(saved, cx);
+        let (lake, store) = (LakeFields::new(saved, cx), StoreFields::new(saved, cx));
         let file = FileFields::new(saved, engine, cx);
         let env_query = plain("", "Find or add an environment", cx);
 
@@ -416,6 +423,7 @@ impl Form {
             ]
             .into_iter()
             .chain(lake.fields())
+            .chain(store.fields())
             .chain([&file.path]),
             &url,
             &env_query,
@@ -470,6 +478,7 @@ impl Form {
             user,
             lake,
             file,
+            store,
             password,
             via,
             bastion,
@@ -582,6 +591,7 @@ impl Form {
             self.take_files(Row::Ca, vec![PathBuf::from(ca)], cx);
         }
         self.drive_lake(cx);
+        self.drive_store(cx);
         if connect {
             if self.reading.files == 0 {
                 self.connect(cx);
@@ -614,6 +624,8 @@ impl Form {
         if !matches!(self.state, State::Idle | State::Connecting { .. }) {
             self.state = State::Idle;
         }
+        let files = self.files_at(cx);
+        self.store.follow(&files);
         self.follow_defaults(cx);
         cx.notify();
     }
@@ -751,6 +763,12 @@ impl Form {
             None
         };
         let file = self.file_target(cx)?;
+        let keys = if self.engine.reads_stores() {
+            let kept = self.editing.as_ref().and_then(|saved| saved.keys.as_ref());
+            self.store.keys(kept, cx)?
+        } else {
+            None
+        };
         let (host, database, user) = if self.is_file() {
             (Box::from(""), self.called(cx).into(), Box::from(""))
         } else {
@@ -825,6 +843,7 @@ impl Form {
             },
             lake,
             file,
+            keys,
         })
     }
 
@@ -874,7 +893,7 @@ impl Form {
         self.name.update(cx, |f, cx| {
             f.set_text(&format!("{} copy", original.name), cx);
         });
-        for field in [&self.password, &self.ssh_passphrase, &self.lake.key_secret] {
+        for field in [&self.password, &self.ssh_passphrase, &self.store.secret] {
             field.update(cx, |f, cx| {
                 f.set_placeholder("");
                 cx.notify();
@@ -1188,7 +1207,7 @@ impl Form {
                 _ => None,
             },
             tls_key: self.client.as_ref().and_then(|c| c.key.clone()),
-            storage: self.new_store_secret(cx),
+            storage: self.store.typed_secret(cx).filter(|_| typed.keys.is_some()),
             keep_password: typed.password == PasswordFrom::System,
             typed,
         })

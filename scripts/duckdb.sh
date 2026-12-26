@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds the DuckDB that is linked into Sequelizer: DuckDB itself with the
 # extensions a lake needs (ducklake, postgres_scanner, sqlite_scanner,
-# httpfs, parquet, json, icu), all in one static library, so nothing is
+# httpfs, azure, parquet, json, icu), all in one static library, so nothing is
 # downloaded or loaded while the app runs.
 #
 #   scripts/duckdb.sh            build it for this Mac, if it isn't there yet
@@ -23,11 +23,12 @@ ducklake=08089b16dc8a18ce04abb6efd87e25cb4d64803a
 postgres=8b9d0bbe8de4c57fb90d9e2530f9ce39f8c4baf3
 httpfs=f71cfdb4bff85b9e15b1f3b842d9aa395aff0167
 sqlite=ce0987fda4f6393231c6783ee32f72ab873a6d3e
+azure=bf93a0af8f28fff67c0084c438d20124fd810948
 vcpkg=cd61e1e26a038e82d6550a3ebbe0fbbfe7da78e3
 # Raised when what is built changes and the commits do not.
-revision=2
+revision=3
 stamp="$duckdb_commit $ducklake $revision"
-extensions="core_functions parquet json icu httpfs postgres_scanner sqlite_scanner ducklake"
+extensions="core_functions parquet json icu httpfs azure postgres_scanner sqlite_scanner ducklake"
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 arch="${SEQUELIZER_DUCKDB_ARCH:-$(uname -m)}"
@@ -64,6 +65,7 @@ fetch ducklake duckdb/ducklake "$ducklake"
 fetch postgres duckdb/duckdb-postgres "$postgres"
 fetch httpfs duckdb/duckdb-httpfs "$httpfs"
 fetch sqlite duckdb/duckdb-sqlite "$sqlite"
+fetch azure duckdb/duckdb-azure "$azure"
 fetch vcpkg microsoft/vcpkg "$vcpkg"
 for name in postgres sqlite; do git -C "$src/$name" submodule update -q --init --depth 1 database-connector; done
 # The fixes DuckDB's release puts on DuckLake, put on a clean copy as its
@@ -75,7 +77,7 @@ for patch in "$src"/duckdb/.github/patches/extensions/ducklake/*.patch; do
     (cd "$src/ducklake" && patch -s -p1 --forward -i "$patch") || { echo "$(basename "$patch") was not applied" >&2; exit 1; }
 done
 
-# OpenSSL, curl, libpq and roaring, static, for the macOS the app supports.
+# OpenSSL, curl, libpq, roaring and what reaches Azure, static, for the macOS the app supports.
 mkdir -p "$src/triplets"
 cat > "$src/triplets/$triplet.cmake" <<EOF
 set(VCPKG_TARGET_ARCHITECTURE $vcpkg_arch)
@@ -89,11 +91,14 @@ EOF
 [ -x "$src/vcpkg/vcpkg" ] || "$src/vcpkg/bootstrap-vcpkg.sh" -disableMetrics
 "$src/vcpkg/vcpkg" install --disable-metrics --triplet "$triplet" \
     --overlay-triplets="$src/triplets" --overlay-ports="$src/postgres/vcpkg_ports" \
-    --x-install-root="$src/installed" 'curl[core,ssl]' openssl roaring libpq
+    --overlay-ports="$src/azure/vcpkg_ports" \
+    --x-install-root="$src/installed" 'curl[core,ssl]' openssl roaring libpq \
+    azure-identity-cpp azure-storage-blobs-cpp azure-storage-files-datalake-cpp
 libs="$src/installed/$triplet"
 
 cat > "$src/sequelizer.cmake" <<EOF
 duckdb_extension_load(httpfs SOURCE_DIR "$src/httpfs" EXTENSION_VERSION "$httpfs")
+duckdb_extension_load(azure SOURCE_DIR "$src/azure" EXTENSION_VERSION "$azure")
 duckdb_extension_load(postgres_scanner SOURCE_DIR "$src/postgres" EXTENSION_VERSION "$postgres")
 duckdb_extension_load(sqlite_scanner SOURCE_DIR "$src/sqlite" EXTENSION_VERSION "$sqlite")
 duckdb_extension_load(ducklake SOURCE_DIR "$src/ducklake" EXTENSION_VERSION "$ducklake")

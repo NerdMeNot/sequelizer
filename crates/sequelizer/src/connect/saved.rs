@@ -172,6 +172,7 @@ fn kept(saved: &SavedConnection) -> ConnectionSettings<'_> {
         password: &PasswordFrom::System,
         lake: saved.lake.as_ref(),
         file: saved.file.as_deref(),
+        keys: saved.keys.as_ref(),
     }
 }
 
@@ -1080,19 +1081,19 @@ fn details(saved: &SavedConnection, palette: &Palette) -> Div {
         None => fact(with, "Not opened yet".to_owned(), false, true),
     };
     // A lake says how its files are reached where a server has a tunnel.
-    let through = match (&saved.lake, tunnel) {
-        _ if saved.file.is_some() => None,
-        (Some(lake), _) => Some(match &lake.keys {
-            Some(keys) => fact(
-                "Its files",
-                keys.store.display_name().to_owned(),
-                false,
-                false,
-            ),
-            None => fact("Its files", "No key needed".to_owned(), false, true),
+    let files = if saved.lake.is_some() {
+        "Its files"
+    } else {
+        "Files in a store"
+    };
+    let through = match tunnel {
+        _ if saved.engine.is_file() && saved.keys.is_none() => None,
+        _ if saved.engine.reads_stores() => Some(match &saved.keys {
+            Some(keys) => fact(files, keys.described(), false, false),
+            None => fact(files, "No key needed".to_owned(), false, true),
         }),
-        (None, Some(tunnel)) => Some(fact("SSH tunnel", tunnel, true, false)),
-        (None, None) => Some(fact("SSH tunnel", "None".to_owned(), false, true)),
+        Some(tunnel) => Some(fact("SSH tunnel", tunnel, true, false)),
+        None => Some(fact("SSH tunnel", "None".to_owned(), false, true)),
     };
     let (left, right) = match saved.path() {
         Some(path) => (

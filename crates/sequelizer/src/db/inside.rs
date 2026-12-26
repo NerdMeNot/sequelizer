@@ -30,13 +30,14 @@ use sequelizer_engine::{
     AiAccess, Capabilities, Checked, Engine, Level, Listing, ObjectDetails, ObjectKind, Step,
     Transaction, Version,
 };
-use sequelizer_lake::Lake;
+use sequelizer_lake::{Keys, Lake};
 use sequelizer_pg::trouble_sql;
 use sequelizer_sqlite::Sqlite;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::embedded::{Canceller, Session};
 use super::lake::{self, LakeRequest, opened_at};
+use super::storage::SignedIn;
 use super::{
     Drafted, Error, ImportPlan, Kept, Mention, Named, Read, Request, Rows, Shape, Target,
     WholeRows, tell,
@@ -76,6 +77,8 @@ trait Inside {
     fn trouble(&self) -> Result<Trouble, Error>;
     /// What only a lake is asked.
     fn answer_own(&self, request: LakeRequest);
+    /// Signs in again to the store its files are in.
+    fn renew(&self, keys: &Keys<'_>) -> Result<(), Error>;
 
     fn transaction(&self) -> Transaction;
     fn explain(&self, sql: &str, how: Explain) -> Result<Plan, Error>;
@@ -389,6 +392,10 @@ impl Inside for Lake {
         lake::answer(self, request);
     }
 
+    fn renew(&self, keys: &Keys<'_>) -> Result<(), Error> {
+        Ok(Self::renew(self, keys)?)
+    }
+
     same_by_name!();
 }
 
@@ -433,6 +440,11 @@ impl Inside for Sqlite {
         request.refuse();
     }
 
+    /// Its file is on this Mac.
+    fn renew(&self, _: &Keys<'_>) -> Result<(), Error> {
+        Ok(())
+    }
+
     same_by_name!();
 }
 
@@ -470,17 +482,13 @@ pub(super) async fn open(
                     hold(
                         open.map_err(Error::from),
                         reply,
-                        &read.kept(),
-                        queue,
-                        &session,
+                        Desk::new(read, queue, &session),
                     );
                 }
                 _ => hold(
                     opened_at(&target, &read),
                     reply,
-                    &read.kept(),
-                    queue,
-                    &session,
+                    Desk::new(read, queue, &session),
                 ),
             }
         })
@@ -488,14 +496,43 @@ pub(super) async fn open(
     opened.await.map_err(|_| super::gone())?
 }
 
-/// Says how opening went, and answers `queue` if it went well.
-fn hold<E: Inside>(
-    open: Result<E, Error>,
-    reply: Told,
-    kept: &Kept,
+/// Where what is open is asked things, with what it signed in with.
+struct Desk<'s> {
     queue: mpsc::Receiver<Request>,
-    session: &Session,
-) {
+    session: &'s Session,
+    kept: Kept,
+    signed: Option<SignedIn>,
+}
+
+impl<'s> Desk<'s> {
+    fn new(mut read: Read, queue: mpsc::Receiver<Request>, session: &'s Session) -> Self {
+        Self {
+            queue,
+            session,
+            signed: read.signed.take(),
+            kept: read.kept(),
+        }
+    }
+
+    /// The next thing asked of `held`, signed in for it.
+    fn next(&mut self, held: &impl Inside) -> Option<Request> {
+        let request = self.session.next(&mut self.queue)?;
+        if let Some(signed) = &mut self.signed {
+            signed.freshen(|keys| held.renew(keys));
+        }
+        Some(request)
+    }
+
+    fn explain(&self, error: Error) -> Error {
+        match &self.signed {
+            Some(signed) => signed.explain(error),
+            None => error,
+        }
+    }
+}
+
+/// Says how opening went, and answers what is asked if it went well.
+fn hold<E: Inside>(open: Result<E, Error>, reply: Told, desk: Desk<'_>) {
     let held = match open {
         Ok(held) => held,
         Err(error) => {
@@ -506,11 +543,11 @@ fn hold<E: Inside>(
     };
     let opened = held.opened();
     // The session keeps a handle of its own to stop it by.
-    session.stopped_by(opened.canceller.clone());
+    desk.session.stopped_by(opened.canceller.clone());
     // Held by this thread: dropped with it, it says the connection ended.
     let (_open, ended) = watch::channel(false);
     if reply.send(Ok((opened, ended))).is_ok() {
-        serve(&held, kept, queue, session);
+        serve(&held, desk);
     }
 }
 
@@ -567,29 +604,27 @@ pub(super) fn test(
 }
 
 /// Answers requests until every handle is gone, then closes the held.
-fn serve<E: Inside>(held: &E, kept: &Kept, mut queue: mpsc::Receiver<Request>, session: &Session) {
+fn serve<E: Inside>(held: &E, mut desk: Desk<'_>) {
     let mut waiting = None;
-    while let Some(request) = waiting.take().or_else(|| session.next(&mut queue)) {
+    while let Some(request) = waiting.take().or_else(|| desk.next(held)) {
         waiting = match request {
             Request::Run {
                 sql,
                 first_page,
                 reply,
             } => match held.run(&sql) {
-                Ok(Ran::Rows(rows)) => {
-                    browse(held, kept, rows, (first_page, reply), (&mut queue, session))
-                }
+                Ok(Ran::Rows(rows)) => browse(held, rows, (first_page, reply), &mut desk),
                 Ok(Ran::Done { rows }) => {
                     reply.send(Ok(Outcome::Done { rows })).ok();
                     None
                 }
                 Err(error) => {
-                    reply.send(Err(error)).ok();
+                    reply.send(Err(desk.explain(error))).ok();
                     None
                 }
             },
             request => {
-                answer(held, kept, request);
+                answer(held, &desk.kept, request);
                 None
             }
         };
@@ -600,15 +635,14 @@ fn serve<E: Inside>(held: &E, kept: &Kept, mut queue: mpsc::Receiver<Request>, s
 /// to itself; that request is handed back, the rows closed by then.
 fn browse<'c, E: Inside>(
     held: &'c E,
-    kept: &Kept,
     mut rows: E::Rows<'c>,
     (first_page, reply): (u32, oneshot::Sender<Result<Outcome, Error>>),
-    (queue, session): (&mut mpsc::Receiver<Request>, &Session),
+    desk: &mut Desk<'_>,
 ) -> Option<Request> {
     let first = match rows.fetch(0, first_page) {
         Ok(first) => first,
         Err(error) => {
-            reply.send(Err(error)).ok();
+            reply.send(Err(desk.explain(error))).ok();
             return None;
         }
     };
@@ -618,7 +652,7 @@ fn browse<'c, E: Inside>(
         len: rows.known_len(),
     };
     reply.send(Ok(Outcome::Rows(open))).ok();
-    while let Some(request) = session.next(queue) {
+    while let Some(request) = desk.next(held) {
         match request {
             Request::Fetch {
                 start,
@@ -626,7 +660,8 @@ fn browse<'c, E: Inside>(
                 reply,
                 ..
             } => {
-                tell(reply, rows.fetch(start, count));
+                let read = rows.fetch(start, count);
+                tell(reply, read.map_err(|error| desk.explain(error)));
             }
             Request::Count { reply } => {
                 tell(reply, rows.count());
@@ -646,7 +681,7 @@ fn browse<'c, E: Inside>(
                 if matches!(request, Request::Explain { .. }) || held.transaction().is_open() {
                     rows.pause();
                 }
-                answer(held, kept, request);
+                answer(held, &desk.kept, request);
             }
         }
     }

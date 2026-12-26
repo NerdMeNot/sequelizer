@@ -27,7 +27,8 @@ pub enum Error {
         if *.0 { "a DuckLake's catalog" } else { "a DuckDB database" }
     )]
     OpenAsAnother(bool),
-    /// The catalog opened, but not the lake's files.
+    /// The catalog opened, but not the lake's files; or the database is a
+    /// file in a store, and that didn't.
     #[error(transparent)]
     Files(Box<Self>),
     #[error("{0}")]
@@ -90,7 +91,7 @@ impl Error {
             return ConnectProblem::Other;
         };
         let said = |words: &[&str]| words.iter().any(|word| failure.message.contains(word));
-        if matches!(self, Self::Files(_)) {
+        if matches!(self, Self::Files(_)) && !said(&["not a valid DuckDB database file"]) {
             return if said(&["403", "401"]) {
                 ConnectProblem::FilesRefused
             } else {

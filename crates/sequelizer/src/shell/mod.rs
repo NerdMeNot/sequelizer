@@ -808,6 +808,7 @@ pub fn dev_target() -> Option<(Target, Password)> {
         user: user.into(),
         database: database.into(),
         lake: None,
+        keys: None,
         file: None,
         tls,
         route: None,

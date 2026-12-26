@@ -45,6 +45,7 @@ fn saved_file(local: &Local, engine: Engine, path: &Path) -> SavedConnection {
                     replica: false,
                     password: &PasswordFrom::System,
                     lake: None,
+                    keys: None,
                     file: Some(&path),
                 },
             )
@@ -112,7 +113,7 @@ fn a_file_is_worked_in(engine: Engine, tables: &[&str], cx: &mut TestAppContext)
     let table = wait(made.table("main", "orders")).unwrap().unwrap();
     let default = table.details().columns.last().unwrap().default.as_ref();
     assert!(matches!(default, Some(ColumnDefault::Generated { .. })));
-    assert_eq!(table.own_key(), ["id".into()]);
+    assert_eq!(table.own_key(), [Box::<str>::from("id")]);
     let source = Arc::new(table.source().unwrap());
     let rows = wait(made.open_table_rows(&source, 10)).unwrap();
     let key = key_of(&rows.first, 1, &rows.key_at).unwrap();

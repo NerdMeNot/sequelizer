@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use sequelizer_engine::lake::{LakeCatalog, LakePlace};
 use sequelizer_lake::history::{Files, Snapshot, Upkeep};
 use sequelizer_lake::listed::CatalogNow;
-use sequelizer_lake::{Address, Catalog, Keys, Lake, Opening, Storage};
+use sequelizer_lake::{Address, Catalog, Lake, Opening};
 use sequelizer_pg::trouble_sql;
 use tokio::sync::oneshot;
 
@@ -135,17 +135,7 @@ pub(crate) fn at<T>(
         LakeCatalog::DuckDb { path } => Catalog::DuckDb { path },
         LakeCatalog::Sqlite { path } => Catalog::Sqlite { path },
     };
-    let storage = match &lake.place.keys {
-        Some(keys) => Storage::Keys(Keys {
-            kind: keys.store,
-            id: &keys.id,
-            secret: read.storage.as_deref().unwrap_or_default(),
-            session: None,
-            region: keys.region.as_deref(),
-            endpoint: keys.endpoint.as_deref(),
-        }),
-        None => Storage::Plain,
-    };
+    let storage = super::storage::storage(read.signed.as_ref());
     open(&Address { catalog, storage })
 }
 
@@ -153,7 +143,8 @@ pub(crate) fn at<T>(
 /// asks for that.
 pub(super) fn opened_at(target: &Target, read: &Read) -> Result<Lake, Error> {
     if let Some(file) = &target.file {
-        return Ok(Lake::open_file(&file.path, file.make)?);
+        let storage = super::storage::storage(read.signed.as_ref());
+        return Ok(Lake::open_file_with(&file.path, file.make, storage)?);
     }
     let lake = target.lake.as_ref().ok_or_else(super::gone)?;
     let opening = Opening {
@@ -230,7 +221,7 @@ mod tests {
         let lake = Lake::open(
             &Address {
                 catalog: Catalog::DuckDb { path: &path },
-                storage: Storage::Plain,
+                storage: sequelizer_lake::Storage::Plain,
             },
             Opening {
                 make: Some(&files),

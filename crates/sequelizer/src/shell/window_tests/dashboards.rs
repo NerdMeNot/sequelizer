@@ -366,7 +366,17 @@ fn a_tile_filters_the_others_and_is_looked_into(cx: &mut TestAppContext) {
 
     click("mark-0-0", cx);
     click("offer-0-0", cx);
-    let after = read(&view, 2, cx);
+    // The rows it had stay until the filtered ones are in.
+    let started = std::time::Instant::now();
+    let after = loop {
+        let after = read(&view, 2, cx);
+        let is_filtered = rows(&after, 2) != rows(&before, 2);
+        if is_filtered || started.elapsed() > std::time::Duration::from_secs(20) {
+            break after;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        cx.run_until_parked();
+    };
     assert!(
         rows(&after, 2) > 0 && rows(&after, 2) < rows(&before, 2),
         "{before:?} {after:?}"

@@ -20,7 +20,7 @@ use sequelizer_engine::{
 use sequelizer_lake::drafted::Finish;
 use sequelizer_lake::import::{Column, Plan};
 use sequelizer_lake::table::{Table, Target, statements, table_ddl};
-use sequelizer_lake::{AiLake, Lake, Ran, Reading};
+use sequelizer_lake::{AiLake, Lake, Ran, Reading, Storage};
 
 fn path(folder: &Folder) -> String {
     folder
@@ -401,7 +401,7 @@ fn reading() -> Reading {
 #[test]
 fn the_ai_only_reads_the_files_own_tables() {
     let (folder, file) = made();
-    let ai = AiLake::open_file(&path(&folder)).unwrap();
+    let ai = AiLake::open_file(&path(&folder), Storage::Plain).unwrap();
     let csv = folder.path().join("people.csv");
     std::fs::write(&csv, "a,b\n1,2\n").unwrap();
     file.run(&format!(
@@ -470,7 +470,7 @@ fn the_ai_keeps_to_its_scope_and_off_personal_columns() {
     let (folder, file) = made();
     file.run("COMMENT ON COLUMN sales.customers.name IS 'Who [pii]'")
         .unwrap();
-    let ai = AiLake::open_file(&path(&folder)).unwrap();
+    let ai = AiLake::open_file(&path(&folder), Storage::Plain).unwrap();
     let scoped = Reading {
         scope: AiScope::parse("sales.customers").unwrap(),
         ..reading()
@@ -573,4 +573,44 @@ fn a_drafted_write_says_what_it_changes_and_a_trial_changes_nothing() {
         run(sql, Finish::PlanOnly).expect_err(sql);
     }
     assert!(matches!(file.run("FROM notes").unwrap(), Ran::Rows(_)));
+}
+
+/// Nothing is reached: only whether `DuckDB` knows every word it is told.
+#[test]
+fn every_way_in_to_every_store_is_one_duckdb_takes() {
+    use sequelizer_engine::storage::{ObjectStore, StoreKeys, StoreOptions};
+
+    let folder = Folder::new();
+    let file = Lake::open_file(&path(&folder), true).unwrap();
+    let said = || Some(Box::from("https://said.example.com"));
+    for store in ObjectStore::ALL {
+        for way in store.ways() {
+            let to = StoreKeys {
+                store,
+                way: *way,
+                id: "id".into(),
+                region: said(),
+                endpoint: said(),
+                more: StoreOptions {
+                    role: None,
+                    external_id: None,
+                    tenant: said(),
+                    kms_key: (store == ObjectStore::S3).then(|| "k".into()),
+                    project: (store == ObjectStore::Gcs).then(|| "p".into()),
+                    bucket_in_host: true,
+                    requester_pays: store == ObjectStore::S3,
+                    unchecked: true,
+                },
+            };
+            let keys = sequelizer_lake::Keys {
+                to: &to,
+                id: &to.id,
+                secret: "it's",
+                session: Some("session"),
+                region: Some("eu-west-1"),
+            };
+            file.renew(&keys)
+                .unwrap_or_else(|error| panic!("{store:?} {way:?}: {error}"));
+        }
+    }
 }

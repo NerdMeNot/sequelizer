@@ -366,6 +366,7 @@ fn settings(name: &str) -> ConnectionSettings<'_> {
         password: &PasswordFrom::System,
         lake: None,
         file: None,
+        keys: None,
     }
 }
 
@@ -2330,25 +2331,18 @@ fn new_protected_connections_can_start_with_ai_off() {
 #[test]
 fn a_lake_keeps_where_it_is_with_its_connection() {
     use sequelizer_engine::Engine;
-    use sequelizer_engine::lake::{LakeCatalog, LakePlace, ObjectStore, StoreKeys};
+    use sequelizer_engine::lake::{LakeCatalog, LakePlace};
 
     let mut store = Store::open_in_memory().unwrap();
-    let on_s3 = LakePlace {
+    let on_server = LakePlace {
         catalog: LakeCatalog::Postgres {
             schema: Some("lake".into()),
         },
-        keys: Some(StoreKeys {
-            store: ObjectStore::S3,
-            id: "AKIA".into(),
-            region: Some("eu-west-1".into()),
-            endpoint: None,
-        }),
     };
     let in_a_file = LakePlace {
         catalog: LakeCatalog::Sqlite {
             path: "/data/shop.sqlite".into(),
         },
-        keys: None,
     };
     let settings = |lake| ConnectionSettings {
         engine: Engine::DuckLake,
@@ -2356,10 +2350,10 @@ fn a_lake_keeps_where_it_is_with_its_connection() {
         ..settings("shop")
     };
     let id = store
-        .save_connection(None, &settings(Some(&on_s3)))
+        .save_connection(None, &settings(Some(&on_server)))
         .unwrap();
     let kept = |store: &Store| store.connections().unwrap().remove(0);
-    assert_eq!(kept(&store).lake.as_ref(), Some(&on_s3));
+    assert_eq!(kept(&store).lake.as_ref(), Some(&on_server));
     assert_eq!(kept(&store).engine, Engine::DuckLake);
     store
         .save_connection(Some(id), &settings(Some(&in_a_file)))
@@ -2367,6 +2361,51 @@ fn a_lake_keeps_where_it_is_with_its_connection() {
     assert_eq!(kept(&store).lake.as_ref(), Some(&in_a_file));
     store.save_connection(Some(id), &settings(None)).unwrap();
     assert_eq!(kept(&store).lake, None);
+}
+
+#[test]
+fn how_a_store_is_signed_in_to_is_kept_whole() {
+    use sequelizer_engine::storage::{ObjectStore, SignIn, StoreKeys, StoreOptions};
+
+    fn with(keys: Option<&StoreKeys>) -> ConnectionSettings<'_> {
+        ConnectionSettings {
+            keys,
+            ..settings("shop")
+        }
+    }
+
+    let mut store = Store::open_in_memory().unwrap();
+    let keys = StoreKeys {
+        store: ObjectStore::S3,
+        way: SignIn::Profile,
+        id: "work".into(),
+        region: Some("eu-west-1".into()),
+        endpoint: Some("minio.example.com".into()),
+        more: StoreOptions {
+            role: Some("arn:aws:iam::1:role/reader".into()),
+            external_id: Some("x".into()),
+            tenant: Some("t".into()),
+            kms_key: Some("k".into()),
+            project: Some("p".into()),
+            bucket_in_host: true,
+            requester_pays: true,
+            unchecked: true,
+        },
+    };
+    let id = store.save_connection(None, &with(Some(&keys))).unwrap();
+    let kept = |store: &Store| store.connections().unwrap().remove(0).keys;
+    assert_eq!(kept(&store).as_ref(), Some(&keys));
+    let plain = StoreKeys {
+        more: StoreOptions::default(),
+        region: None,
+        ..keys
+    };
+    store
+        .save_connection(Some(id), &with(Some(&plain)))
+        .unwrap();
+    assert_eq!(kept(&store), Some(plain));
+    store.save_connection(Some(id), &with(None)).unwrap();
+    assert_eq!(kept(&store), None);
 }
 
 #[test]

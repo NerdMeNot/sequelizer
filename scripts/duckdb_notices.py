@@ -20,7 +20,8 @@ def notices(src):
     """(name, file) of everything built in."""
     yield "DuckDB", src / "duckdb/LICENSE"
     for name, folder in [("ducklake", "ducklake"), ("postgres_scanner", "postgres"),
-                         ("httpfs", "httpfs"), ("sqlite_scanner", "sqlite")]:
+                         ("httpfs", "httpfs"), ("sqlite_scanner", "sqlite"),
+                         ("azure", "azure")]:
         yield f"DuckDB's {name} extension", src / folder / "LICENSE"
     for folder in sorted((src / "duckdb/third_party").iterdir()):
         if folder.is_dir() and folder.name not in NOT_BUILT:

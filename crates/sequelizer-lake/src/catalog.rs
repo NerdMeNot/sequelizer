@@ -315,7 +315,7 @@ impl Lake {
         let tables = u64::try_from(listed.len()).unwrap_or(u64::MAX);
         let bytes = match &self.holds {
             Holds::Lake { .. } => listed.iter().map(|table| table.bytes).sum(),
-            Holds::File(path) => Self::file_bytes(path),
+            Holds::File(path) => self.whole_bytes(path)?,
         };
         // Rows kept in the catalog itself have no files yet.
         listed.sort_by(|a, b| (b.bytes, b.rows, &a.name).cmp(&(a.bytes, a.rows, &b.name)));
@@ -386,7 +386,7 @@ impl Lake {
                 },
                 distinct: None,
                 readable: true,
-                updatable: true,
+                updatable: !self.is_only_read,
             })
             .collect();
         let (partitioned, bytes) = if self.is_lake() {
@@ -426,8 +426,8 @@ impl Lake {
             triggers: Vec::new(),
             row_security: false,
             writes: Writes {
-                insert: true,
-                delete: true,
+                insert: !self.is_only_read,
+                delete: !self.is_only_read,
             },
             policies: Vec::new(),
             grants: Vec::new(),

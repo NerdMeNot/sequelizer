@@ -8,6 +8,7 @@
 )]
 
 use sequelizer_engine::result::Limits;
+use sequelizer_engine::storage::{SignIn, StoreKeys, StoreOptions};
 use sequelizer_engine::{AiAccess, AiScope, ConnectProblem, Marked, Personal};
 use sequelizer_lake::listed::PartKind;
 use sequelizer_lake::{
@@ -20,14 +21,23 @@ fn port(name: &str, usual: u16) -> u16 {
 
 struct Servers {
     port: u16,
-    endpoint: String,
+    store: StoreKeys,
 }
 
 impl Servers {
     fn new() -> Self {
         Self {
             port: port("SEQUELIZER_LAKE_PG_PORT", 5520),
-            endpoint: format!("http://127.0.0.1:{}", port("SEQUELIZER_LAKE_S3_PORT", 9100)),
+            store: StoreKeys {
+                store: Store::S3,
+                way: SignIn::Key,
+                id: "sqzlake".into(),
+                region: Some("us-east-1".into()),
+                endpoint: Some(
+                    format!("http://127.0.0.1:{}", port("SEQUELIZER_LAKE_S3_PORT", 9100)).into(),
+                ),
+                more: StoreOptions::default(),
+            },
         }
     }
 
@@ -43,21 +53,58 @@ impl Servers {
                 ca_file: None,
                 schema: Some(schema),
             },
-            storage: Storage::Keys(Keys {
-                kind: Store::S3,
-                id: "sqzlake",
-                secret: "sqzlakesecret",
-                session: None,
-                region: Some("us-east-1"),
-                endpoint: Some(&self.endpoint),
-            }),
+            storage: Storage::Keys(self.keys("sqzlakesecret")),
         }
+    }
+
+    fn keys<'a>(&'a self, secret: &'a str) -> Keys<'a> {
+        Keys {
+            to: &self.store,
+            id: &self.store.id,
+            secret,
+            session: None,
+            region: self.store.region.as_deref(),
+        }
+    }
+
+    /// A `DuckDB` file of its own in the bucket, made afresh.
+    fn put_file(&self, name: &str) -> String {
+        let folder = std::env::temp_dir().join(format!("sqz-far-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let here = folder.join("shop.duckdb");
+        std::fs::remove_file(&here).ok();
+        let duck = duckdb::Connection::open(&here).unwrap();
+        duck.execute_batch(
+            "CREATE TABLE orders (id INTEGER PRIMARY KEY, kind INTEGER);
+             INSERT INTO orders SELECT i, i % 7 FROM range(5000) t(i);",
+        )
+        .unwrap();
+        drop(duck);
+        let far = format!("s3://lake/{name}/shop.duckdb");
+        let duck = duckdb::Connection::open_in_memory().unwrap();
+        duck.execute_batch(&format!(
+            "CREATE SECRET (TYPE s3, KEY_ID 'sqzlake', SECRET 'sqzlakesecret', REGION 'us-east-1',
+               ENDPOINT {}, USE_SSL false, URL_STYLE 'path');
+             COPY (SELECT content FROM read_blob({})) TO {} (FORMAT blob);
+             COPY (SELECT 1 AS a) TO 's3://lake/{name}/one.parquet';",
+            literal(self.host()),
+            literal(&here.to_string_lossy()),
+            literal(&far),
+        ))
+        .unwrap();
+        std::fs::remove_dir_all(&folder).ok();
+        far
+    }
+
+    fn host(&self) -> &str {
+        let endpoint = self.store.endpoint.as_deref().unwrap_or_default();
+        endpoint.trim_start_matches("http://")
     }
 
     /// A lake of its own in a schema of the catalog, made afresh.
     fn make(&self, schema: &str) {
         let duck = duckdb::Connection::open_in_memory().unwrap();
-        let host = self.endpoint.trim_start_matches("http://");
+        let host = self.host();
         duck.execute_batch(&format!(
             "ATTACH 'host=127.0.0.1 port={0} user=postgres password=sqz dbname=lake' AS pg (TYPE postgres);
              DROP SCHEMA IF EXISTS pg.{schema} CASCADE;
@@ -207,10 +254,93 @@ fn why_it_would_not_open_is_told_apart_and_never_with_a_secret() {
     assert_eq!(kind, ConnectProblem::PasswordNeeded, "{said}");
     let nobody = Servers {
         port: 1,
-        endpoint: String::new(),
+        store: Servers::new().store,
     };
     let (kind, said) = problem(&nobody.address("t_why", Some("wrong-one")));
     assert_eq!(kind, ConnectProblem::Unreachable, "{said}");
     let (_, said) = problem(&servers.address("t_nothing", Some("sqz")));
     assert!(said.contains("DuckLake"), "{said}");
+}
+
+#[test]
+fn a_duckdb_file_in_a_store_is_read_and_never_changed() {
+    let servers = Servers::new();
+    let far = servers.put_file("t_far");
+    let with = Storage::Keys(servers.keys("sqzlakesecret"));
+    let file = Lake::open_file_with(&far, false, with).unwrap();
+    // Another at the same time, as another window's.
+    let again = Lake::open_file_with(&far, false, with).unwrap();
+    assert_eq!(count(&file, "FROM orders"), 5_000);
+    assert_eq!(count(&again, "FROM orders WHERE kind = 1"), 715);
+    file.run("DELETE FROM orders").err().unwrap();
+    let table = file.table("main", "orders").unwrap().unwrap();
+    assert!(!table.writes.insert && !table.writes.delete);
+    assert!(table.columns.iter().all(|column| !column.updatable));
+    assert!(file.arrival().unwrap().bytes > 0);
+    assert_eq!(count(&file, "FROM 's3://lake/t_far/one.parquet'"), 1);
+
+    let ai = AiLake::open_file(&far, with).unwrap();
+    let reading = Reading {
+        access: AiAccess::Read,
+        scope: AiScope::default(),
+        limits: Limits::default(),
+        personal: (Personal::Redacted, Marked::default()),
+    };
+    let rows = ai.read("SELECT count(*) FROM orders", &reading).unwrap();
+    assert_eq!(rows.rows[0][0].as_deref(), Some("5000"));
+    // Files beside it aren't the AI's to read, keys or none.
+    ai.read("FROM 's3://lake/t_far/one.parquet'", &reading)
+        .unwrap_err();
+}
+
+#[test]
+fn a_file_here_reads_files_in_a_store_with_its_key() {
+    let servers = Servers::new();
+    servers.put_file("t_here");
+    let folder = std::env::temp_dir().join(format!("sqz-here-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("here.duckdb");
+    std::fs::remove_file(&path).ok();
+    let path = path.to_string_lossy();
+    let with = Storage::Keys(servers.keys("sqzlakesecret"));
+    // Open in a window without the key first: they share one DuckDB.
+    let plain = Lake::open_file(&path, true).unwrap();
+    plain
+        .run("FROM 's3://lake/t_here/one.parquet'")
+        .err()
+        .unwrap();
+    let file = Lake::open_file_with(&path, false, with).unwrap();
+    assert_eq!(count(&file, "FROM 's3://lake/t_here/one.parquet'"), 1);
+    drop((plain, file));
+    std::fs::remove_dir_all(&folder).ok();
+}
+
+#[test]
+fn keys_that_ran_out_are_put_right_while_it_is_open() {
+    let servers = Servers::new();
+    servers.make("t_renew");
+    let address = servers.address("t_renew", Some("sqz"));
+    let old = Address {
+        storage: Storage::Keys(servers.keys("expired")),
+        ..address
+    };
+    let lake = Lake::open(&old, Opening::default()).unwrap();
+    assert_eq!(
+        lake.reach_files().unwrap_err().connect_problem(),
+        ConnectProblem::FilesRefused
+    );
+    lake.renew(&servers.keys("sqzlakesecret")).unwrap();
+    lake.reach_files().unwrap();
+    // The AI's session, locked, takes them too.
+    let ai = AiLake::open(&old).unwrap();
+    let reading = Reading {
+        access: AiAccess::Read,
+        scope: AiScope::default(),
+        limits: Limits::default(),
+        personal: (Personal::Redacted, Marked::default()),
+    };
+    let sql = "SELECT sum(kind) FROM orders";
+    ai.read(sql, &reading).unwrap_err();
+    ai.renew(&servers.keys("sqzlakesecret")).unwrap();
+    ai.read(sql, &reading).unwrap();
 }

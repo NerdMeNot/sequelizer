@@ -3,13 +3,15 @@
 
 use gpui::{
     App, Context, Div, Entity, ParentElement as _, SharedString, Styled as _, div, prelude::*, px,
+    rgb,
 };
 use sequelizer_engine::Engine;
+use sequelizer_engine::storage::ObjectStore;
 use sequelizer_store::SavedConnection;
 
 use super::form::{Form, plain};
-use super::form_view::{check_box, label, note};
-use super::lake::at_home;
+use super::form_view::{check_box, label, note, part};
+use super::lake::{at_home, here_only};
 use crate::db::FileTarget;
 use crate::field::TextField;
 use crate::theme::Palette;
@@ -44,7 +46,7 @@ impl FileFields {
 /// What a path to one looks like, in the empty field.
 const fn hint(engine: Engine) -> &'static str {
     match engine {
-        Engine::DuckDb => "~/data/shop.duckdb",
+        Engine::DuckDb => "~/data/shop.duckdb, or s3://bucket/shop.duckdb",
         Engine::Sqlite => "~/data/shop.sqlite",
         _ => "",
     }
@@ -63,8 +65,11 @@ pub(super) fn file_address(text: &str) -> Option<(Engine, &str)> {
         });
     let by_ending = || {
         let (_, ending) = text.rsplit_once('.')?;
+        // Only DuckDB reads one in a store.
+        let is_far = ObjectStore::of(text).is_some();
         let is_path = !text.contains("://") && !text.contains(['=', '@']);
         match ending.to_ascii_lowercase().as_str() {
+            "duckdb" | "ddb" | "db" if is_far => Some((Engine::DuckDb, text)),
             "duckdb" | "ddb" if is_path => Some((Engine::DuckDb, text)),
             "sqlite" | "sqlite3" | "db" | "db3" if is_path => Some((Engine::Sqlite, text)),
             _ => None,
@@ -88,12 +93,24 @@ impl Form {
         }
         match self.file.text(cx) {
             "" => Err("Choose the database’s file.".into()),
-            path => Ok(Some(FileTarget {
-                engine: self.engine,
-                path: at_home(path),
-                make: self.file.make,
-            })),
+            path => {
+                let path = at_home(path);
+                Ok(Some(FileTarget {
+                    engine: self.engine,
+                    make: self.file.make && !self.is_far(cx),
+                    path: if self.engine.reads_stores() {
+                        path
+                    } else {
+                        here_only(path)?
+                    },
+                }))
+            }
         }
+    }
+
+    /// Whether the file typed is in a store, not on this Mac.
+    fn is_far(&self, cx: &App) -> bool {
+        ObjectStore::of(self.file.text(cx)).is_some()
     }
 
     pub(super) fn file_hint(&self, cx: &mut Context<Self>) {
@@ -136,14 +153,20 @@ impl Form {
         .detach();
     }
 
-    /// All there is to say: where the file is.
+    /// Where the file is, and how files in a store are reached.
     pub(super) fn file_part(&self, body: Div, palette: &Palette, cx: &Context<Self>) -> Div {
         let make = self.file.make;
+        let far = self.is_far(cx);
         let name = self.engine.display_name();
         let choose = Button::new("choose-database", "Choose…")
             .render(palette)
             .on_click(cx.listener(|_, _, _, cx| Self::choose_database(cx)));
-        body.child(
+        let company = if far {
+            Some("It is read where it is: DuckDB doesn’t change a database that is in a store.")
+        } else {
+            company(self.engine)
+        };
+        let body = body.child(
             div()
                 .flex()
                 .flex_col()
@@ -158,25 +181,35 @@ impl Form {
                         .child(div().flex_1().min_w_0().child(self.file.path.clone()))
                         .child(choose),
                 ),
-        )
-        .child(
-            div()
-                .id("make-database")
-                .flex()
-                .items_center()
-                .gap(px(TIGHT))
-                .small()
-                .cursor_pointer()
-                .child(check_box(make, palette))
-                .child("Make a new one if there’s none there yet")
-                .on_click(cx.listener(|form, _, _, cx| {
-                    form.file.make = !form.file.make;
-                    form.edited(cx);
-                })),
-        )
-        .gap(px(S3))
-        .children(company(self.engine).map(|words| note(palette, words)))
-        .debug_selector(move || format!("{name} file"))
+        );
+        let make_one = div()
+            .id("make-database")
+            .flex()
+            .items_center()
+            .gap(px(TIGHT))
+            .small()
+            .cursor_pointer()
+            .child(check_box(make, palette))
+            .child("Make a new one if there’s none there yet")
+            .on_click(cx.listener(|form, _, _, cx| {
+                form.file.make = !form.file.make;
+                form.edited(cx);
+            }));
+        let body = body
+            .when(!far, |d| d.child(make_one))
+            .children(company.map(|words| note(palette, words)))
+            .debug_selector(move || format!("{name} file"));
+        if !self.engine.reads_stores() {
+            return body.gap(px(S3));
+        }
+        let body = body
+            .child(div().h(px(1.)).bg(rgb(palette.line)))
+            .child(part(
+                "Files in a store",
+                "The database itself, or files its queries read",
+                palette,
+            ));
+        self.store_part(body, NO_KEY, palette, cx)
     }
 
     /// The label of the button that makes one where there was none.
@@ -184,6 +217,9 @@ impl Form {
         format!("Make a new {} database", self.engine.display_name()).into()
     }
 }
+
+/// What is said where no key is needed.
+const NO_KEY: &str = "Files on this Mac, or anyone may read, need no key. With one, queries can also read what is in the store, such as FROM 's3://bucket/orders/*.parquet'.";
 
 /// Who else can have the file open meanwhile.
 const fn company(engine: Engine) -> Option<&'static str> {
@@ -220,6 +256,17 @@ mod tests {
         assert_eq!(file_address("/var/app.db"), lite("/var/app.db"));
         assert_eq!(file_address("host=x dbname=a.db"), None);
         assert_eq!(file_address("postgres://a@b/shop.db"), None);
+        assert_eq!(
+            file_address("s3://lake/shop.duckdb"),
+            duck("s3://lake/shop.duckdb")
+        );
+        assert_eq!(
+            file_address("duckdb:https://files.example.com/shop?v=2"),
+            duck("https://files.example.com/shop?v=2")
+        );
+        // SQLite has no way to read one there.
+        assert_eq!(file_address("gs://b/app.db"), duck("gs://b/app.db"));
+        assert_eq!(file_address("https://example.com/app.sqlite"), None);
         assert_eq!(file_address("duckdb:"), None);
         assert_eq!(file_address("postgres://a@b/shop.duckdb"), None);
         assert_eq!(file_address("host=x dbname=a.duckdb"), None);

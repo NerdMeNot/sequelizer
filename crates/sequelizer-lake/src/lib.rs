@@ -25,6 +25,8 @@ use std::sync::Arc;
 use duckdb::InterruptHandle;
 use sequelizer_engine::{Capabilities, Engine, Transaction, Version};
 
+use address::is_far;
+
 mod address;
 mod ai;
 mod catalog;
@@ -61,6 +63,8 @@ pub struct Lake {
     /// The lake's format, or for a file `DuckDB`'s own version.
     version: Version,
     transaction: StdCell<Transaction>,
+    /// It is in a store, where a `DuckDB` file is only read.
+    is_only_read: bool,
     /// For a `DuckDB` file, or a lake listed in one: the one `DuckDB` this
     /// program has that file open in, kept while any lake uses it.
     #[expect(dead_code, reason = "held, so the file stays open in this one DuckDB")]
@@ -148,6 +152,11 @@ impl Lake {
             address.catalog.must_exist()?;
         }
         let alias = address::alias(address.catalog.lake_name());
+        let far = matches!(address.catalog, Catalog::DuckDb { path } if is_far(path));
+        let opening = Opening {
+            read_only: opening.read_only || far,
+            ..opening
+        };
         let shared = match address.catalog {
             Catalog::DuckDb { path } if !opening.read_only => {
                 Some(shared::instance(path, shared::What::Catalog, || {
@@ -168,7 +177,11 @@ impl Lake {
             meta: address.catalog.own_tables(&alias).into(),
             listed: address.catalog.listed(&alias),
         };
-        Ok(Self::made((person, side), &alias, holds, version, shared))
+        let made = Self::made((person, side), &alias, holds, version, shared);
+        Ok(Self {
+            is_only_read: opening.read_only,
+            ..made
+        })
     }
 
     fn made(
@@ -185,8 +198,15 @@ impl Lake {
             holds,
             version,
             transaction: StdCell::new(Transaction::Idle),
+            is_only_read: false,
             shared,
         }
+    }
+
+    /// Signs in to the store its files are in again, with `keys`: those it
+    /// had are about to run out.
+    pub fn renew(&self, keys: &Keys<'_>) -> Result<()> {
+        sign_in(&self.side, &keys.sign_in())
     }
 
     /// A lake, not a plain `DuckDB` file.
@@ -309,6 +329,22 @@ impl Lake {
     }
 }
 
+/// Runs a statement that has secrets in it.
+fn sign_in(connection: &duckdb::Connection, statement: &str) -> Result<()> {
+    connection.execute_batch(statement).map_err(|error| {
+        // Its own words may quote the statement, secret and all.
+        Error::Unexpected(
+            match Error::from(error).failure() {
+                Some(failure) if !failure.kind.is_empty() => {
+                    format!("DuckDB would not take these details ({})", failure.kind)
+                }
+                _ => "DuckDB would not take these details".to_owned(),
+            }
+            .into(),
+        )
+    })
+}
+
 /// A new `DuckDB` with the lake attached as `alias`.
 fn attached(
     address: &Address<'_>,
@@ -320,22 +356,11 @@ fn attached(
         address.catalog.secret(),
         match &address.storage {
             Storage::Plain => None,
-            Storage::Keys(keys) => Some(keys.secret()),
+            Storage::Keys(keys) => Some(keys.sign_in()),
         },
     ];
     for secret in secrets.into_iter().flatten() {
-        connection.execute_batch(&secret).map_err(|error| {
-            // Its own words may quote the statement, secret and all.
-            Error::Unexpected(
-                match Error::from(error).failure() {
-                    Some(failure) if !failure.kind.is_empty() => {
-                        format!("DuckDB would not take these details ({})", failure.kind)
-                    }
-                    _ => "DuckDB would not take these details".to_owned(),
-                }
-                .into(),
-            )
-        })?;
+        sign_in(&connection, &secret)?;
     }
     connection.execute_batch(&address.catalog.attach(alias, opening))?;
     Ok(connection)

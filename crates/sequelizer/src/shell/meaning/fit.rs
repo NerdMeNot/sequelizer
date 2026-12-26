@@ -639,10 +639,10 @@ mod tests {
             let marked = marked(&store, scope, Some((Some(1), on)), &catalog).unwrap();
             marked.columns().iter().map(|c| c.column.clone()).collect()
         };
-        assert_eq!(withheld(here), ["email".into()]);
+        assert_eq!(withheld(here), [Box::<str>::from("email")]);
         assert_eq!(
             withheld(there),
-            ["email".into(), "tracking".into(), "tracking_number".into()]
+            ["email", "tracking", "tracking_number"].map(Box::<str>::from)
         );
         // With no environment known, nothing is let through.
         let marked = marked(&store, scope, None, &catalog).unwrap();

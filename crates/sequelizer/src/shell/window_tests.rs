@@ -942,6 +942,7 @@ fn saved_to(local: &Local, database: &'static str) -> sequelizer_store::SavedCon
                     replica: false,
                     password: &PasswordFrom::Ask,
                     lake: None,
+                    keys: None,
                     file: None,
                 },
             )
@@ -3699,7 +3700,7 @@ fn a_renamed_column_keeps_its_line_under_both_names(cx: &mut TestAppContext) {
     });
     let facts = kept(&shell, &refunds, cx).0;
     assert_eq!(facts.columns.len(), 1, "one line for both");
-    assert_eq!(facts.columns[0].also, ["amount".into()]);
+    assert_eq!(facts.columns[0].also, [Box::<str>::from("amount")]);
     assert_eq!(&*facts.leave_out[0].keep, "paid > 0");
 
     // For here alone, the line the others share stays as it was.

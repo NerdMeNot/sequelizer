@@ -222,11 +222,11 @@ pub fn explain(problem: ConnectProblem) -> (String, &'static str) {
         ),
         ConnectProblem::FilesRefused => (
             "The files wouldn’t open with that key".into(),
-            "The catalog opened, but the store its files are in turned the key down. Check the key, its secret and the region.",
+            "The store turned it down. Check the key, its secret and the region, and that it may read what is there.",
         ),
         ConnectProblem::FilesUnreachable => (
-            "The lake’s files couldn’t be reached".into(),
-            "The catalog opened, but not the files it lists. Check the store’s address and region, or that the folder is still there.",
+            "The files in the store couldn’t be reached".into(),
+            "Check the store’s address and region, or that what is there hasn’t moved.",
         ),
         ConnectProblem::NoSuchDatabase => (
             "That database doesn’t exist".into(),

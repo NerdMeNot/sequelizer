@@ -50,6 +50,13 @@ Tried 2026-12-26 against both. The cloud answers as another program would:
   temporary tables work there, `VACUUM` and changing `user_version` don't.
 - An idle transaction is rolled back after 7 to 12 seconds, said once in an answer that is otherwise
   a good one, and then by 404 `stream not found`.
+- A query can go on there after Sequelizer hangs up, and nothing ends it sooner. That holds nobody up,
+  the AI's reads included, unless it was in a transaction that had changed something: then others wait
+  to write, over a minute in what was measured. Stop says so.
+- At times no transaction starts there for minutes, whoever asks, while single statements go through:
+  seen with plain requests too, so it isn't Sequelizer's doing. What sets it off isn't known. A query
+  of the AI's stopped at its time limit doesn't. The AI's reads, each in a transaction, then run out
+  of time, and the server tests stall.
 - A token it can't read is a 400 (`JWT error`), an address nobody has a 502 (`no route configured`).
 
 To run the crate's server tests there, name a database made for it alone, as each test empties it:

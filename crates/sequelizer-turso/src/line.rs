@@ -52,7 +52,8 @@ impl Cut {
     fn told(self, is_undone: bool) -> Self {
         match self {
             Self::Stopped if is_undone => Self::Wrong(Error::stopped(
-                "stopped, and the transaction it was in ended with it",
+                "stopped, and the transaction it was in ended with it. If it had changed anything, \
+                 Turso may let nobody else write for a few minutes, until it gives up on the query",
             )),
             Self::Stopped => Self::Wrong(Error::stopped("interrupted")),
             cut => cut,
@@ -439,6 +440,20 @@ fn lost(error: &reqwest::Error, address: &Address) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stop_says_what_became_of_the_transaction() {
+        let told = |is_undone| match Cut::Stopped.told(is_undone) {
+            Cut::Wrong(error) => {
+                assert!(error.interrupted(), "{error}");
+                error.to_string()
+            }
+            _ => panic!("not told"),
+        };
+        assert!(!told(false).contains("transaction"));
+        assert!(told(true).contains("ended with it"));
+        assert!(told(true).contains("nobody else write"));
+    }
 
     #[test]
     fn a_refusal_is_told_apart_whichever_server_words_it() {

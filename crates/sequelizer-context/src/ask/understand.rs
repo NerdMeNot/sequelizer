@@ -57,6 +57,11 @@ two dates, both included; or a few plain words. \
 End a line with | guess only when someone could well have meant something else by their words. \
 Write a note only when the person must know it to read the answer rightly, as when the time was moved: one short sentence, never of what you left out or didn't use.
 
+Why a figure changed, or what drove it, is asked so: the query is that figure alone over time, in the stretch they speak of (by month, for a month), \
+from well before the change to after it, split by nothing else; and beside the other lines goes the first day of the stretch that changed:
+why: 2019-06-01
+Which parts of the rows made the change is then worked out from your query: don't look for it yourself.
+
 Three other answers are possible:
 - When it isn't a question about what the data holds (how to do something, help with SQL, an error, the server, chat), answer only: data: no
 - When what you were given or have looked up already answers it without a query (what a column means, which years there are), answer in a sentence or two of plain words. Never a figure you haven't seen.
@@ -300,6 +305,9 @@ pub enum Answer {
         note: Option<Box<str>>,
         /// What the conversation is called, if it began with this.
         title: Option<Box<str>>,
+        /// The person asks why the figure of the stretch that starts this
+        /// day is another than before.
+        why: Option<Day>,
         sql: String,
     },
 }
@@ -311,6 +319,7 @@ pub fn read_answer(answer: &str, ground: &Ground<'_>, known: &[Known]) -> Option
     let mut parts: Vec<Part> = Vec::new();
     let mut note: Option<Box<str>> = None;
     let mut title: Option<Box<str>> = None;
+    let mut why = None;
     let said = answer.split("```").next().unwrap_or_default();
     for line in said.lines() {
         let line = line.trim().trim_start_matches(['-', '*', ' ', '`']);
@@ -325,6 +334,7 @@ pub fn read_answer(answer: &str, ground: &Ground<'_>, known: &[Known]) -> Option
             "title" if !rest.is_empty() => {
                 title = Some(cut(rest.trim_matches(['"', '.']), WORDS).into());
             }
+            "why" => why = rest.get(..10).and_then(|day| Day::said(day, ground.today)),
             "note" if !rest.is_empty() => note = Some(cut(rest, WHAT * 2).into()),
             key => {
                 if let Some(role) = Role::called(key)
@@ -352,6 +362,7 @@ pub fn read_answer(answer: &str, ground: &Ground<'_>, known: &[Known]) -> Option
             reading: Reading { parts },
             note,
             title,
+            why,
             sql,
         });
     }
@@ -946,6 +957,7 @@ SELECT 1
                 reading,
                 note,
                 title,
+                why: None,
                 sql,
             }) = read_answer(answer, ground, &known)
             else {
@@ -1142,6 +1154,25 @@ SELECT 1
         let request = understand_request(&asks("Top destinations"), &ground);
         assert!(request.contains("dep_delay > 15 (Late means more than 15 minutes)"));
         assert!(UNDERSTAND_RULES.contains("because of a definition"));
+    }
+
+    #[test]
+    fn why_it_changed_is_asked_of_a_day() {
+        with(|ground| {
+            let of = |line: &str| {
+                let answer =
+                    format!("measure: flights | public.flights\n{line}\n```sql\nSELECT 1\n```");
+                match read_answer(&answer, ground, &[]) {
+                    Some(Answer::Query { why, .. }) => why,
+                    other => panic!("{other:?}"),
+                }
+            };
+            assert_eq!(of("why: 2013-09-01"), Day::new(2013, 9, 1));
+            assert_eq!(of("why: `2013-09-01`, September"), Day::new(2013, 9, 1));
+            assert_eq!(of("why: because of the weather"), None);
+            assert_eq!(of("by: month"), None);
+        });
+        assert!(UNDERSTAND_RULES.contains("why: 2019-06-01"));
     }
 
     #[test]

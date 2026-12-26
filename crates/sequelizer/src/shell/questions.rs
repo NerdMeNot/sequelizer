@@ -31,6 +31,7 @@ use sequelizer_sql::behind::Behind;
 use sequelizer_sql::blanks::{self, Filled};
 
 use super::uses::opened;
+use super::why::WhyView;
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, KeyBinding,
     ParentElement, Render, SharedString, Styled, Subscription, Task, WeakEntity, Window, actions,
@@ -246,6 +247,8 @@ struct Open {
     beside: Option<u32>,
     /// Said under the page's head: what couldn't be done.
     trouble: Option<SharedString>,
+    /// Why a figure of the answer changed, while that is looked into.
+    why: Option<(Entity<WhyView>, Subscription)>,
 }
 
 /// A question that asks what Optimise found slow, and how it would ask it
@@ -413,6 +416,11 @@ impl Questions {
         }
         self.source = source;
         cx.notify();
+    }
+
+    /// What is known of the database, once it is read.
+    pub(super) fn meaning(&self) -> Option<Entity<Meaning>> {
+        self.meaning.as_ref()?.upgrade()
     }
 
     pub(super) fn set_meaning(&mut self, meaning: Option<WeakEntity<Meaning>>) {
@@ -951,6 +959,7 @@ impl Questions {
             return;
         };
         open.trouble = None;
+        open.why = None;
         let sql = match open.sheet.sql(dialect, today()) {
             Ok(sql) => sql,
             Err(missing) => {
@@ -1025,6 +1034,8 @@ impl Questions {
                     before.clone(), // drawn again when the look changes
                 );
                 let gathered = Looked {
+                    known: &|_| None,
+                    earlier: None,
                     to: Asking {
                         name: "",
                         sheet: &open.sheet,
@@ -1215,6 +1226,7 @@ impl Open {
             versions: Vec::new(),
             beside: None,
             trouble: None,
+            why: None,
         }
     }
 

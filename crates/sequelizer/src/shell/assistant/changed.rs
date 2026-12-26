@@ -7,19 +7,23 @@
 
 use std::rc::Rc;
 
-use gpui::{ClipboardItem, Context, KeyDownEvent, Pixels, Point, SharedString, Window};
+use gpui::{ClipboardItem, Context, Entity, KeyDownEvent, Pixels, Point, SharedString, Window};
+use sequelizer_context::ask::period::Day;
 use sequelizer_engine::chart::{Chart, Look};
 use sequelizer_engine::question::Asks;
+use sequelizer_store::{Actor, Audit, Scope};
 
 use super::ask::view::card_name;
-use super::ask::{Asking, Face, Phase, Ran};
+use super::ask::{Asking, Before, Face, Phase, Ran};
 use super::own::again;
 use super::{Assistant, State};
 use crate::charts::{Drawn, Pressed};
 use crate::editor::Source;
+use crate::local::Local;
 use crate::shell::questions::drill::{Asking as Asked, Does, Looked, Offer, Offers};
-use crate::shell::questions::sheet::Sheet;
+use crate::shell::questions::sheet::{Extra, Sheet};
 use crate::shell::questions::today;
+use crate::shell::why::{self, WhyAsked, WhyEvent, WhyView};
 
 /// The menu open over an answer: whose, and where it was pressed.
 pub(super) struct Open {
@@ -73,6 +77,7 @@ impl Asking {
         });
         self.whole = None;
         self.why = None;
+        self.changed = None;
     }
 
     /// Back to before the last change.
@@ -105,6 +110,7 @@ impl Asking {
         self.board = was.board;
         self.whole = None;
         self.why = None;
+        self.changed = None;
     }
 
     /// What was said of the answer before it was first changed on its card.
@@ -169,22 +175,8 @@ impl Assistant {
         let asking = turn.ask.as_ref()?;
         let ready = asking.phase == Phase::Done && !matches!(turn.state, State::Working(_));
         let ran = asking.ran.as_ref().filter(|_| ready)?;
-        let source = self.source();
-        let (sheet, name) = (sheet_of(asking)?, card_name(&self.turns, index));
-        let listed = &ran.listed;
-        // Rows alone are pressed by their cells: nothing of it is drawn.
-        let plain = || Rc::new(Drawn::of(listed, &sheet.look, None));
-        let drawn = ran.drawn.as_ref().map_or_else(plain, Rc::clone);
-        let looked = Looked {
-            to: Asked {
-                name: &name,
-                sheet: &sheet,
-                source: &source,
-            },
-            listed,
-            drawn: &drawn,
-        };
-        let offers = looked.offers(pressed)?;
+        let offers = self.offered_by(index, (asking, ran), pressed)?;
+        let name = card_name(&self.turns, index);
         let about = format!("About {} in \u{201c}{name}\u{201d}: ", offers.title);
         let ask = Offer {
             said: "Ask about it\u{2026}".to_owned(),
@@ -202,6 +194,79 @@ impl Assistant {
             .chain(std::iter::once(vec![ask]))
             .collect();
         Some(Offers { groups, ..offers })
+    }
+
+    /// What `pressed` offers on `ran`, the rows of the answer at `index`.
+    fn offered_by(
+        &self,
+        index: usize,
+        (asking, ran): (&Asking, &Ran),
+        pressed: Pressed,
+    ) -> Option<Offers> {
+        let source = self.source();
+        let (sheet, name) = (sheet_of(asking)?, card_name(&self.turns, index));
+        let listed = &ran.listed;
+        // Rows alone are pressed by their cells: nothing of it is drawn.
+        let plain = || Rc::new(Drawn::of(listed, &sheet.look, None));
+        let drawn = ran.drawn.as_ref().map_or_else(plain, Rc::clone);
+        let before = ran.before.as_ref();
+        let grounds = self.grounds.as_ref();
+        let looked = Looked {
+            known: &|name| {
+                let mut facts = grounds?.facts.iter();
+                facts.find(|(of, _)| of == name).map(|(_, facts)| facts)
+            },
+            earlier: before.map(Before::earlier),
+            to: Asked {
+                name: &name,
+                sheet: &sheet,
+                source: &source,
+            },
+            listed,
+            drawn: &drawn,
+        };
+        looked.offers(pressed)
+    }
+
+    /// The change the newest question asks about, in its rows `ran`: the
+    /// stretch it named, or the one that day is in.
+    pub(super) fn why_of_newest(&self, ran: &Ran) -> Option<WhyAsked> {
+        let index = self.turns.len().checked_sub(1)?;
+        let asking = self.turns.get(index)?.ask.as_ref()?;
+        let asked = asking.asks_why?;
+        let day = |cell: Option<&Option<Box<str>>>| Day::said(cell?.as_deref()?.get(..10)?, asked);
+        let rows = ran.listed.rows.iter().enumerate();
+        let ((_, column), row) = rows
+            .flat_map(|(at, row)| {
+                (0..row.len()).filter_map(move |column| Some(((day(row.get(column))?, column), at)))
+            })
+            .filter(|((day, _), _)| *day <= asked)
+            .max_by_key(|((day, _), _)| *day)?;
+        // The figure beside it: a press on the time itself says less.
+        let others = (0..ran.listed.columns.len()).filter(|at| *at != column);
+        let figures = others.filter_map(|column| {
+            self.offered_by(index, (asking, ran), Pressed::Cell { row, column })
+        });
+        figures
+            .flat_map(|offers| offers.groups)
+            .flatten()
+            .find_map(|offer| match offer.does {
+                Does::Why(asked) => Some(*asked),
+                _ => None,
+            })
+    }
+
+    /// The newest question asked why: shown under its rows, read as the
+    /// person.
+    pub(super) fn answer_why(&mut self, cx: &mut Context<Self>) {
+        let ran = self
+            .turns
+            .last()
+            .and_then(|turn| turn.ask.as_ref()?.ran.as_ref());
+        let asked = ran.and_then(|ran| self.why_of_newest(ran));
+        if let Some((asked, index)) = asked.zip(self.turns.len().checked_sub(1)) {
+            self.ask_why(index, asked, cx);
+        }
     }
 
     /// Takes the offer at (`group`, `nth`) of the menu open.
@@ -262,11 +327,102 @@ impl Assistant {
                 self.focus_handle(cx).focus(window, cx);
                 return;
             }
+            Does::Why(asked) => {
+                self.ask_why(index, *asked, cx);
+                return;
+            }
             Does::Break(..) | Does::Filter(..) => return,
         };
         if let Some(sheet) = sheet {
             self.change_answer(index, &sheet, (&said, &name), cx);
         }
+    }
+
+    /// Why a figure of the answer at `index` changed, on its card: read as
+    /// the person, with no model asked.
+    fn ask_why(&mut self, index: usize, asked: WhyAsked, cx: &mut Context<Self>) {
+        let Some(reader) = self.own.clone() else {
+            return; // a handle; none until there is a connection
+        };
+        let view = why::open(reader, asked, cx);
+        self.show_why_changed(index, view, cx);
+    }
+
+    /// Puts `view` on the card of the answer at `index`, and hears it.
+    pub(super) fn show_why_changed(
+        &mut self,
+        index: usize,
+        view: Entity<WhyView>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(turn) = self.turns.get_mut(index) else {
+            return;
+        };
+        let id = turn.id;
+        let Some(asking) = &mut turn.ask else {
+            return;
+        };
+        // It ends with the view, which only the turn holds.
+        cx.subscribe(&view, move |assistant, _, event: &WhyEvent, cx| {
+            let at = assistant.turns.iter().position(|turn| turn.id == id);
+            let Some(index) = at else {
+                return;
+            };
+            match event {
+                WhyEvent::Close => {
+                    let turn = assistant.turns.get_mut(index);
+                    if let Some(asking) = turn.and_then(|turn| turn.ask.as_mut()) {
+                        asking.changed = None;
+                    }
+                }
+                WhyEvent::Pick(only) => assistant.only_these(index, only, cx),
+                WhyEvent::Read(sql, outcome) => assistant.audit_own(index, sql, outcome, cx),
+            }
+            cx.notify();
+        })
+        .detach();
+        asking.changed = Some(view);
+        cx.notify();
+    }
+
+    /// The answer at `index` with only the rows `only` keeps.
+    fn only_these(&mut self, index: usize, only: &Extra, cx: &mut Context<Self>) {
+        let sheet = self.turns.get(index).and_then(|turn| turn.ask.as_ref());
+        let Some(mut sheet) = sheet.and_then(sheet_of) else {
+            return;
+        };
+        let (called, value) = only.said();
+        let said = format!("only {} {value}", called.to_lowercase());
+        let name = format!("{}, {value}", card_name(&self.turns, index));
+        sheet.extras.push(Extra::clone(only)); // the sheet's own
+        self.change_answer(index, &sheet, (&said, &name), cx);
+    }
+
+    /// Notes what was read for the turn at `index`, as the person, in the
+    /// log.
+    fn audit_own(&self, index: usize, sql: &str, outcome: &str, cx: &Context<Self>) {
+        let (Some(place), Some(turn)) = (&self.place, self.turns.get(index)) else {
+            return;
+        };
+        let (label, database) = (place.label.clone(), place.database.clone()); // the store's own
+        let question: Box<str> = turn.asks().into();
+        let (sql, outcome): (Box<str>, Box<str>) = (sql.into(), outcome.into());
+        cx.global::<Local>().send(move |store| {
+            let audit = Audit {
+                scope: Scope {
+                    connection: &label,
+                    database: &database,
+                },
+                actor: Actor::Person,
+                surface: sequelizer_engine::Surface::Converse,
+                sql: &sql,
+                question: Some(&question),
+                approved_by: None,
+                outcome: &outcome,
+            };
+            // The rows were read either way; the log is Sequelizer's own.
+            store.audit(&audit).ok();
+        });
     }
 
     /// The answer at `index` is to `sheet` from here on, read as the person.

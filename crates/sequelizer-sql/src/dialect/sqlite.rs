@@ -186,6 +186,7 @@ pub(super) static RULES: Rules = Rules {
         limit: &["offset"],
     },
     writes: Writes {
+        sets: false,
         text: |text| format!("'{}'", text.replace('\'', "''")),
         // Days are kept as text, year first, so they compare as they are.
         day: str::to_owned,

@@ -54,5 +54,5 @@ pub use understand::{
 pub use values::{Indexed, Values};
 pub use write::{
     CHECK_RULES, NEXT_RULES, SUMMARY_RULES, Unfilled, fill, fix_request, may_be_wrong, named,
-    redact, split_next, sql_of, wrong_in,
+    redact, split_next, sql_of, why_said, wrong_in,
 };

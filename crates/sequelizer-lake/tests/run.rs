@@ -228,3 +228,54 @@ fn a_lake_is_made_only_when_asked() {
     let problem = gone.reach_files().unwrap_err().connect_problem();
     assert_eq!(problem, ConnectProblem::FilesUnreachable);
 }
+
+/// Why a figure changed is one statement, written for any dialect: it
+/// runs on `DuckDB` as it is, each day's orders told apart by status.
+#[test]
+fn a_change_is_told_apart_in_one_read() {
+    use sequelizer_context::ask::Day;
+    use sequelizer_engine::question::Step;
+    use sequelizer_sql::Dialect;
+    use sequelizer_sql::behind::Behind;
+    use sequelizer_sql::blanks::reads;
+    use sequelizer_sql::why::{Against, Side, Stretches, ways, write};
+
+    let folder = shop();
+    let lake = open(&folder);
+    let catalog = lake.catalog().unwrap();
+    let sql = "SELECT date_trunc('day', placed_at) AS day, count(*) AS orders \
+               FROM sales.orders GROUP BY 1";
+    let behind = Behind::of(Dialect::DuckDb, sql).unwrap();
+    let ways = ways(
+        Dialect::DuckDb,
+        &reads(Dialect::DuckDb, sql, &catalog, &["main"]),
+        &catalog,
+        |_| None,
+    );
+    assert!(ways.iter().any(|way| &*way.said == "status"), "{ways:?}");
+    // The seventh day has only 1,360 of its minutes.
+    let day = Day::new(2025, 1, 7).unwrap();
+    let two = Stretches::of(
+        Step::Day,
+        day,
+        Against::Before,
+        Day::new(2026, 1, 1).unwrap(),
+    )
+    .unwrap();
+    let side = |(from, until)| Side {
+        behind: &behind,
+        held: &[],
+        within: Some((0, from, until)),
+    };
+    let asked = write(Dialect::DuckDb, 1, side(two.now), side(two.before), &ways).unwrap();
+    let read = rows(&lake, &asked).fetch(0, 100).unwrap();
+    let cell = |row, column| text(&read, row, column);
+    let figures = [cell(0, 0), cell(0, 3), cell(0, 5)].map(Option::unwrap);
+    assert_eq!(figures, ["0", "1360", "1440"]);
+    let paid = (0..read.rows()).find(|row| cell(*row, 1).as_deref() == Some("paid"));
+    let paid = paid.unwrap();
+    assert_eq!(
+        [cell(paid, 3), cell(paid, 5)].map(Option::unwrap),
+        ["340", "360"]
+    );
+}

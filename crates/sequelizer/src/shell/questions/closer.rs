@@ -14,9 +14,11 @@ use super::column::{Role, Within};
 use super::drill::{Asking, Closer, Does, Looked, Offers};
 use super::pick::Pop;
 use super::reader::MOST_ASKED;
+use super::sheet::Extra;
 use super::{Answer, Back, Mode, Open, Questions, QuestionsEvent, Read};
 use crate::assets::Icon;
 use crate::charts::{Press, Pressed};
+use crate::shell::why::{self, WhyAsked, WhyEvent};
 use crate::theme::Palette;
 use crate::theme::size::{ICON_SMALL, PAGE, S1, S2, S4};
 use crate::theme::ty::Type as _;
@@ -34,17 +36,23 @@ impl Questions {
         })
     }
 
-    /// The answer on the page, and the question it is to.
-    fn looked(&self) -> Option<Looked<'_>> {
+    /// What `pressed` offers on the answer on the page.
+    fn offers(&self, pressed: Pressed, cx: &App) -> Option<Offers> {
+        let meaning = self.meaning();
+        let known = meaning.as_ref().map(|meaning| meaning.read(cx));
         let open = self.open.as_ref()?;
         let Answer::Read(read) = &open.answer else {
             return None;
         };
-        Some(Looked {
-            to: self.as_asked()?,
+        let to = self.as_asked()?;
+        Looked {
+            known: &|name| known?.facts_of(name),
+            earlier: to.earlier(),
+            to,
             listed: &read.listed,
             drawn: &read.drawn,
-        })
+        }
+        .offers(pressed)
     }
 
     fn as_asked(&self) -> Option<Asking<'_>> {
@@ -62,7 +70,7 @@ impl Questions {
         if self.open.as_deref().is_none_or(reading) {
             return;
         }
-        let offers = self.looked().and_then(|looked| looked.offers(pressed));
+        let offers = self.offers(pressed, cx);
         if let (Some(open), Some(offers)) = (&mut self.open, offers) {
             open.pop = Some(Pop::Offers(at, offers));
         }
@@ -95,6 +103,7 @@ impl Questions {
                 }
                 self.run(cx);
             }
+            Does::Why(asked) => self.ask_why(*asked, cx),
             Does::Sort(sorted) => {
                 if let Some(open) = &mut self.open {
                     open.sheet.sorted = sorted;
@@ -158,6 +167,7 @@ impl Questions {
             open.pop = None;
             Back::Answer(open)
         };
+        let why = closer.why;
         let open = Open {
             closer: Some((closer.name.into(), back)),
             look_chosen: closer.drawn,
@@ -166,6 +176,34 @@ impl Questions {
         self.open = Some(Box::new(open));
         self.choosing = None;
         self.run(cx);
+        if let Some(why) = why {
+            self.ask_why(*why, cx);
+        }
+    }
+
+    /// Why a figure of the answer changed, under it.
+    fn ask_why(&mut self, asked: WhyAsked, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.open else {
+            return;
+        };
+        let view = why::open(self.reader.downgrade(), asked, cx);
+        let events = cx.subscribe(&view, |view, _, event: &WhyEvent, cx| {
+            let Some(open) = &mut view.open else {
+                return;
+            };
+            match event {
+                WhyEvent::Close => open.why = None,
+                WhyEvent::Pick(only) => {
+                    // The question's own copy of the filter.
+                    open.sheet.extras.push(Extra::clone(only));
+                    view.run(cx);
+                }
+                WhyEvent::Read(..) => {}
+            }
+            cx.notify();
+        });
+        open.why = Some((view, events));
+        cx.notify();
     }
 
     /// Back from an answer looked into to where it was.
@@ -195,6 +233,23 @@ impl Questions {
     /// Whether an answer looked into is on the page.
     pub(in crate::shell) fn is_looking_into(&self) -> bool {
         self.open.as_ref().is_some_and(|open| open.closer.is_some())
+    }
+
+    /// Why a figure of the answer changed, while that is looked into.
+    #[cfg(all(test, feature = "server-tests"))]
+    pub(in crate::shell) fn why(&self) -> Option<gpui::Entity<why::WhyView>> {
+        let (view, _) = self.open.as_ref()?.why.as_ref()?;
+        Some(gpui::Entity::clone(view))
+    }
+
+    /// The first thing the menu open over the answer offers.
+    #[cfg(all(test, feature = "server-tests"))]
+    pub(in crate::shell) fn first_offer(&self) -> Option<String> {
+        let Some(Pop::Offers(_, offers)) = &self.open.as_ref()?.pop else {
+            return None;
+        };
+        // The test's own copy.
+        Some(offers.groups.first()?.first()?.said.clone())
     }
 
     pub(super) fn gather_by(&mut self, step: Step, cx: &mut Context<Self>) {

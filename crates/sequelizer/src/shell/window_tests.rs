@@ -15,6 +15,7 @@ mod moving;
 mod offline;
 mod optimise;
 mod questions;
+mod why;
 
 use super::sections::Section;
 use super::{ObjectTab, Shell, ShowDatabase};

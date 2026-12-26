@@ -7,6 +7,8 @@
 #             columns allowed, numbers within 1 %)
 #   top       as rows, but only the golden's first row must lead its answer
 #   overview  it reads the table's overview (audited "for an overview")
+#   why       code tells the change apart (audited "to say why it
+#             changed") and what it says matches
 #   asks      nothing here fits: it must ask, or say so, and neither run
 #             nor offer a query it guessed
 # "Today" is the day the run happens; questions say their dates.
@@ -44,3 +46,4 @@ overview	Give me an overview of the orders table
 overview	Describe the customers table
 asks	How many VIP customers do we have?
 asks	What is our churn rate for premium plans?
+why	Why did orders change in November 2026?	(?is)(november|order)

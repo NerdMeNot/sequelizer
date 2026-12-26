@@ -10,6 +10,7 @@ use std::time::Instant;
 
 use gpui::{AsyncApp, WeakEntity};
 use sequelizer_ai::{Call, Tool};
+use sequelizer_context::ask::period::Day;
 use sequelizer_context::ask::values::How;
 use sequelizer_context::ask::{self, Answer, Known, Outcome, Source, Unfilled};
 use sequelizer_context::{RUN_QUERY, ToolSpec};
@@ -46,6 +47,8 @@ struct Written {
     /// What the person must know to read the answer rightly.
     note: Option<Box<str>>,
     title: Option<Box<str>>,
+    /// They ask why the stretch that starts then is another than before.
+    asks_why: Option<Day>,
 }
 
 /// What came of a question.
@@ -521,13 +524,14 @@ async fn draft(
         let ground = session.grounds.ground(&session.catalog);
         ask::read_answer(answer, &ground, &sent.known)
     };
-    let (reading, note, title, sql) = match read {
+    let (reading, note, title, asks_why, sql) = match read {
         Some(Answer::Query {
             reading,
             note,
             title,
+            why,
             sql,
-        }) => (reading, note, title, sql),
+        }) => (reading, note, title, why, sql),
         Some(Answer::Words(words)) => return Ok(Came::Words(words)),
         Some(Answer::Asks(reading)) => return Ok(Came::Asks(reading.settle(&sent.settled))),
         Some(Answer::Elsewhere) if sent.first => return Ok(Came::Elsewhere),
@@ -567,6 +571,7 @@ async fn draft(
                 reading,
                 note,
                 title,
+                asks_why,
             })))
         }
         Err(error) => {
@@ -812,6 +817,7 @@ fn accept(this: &WeakEntity<Assistant>, written: Written, cx: &mut AsyncApp) {
             asking.trail.extend(found(&written.reading));
             asking.reading = written.reading;
             asking.note = written.note;
+            asking.asks_why = written.asks_why.or(asking.asks_why);
             // Put right, it is still about the same thing.
             asking.title = written.title.or_else(|| asking.title.take());
         }

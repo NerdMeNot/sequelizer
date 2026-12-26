@@ -17,7 +17,7 @@ use crate::listed::called_by;
 use crate::{Dialect, build, quote_name_in};
 
 /// Tables whose rows are people: nobody is singled out unasked.
-const PEOPLE: &[&str] = &[
+pub(crate) const PEOPLE: &[&str] = &[
     "user",
     "users",
     "customer",

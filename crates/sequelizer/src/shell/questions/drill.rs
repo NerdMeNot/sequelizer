@@ -5,18 +5,21 @@
 //! question was made. No drawing and nothing read.
 
 use sequelizer_context::ask::period::Day;
+use sequelizer_context::facts::Facts;
 use sequelizer_context::{Name, Table};
 use sequelizer_engine::chart::{Chart, Held, Look};
 use sequelizer_engine::filter::{Family, Test};
 use sequelizer_engine::question::{Col, Holds, Only, Step, called};
-use sequelizer_sql::behind::Behind;
+use sequelizer_sql::behind::{Behind, Made};
 use sequelizer_sql::blanks::{self, Reads};
+use sequelizer_sql::why::{Against, Side, Stretches, ways, write};
 use sequelizer_sql::{Dialect, quote_name_in};
 
 use super::sheet::{Extra, Sheet, test_said};
 use super::today;
 use crate::charts::{Drawn, Listed, Pressed};
 use crate::editor::Source;
+use crate::shell::why::{Other, WhyAsked};
 use crate::units::{figure, grouped};
 
 /// The most tables pointing at a record that are offered.
@@ -31,6 +34,8 @@ pub(in crate::shell) struct Closer {
     pub sheet: Sheet,
     /// How it is drawn is settled; otherwise its rows say.
     pub drawn: bool,
+    /// Why a figure of it changed, looked into at once.
+    pub why: Option<Box<WhyAsked>>,
 }
 
 /// What an offer does.
@@ -47,6 +52,8 @@ pub(in crate::shell) enum Does {
     /// This filter of the dashboard holds this from here on; empty again
     /// where it does already.
     Filter(Box<str>, Option<Box<str>>),
+    /// Why the figure is another than the time before.
+    Why(Box<WhyAsked>),
     /// In a conversation: these words in the question box, to go on from.
     Ask(String),
 }
@@ -95,8 +102,21 @@ pub(in crate::shell) struct Asking<'a> {
     pub source: &'a Source,
 }
 
+/// The same figures over the stretch of time before: how it is asked, what
+/// that stretch and this one are called, and how many days each has.
+pub(in crate::shell) struct Earlier {
+    pub sql: String,
+    pub said: String,
+    pub now: String,
+    pub days: Option<(i64, i64)>,
+}
+
 /// An answer, and the question it is to.
 pub(in crate::shell) struct Looked<'a> {
+    /// What is known of a table.
+    pub known: &'a dyn Fn(&Name) -> Option<&'a Facts>,
+    /// Where the answer has a time of its own but no column says it.
+    pub earlier: Option<Earlier>,
     pub to: Asking<'a>,
     pub listed: &'a Listed,
     pub drawn: &'a Drawn,
@@ -109,6 +129,22 @@ struct Read<'a> {
 }
 
 impl Asking<'_> {
+    /// The figure for the period before, where the question shows it.
+    pub(in crate::shell) fn earlier(&self) -> Option<Earlier> {
+        let before = || {
+            let catalog = &self.source.catalog;
+            self.sheet
+                .before(self.dialect(), catalog, &self.path(), today())
+        };
+        let sql = self.sheet.look.before.then(before).flatten()?;
+        Some(Earlier {
+            sql,
+            said: "the period before".to_owned(),
+            now: self.name.to_owned(),
+            days: None,
+        })
+    }
+
     const fn dialect(&self) -> Dialect {
         self.source.dialect
     }
@@ -151,6 +187,7 @@ impl Asking<'_> {
                 &self.path(),
             ),
             drawn: chart.is_some(),
+            why: None,
         }
     }
 }
@@ -227,8 +264,107 @@ impl Looked<'_> {
         Some(Offers {
             title: title.unwrap_or_else(|| self.to.name.to_owned()),
             said,
-            groups: vec![self.closer(read, &held), one],
+            groups: vec![
+                self.why(read, &held, None).into_iter().collect(),
+                self.closer(read, &held),
+                one,
+            ],
         })
+    }
+
+    /// Why the figure at `figure` (the only one, else) isn't what it was
+    /// the stretch of time before.
+    fn why(&self, read: &Read<'_>, held: &Held, figure: Option<usize>) -> Option<Offer> {
+        let behind = &read.behind;
+        let mut figures = (0..behind.shown.len()).filter(|at| {
+            let shown = behind.shown.get(*at);
+            shown.is_some_and(|shown| shown.figure)
+        });
+        let figure = match figure {
+            Some(at) => figures.find(|known| *known == at)?,
+            None => figures.next().filter(|_| figures.next().is_none())?,
+        };
+        let dialect = self.to.dialect();
+        let ways = ways(dialect, &read.reads, &self.to.source.catalog, self.known);
+        let sums = matches!(behind.made().get(figure), Some(Made::Sum));
+        let asked = |sql: String| {
+            let closer = self.to.over(String::new(), sql, None);
+            closer.sheet.sql(dialect, today()).ok()
+        };
+        let values = values_of(held);
+        let timed = held.iter().find_map(|(at, value)| {
+            let day = value.as_ref()?.get(..10)?;
+            Some((*at, behind.step(*at)?, Day::said(day, today())?))
+        });
+        let (title, so_far, others) = if let Some((at, step, from)) = timed {
+            let rest: Vec<(usize, Option<&str>)> = values
+                .iter()
+                .filter(|(held, _)| *held != at)
+                .copied()
+                .collect();
+            // Before the first stretch shown nothing is known: it would only
+            // seem to have had none.
+            let first = (self.listed.rows.iter())
+                .filter_map(|row| Day::said(row.get(at)?.as_deref()?.get(..10)?, today()))
+                .min()?;
+            let side = |(from, until)| Side {
+                behind,
+                held: &rest,
+                within: Some((at, from, until)),
+            };
+            let mut so_far = false;
+            let others = [Against::Before, Against::Longer]
+                .into_iter()
+                .filter_map(|against| {
+                    let two = Stretches::of(step, from, against, today())?;
+                    if two.before.0 < first {
+                        return None;
+                    }
+                    let day = two.before.0.iso();
+                    so_far |= two.so_far;
+                    let sql = write(dialect, figure, side(two.now), side(two.before), &ways)?;
+                    Some(Other {
+                        against,
+                        said: moment_said(&day, Some(step)),
+                        sql: asked(sql)?,
+                        days: Some(two.days()),
+                    })
+                });
+            let others: Vec<Other> = others.collect();
+            (self.said(behind, held)?, so_far, others)
+        } else {
+            let earlier = self.earlier.as_ref().filter(|_| held.is_empty())?;
+            let before = Behind::of(dialect, &earlier.sql)?;
+            let side = |behind| Side {
+                behind,
+                held: &[],
+                within: None,
+            };
+            let sql = write(dialect, figure, side(behind), side(&before), &ways)?;
+            let other = Other {
+                against: Against::Before,
+                said: earlier.said.clone(),
+                sql: asked(sql)?,
+                days: earlier.days,
+            };
+            (earlier.now.clone(), false, vec![other])
+        };
+        others.first()?;
+        let name = self.listed.columns.get(figure).map_or("", |name| &**name);
+        let told = !matches!(name, "count" | "sum" | "avg" | "min" | "max");
+        let asked = WhyAsked {
+            title,
+            measure: if told {
+                name.replace('_', " ")
+            } else {
+                String::new()
+            },
+            sums,
+            so_far,
+            others,
+            ways: ways.into_iter().map(|way| (way.said, way.column)).collect(),
+        };
+        Some(Offer::new("Why did it change?", Does::Why(Box::new(asked))))
     }
 
     /// The name of the one figure the answer has.
@@ -307,6 +443,8 @@ impl Looked<'_> {
         let shown = 0..read.behind.shown.len();
         shown.into_iter().find_map(|at| {
             let step = read.behind.step(at)?;
+            // One made of its year and month has no days to go to.
+            read.behind.stepped(at, Step::Day, &[])?;
             Some((step, !self.whole_days(&read, at)))
         })
     }
@@ -343,6 +481,8 @@ impl Looked<'_> {
                     (at, value.cloned().flatten()) // what is held is kept apart
                 })
                 .collect();
+            let figure = (!told(&column)).then_some(column);
+            groups.push(self.why(read, &held, figure).into_iter().collect());
             groups.push(self.closer(read, &held));
         } else {
             groups.push(self.records(read, column, value));
@@ -429,6 +569,7 @@ impl Looked<'_> {
                 &self.to.path(),
             ),
             drawn: true,
+            why: None,
         }
     }
 

@@ -188,6 +188,17 @@ The person has read the note, if there is one: don't repeat or mention it, and a
 Never say what the rows don't hold or can't show, or how the query works. \
 No lists, no headings, no SQL, no advice, no guesses at causes, nothing the rows don't show.";
 
+/// What follows the rows where the person asks why a figure changed, and
+/// code told the change apart.
+#[must_use]
+pub fn why_said(told: &str) -> String {
+    format!(
+        "\n\nThey ask why it changed. Code held it against the stretch before, and told the change apart \
+         (where it is, never what caused it):\n{told}\n\
+         Answer with the change, then the parts that made most of it, by name; say plainly where no part did."
+    )
+}
+
 /// Said after [`SUMMARY_RULES`] where the query may still be put right.
 pub const CHECK_RULES: &str = "\
 \n\nFirst hold the query against the question. If its rows don't answer what was asked \

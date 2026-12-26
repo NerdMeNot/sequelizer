@@ -33,6 +33,8 @@ use crate::field::{FieldEvent, TextField};
 use crate::local::Local;
 use crate::shell::meaning::kept::{Word, note_terms};
 use crate::shell::meaning::waiting;
+use crate::shell::questions::drill::Earlier;
+use crate::shell::why::WhyView;
 
 pub(super) use flow::begin;
 
@@ -128,6 +130,22 @@ pub(super) struct Ran {
 pub(super) struct Before {
     pub(super) said: Box<str>,
     pub(super) values: Vec<Option<f64>>,
+    /// The query that read it.
+    pub(super) sql: Box<str>,
+    /// What the answer's own period is called, and how many days each has.
+    pub(super) now: Box<str>,
+    pub(super) days: (i64, i64),
+}
+
+impl Before {
+    pub(super) fn earlier(&self) -> Earlier {
+        Earlier {
+            sql: self.sql.to_string(),
+            said: self.said.to_string(),
+            now: self.now.to_string(),
+            days: Some(self.days),
+        }
+    }
 }
 
 impl Ran {
@@ -274,6 +292,10 @@ pub(super) struct Asking {
     pub(super) face: Option<Face>,
     /// The months, after "Our year starts in…" was picked.
     pub(super) year_open: bool,
+    /// They ask why the stretch that starts then is another than before.
+    pub(super) asks_why: Option<ask::period::Day>,
+    /// Why a figure of it changed, while that is looked into.
+    pub(super) changed: Option<Entity<WhyView>>,
     /// Why nothing was found, where the data showed it.
     pub(super) nothing: Option<Nothing>,
     /// Why it stopped, when it failed.
@@ -369,6 +391,8 @@ impl Asking {
             whole: None,
             face: None,
             year_open: false,
+            asks_why: None,
+            changed: None,
             nothing: None,
             why: None,
             tried: None,

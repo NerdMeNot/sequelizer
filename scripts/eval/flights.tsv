@@ -38,3 +38,5 @@ says	how many flights yesterday	(?s)2013
 rows	flights by weekday	SELECT count(*) FROM flights GROUP BY extract(dow FROM make_date(year, month, day))
 top	which manufacturers planes fly the furthest on average	SELECT avg(distance) FROM flights f JOIN planes p USING (tailnum) GROUP BY manufacturer ORDER BY 1 DESC LIMIT 1
 top	How many planes do we have?||which one flew the most	SELECT tailnum FROM flights JOIN planes USING (tailnum) GROUP BY 1 ORDER BY count(*) DESC LIMIT 1
+why	Why were there fewer flights in February 2013 than in January?	(?is)(1,?929|24,?936|7\.2|days)
+why	What drove the drop in arrival delays in September 2013?	(?is)(jetblue|expressjet|alike|across|every|no (one|single))

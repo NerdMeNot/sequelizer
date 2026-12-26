@@ -165,6 +165,44 @@ pub fn plan<'t>(table: &'t Table, facts: Option<&Facts>) -> Plan<'t> {
     }
 }
 
+/// Words of a text no two rows need share: nothing to tell them apart by.
+const PROSE: &[&str] = &[
+    "description",
+    "note",
+    "notes",
+    "comment",
+    "comments",
+    "message",
+    "body",
+    "content",
+    "url",
+    "path",
+    "file",
+    "title",
+    "subject",
+    "id",
+    "uuid",
+    "key",
+    "hash",
+    "slug",
+    "reference",
+    "ref",
+    "number",
+];
+
+/// The columns that sort `table`'s rows into kinds, the most telling first:
+/// none that is personal, or prose.
+#[must_use]
+pub fn kinds<'t>(table: &'t Table, facts: Option<&Facts>) -> Vec<&'t Column> {
+    let mut kinds: Vec<&Column> = table
+        .columns
+        .iter()
+        .filter(|c| is_category(c) && !personal(c, facts) && !said_by(c, PROSE))
+        .collect();
+    kinds.sort_by_key(|c| (!coded(c, facts), rank(c, GROUPS)));
+    kinds
+}
+
 fn personal(column: &Column, facts: Option<&Facts>) -> bool {
     let commented = column
         .comment
@@ -207,7 +245,23 @@ fn is_category(column: &Column) -> bool {
     let enum_like = !holds_number(&t)
         && !is_time(column)
         && ![
-            "json", "jsonb", "bytea", "uuid", "text", "boolean", "inet", "interval",
+            "json",
+            "bytea",
+            "uuid",
+            "text",
+            "boolean",
+            "inet",
+            "interval",
+            "blob",
+            "struct",
+            "map",
+            "union",
+            "bit",
+            "time",
+            "tsvector",
+            "xml",
+            "geometry",
+            "geography",
         ]
         .iter()
         .any(|k| t.starts_with(k))

@@ -105,6 +105,7 @@ pub(super) static RULES: Rules = Rules {
         limit: &["offset"],
     },
     writes: Writes {
+        sets: true,
         // A backslash is only ever itself outside `E'…'`.
         text: |text| format!("'{}'", text.replace('\'', "''")),
         day: |literal| format!("DATE {literal}"),

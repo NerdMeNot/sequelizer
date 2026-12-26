@@ -27,6 +27,7 @@ use crate::shell::questions::answer_of;
 use crate::shell::questions::reader::MOST;
 use crate::units;
 
+mod changed;
 mod compare;
 mod nothing;
 mod profile;
@@ -290,11 +291,16 @@ async fn said(
 ) -> Option<String> {
     let before = compare::before(this, session, &ran, cx).await;
     let ran = Ran { before, ..ran };
+    let why = changed::why(this, session, &ran, cx).await;
     let most = sent_now(this, session, cx);
     let request = this
         .read_with(cx, |assistant, _| {
             let asking = assistant.turns.last()?.ask.as_ref()?;
-            summary_request(session, most, &ran, asking)
+            let request = summary_request(session, most, &ran, asking)?;
+            Some(match &why {
+                Some((asked, why)) => request + &ask::why_said(&asked.told(why)),
+                None => request,
+            })
         })
         .ok()
         .flatten();
@@ -302,6 +308,9 @@ async fn said(
         .as_ref()
         .map_or(0, |_| ran.listed.rows.len().min(most));
     landed(this, session, Ran { sent, ..ran }, cx);
+    if let Some((asked, why)) = why {
+        changed::show(this, asked, why, cx);
+    }
     if let Some(request) = request {
         return sum_up(this, session, &request, checks, cx).await;
     }
@@ -401,6 +410,7 @@ pub(super) async fn run_as_person(
             };
             landed(this, session, ran, cx);
             set_phase(this, Phase::Done, "", cx);
+            this.update(cx, Assistant::answer_why).ok(); // or the window closed
         }
         Err(why) => failed(this, &format!("It didn't run: {why}"), cx),
     }

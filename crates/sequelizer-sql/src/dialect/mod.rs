@@ -52,6 +52,8 @@ pub(crate) struct Rules {
 /// How SQL the app writes itself says what dialects say differently.
 #[derive(Debug)]
 pub(crate) struct Writes {
+    /// It groups by several things at once (`GROUPING SETS`).
+    pub sets: bool,
     /// A text as a literal, whatever is in it.
     pub text: fn(&str) -> String,
     /// A day, from its quoted literal: `DATE '2026-10-05'`.

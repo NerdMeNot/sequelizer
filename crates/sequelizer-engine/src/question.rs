@@ -370,8 +370,8 @@ pub struct Only {
     pub holds: Holds,
 }
 
-/// A stretch of time rows are gathered by.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A stretch of time rows are gathered by, the shortest first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Step {
     Hour,
     Day,

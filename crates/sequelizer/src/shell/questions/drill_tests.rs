@@ -57,6 +57,8 @@ fn offered(
     let listed = Listed::new(columns, rows.iter().map(row).collect());
     let drawn = Drawn::of(&listed, &sheet.look, None);
     Looked {
+        known: &|_| None,
+        earlier: None,
         to: Asking {
             name: "Refunds per month",
             sheet: &sheet,
@@ -221,4 +223,36 @@ fn moments_are_said_by_the_stretch_they_start() {
         assert_eq!(moment_said("2026-10-05 09:00:00+00", Some(step)), expected);
     }
     assert_eq!(moment_said("Mug", Some(Step::Day)), "Mug");
+}
+
+/// Only once there is a stretch before it to hold it against: the first
+/// one shown has none, and a year before would only seem empty.
+#[test]
+fn a_figure_over_time_says_why_it_changed() {
+    let part = |at| Pressed::Mark { at, part: Some(0) };
+    let first = offered(MONTHLY, PARTS, Chart::Stacked, part(0)).unwrap();
+    assert!(!said(&first).contains(&"Why did it change?"));
+    let next = offered(
+        MONTHLY,
+        PARTS,
+        Chart::Stacked,
+        Pressed::Mark { at: 1, part: None },
+    );
+    let next = next.unwrap();
+    assert_eq!(said(&next)[0], "Why did it change?");
+    let Does::Why(asked) = &next.groups[0][0].does else {
+        panic!("a change");
+    };
+    assert_eq!(
+        (&*asked.title, &*asked.measure),
+        ("November 2026", "refunds")
+    );
+    assert!(asked.sums);
+    let others: Vec<&str> = asked.others.iter().map(|other| &*other.said).collect();
+    assert_eq!(others, ["October 2026"]);
+    let sql = &asked.others[0].sql;
+    assert!(
+        sql.contains("refunded_at >= '2026-11-01'") || sql.contains("2026-11-01"),
+        "{sql}"
+    );
 }

@@ -28,7 +28,7 @@ fn converse<'a>(
 }
 
 /// The window in Converse, its tables read.
-fn in_converse(
+pub(super) fn in_converse(
     (shell, sent, cx): (Entity<Shell>, Sent, &mut VisualTestContext),
 ) -> (Entity<Shell>, Sent, &mut VisualTestContext) {
     let assistant = shell.read_with(cx, |s, _| Entity::clone(&s.assistant));
@@ -43,7 +43,7 @@ fn in_converse(
 }
 
 /// Lets the AI's reads on the window's connection run without asking.
-fn runs_reads(shell: &Entity<Shell>, name: &'static str, cx: &VisualTestContext) {
+pub(super) fn runs_reads(shell: &Entity<Shell>, name: &'static str, cx: &VisualTestContext) {
     use sequelizer_store::Audit;
 
     let saved = shell.read_with(cx, |s, _| {
@@ -72,7 +72,7 @@ fn runs_reads(shell: &Entity<Shell>, name: &'static str, cx: &VisualTestContext)
     wait(setting).unwrap();
 }
 
-fn settled(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+pub(super) fn settled(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
     let assistant = shell.read_with(cx, |s, _| Entity::clone(&s.assistant));
     until(cx, "it settled", |cx| {
         assistant.read_with(cx, |a, _| !a.busy())

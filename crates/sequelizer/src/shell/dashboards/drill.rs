@@ -57,12 +57,18 @@ impl Dashboards {
             return None;
         }
         let sheet = self.sheet_of((&open.board, &open.values, open.by), shown, cx)?;
+        let name = self.name_of(shown, cx);
+        let to = Asking {
+            name: &name,
+            sheet: &sheet,
+            source: &self.source,
+        };
+        let meaning = self.questions.read(cx).meaning();
+        let known = meaning.as_ref().map(|meaning| meaning.read(cx));
         let looked = Looked {
-            to: Asking {
-                name: &self.name_of(shown, cx),
-                sheet: &sheet,
-                source: &self.source,
-            },
+            known: &|name| known?.facts_of(name),
+            earlier: to.earlier(),
+            to,
             listed: &read.listed,
             drawn: &read.drawn,
         };
@@ -136,6 +142,12 @@ impl Dashboards {
                     self.look_into(closer, None, cx);
                 }
             }
+            Does::Why(asked) => {
+                if let Some(closer) = self.whole(tile, cx) {
+                    let why = Some(asked);
+                    self.look_into(Closer { why, ..closer }, None, cx);
+                }
+            }
             Does::Copy(value) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(value.into()));
             }
@@ -163,6 +175,7 @@ impl Dashboards {
             name: self.name_of(shown, cx),
             sheet: self.sheet_of((&open.board, &open.values, open.by), shown, cx)?,
             drawn: true,
+            why: None,
         })
     }
 

@@ -55,5 +55,11 @@ pub(super) async fn before(
     Some(Before {
         said: earlier.said(today()).into(),
         values,
+        sql: moved.into(),
+        now: period.said(today()).into(),
+        days: (
+            period.until.days_since(period.from),
+            earlier.until.days_since(earlier.from),
+        ),
     })
 }

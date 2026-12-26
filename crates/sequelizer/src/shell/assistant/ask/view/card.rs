@@ -5,8 +5,8 @@ use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{
-    AnyElement, App, Div, IntoElement, ParentElement, SharedString, Stateful, Styled, WeakEntity,
-    Window, anchored, deferred, div, prelude::*, px, rgb,
+    AnyElement, App, Div, Entity, IntoElement, ParentElement, SharedString, Stateful, Styled,
+    WeakEntity, Window, anchored, deferred, div, prelude::*, px, rgb,
 };
 use sequelizer_context::ask::shape::Shape;
 use sequelizer_engine::optimise::time_said;
@@ -423,6 +423,10 @@ pub(super) fn answer(
             body.into_any_element()
         })
         .children(withheld)
+        .children(asking.changed.as_ref().map(|why| {
+            // A handle on the view, which draws itself.
+            div().px(px(S4)).pb(px(S3)).child(Entity::clone(why))
+        }))
         .child(match about {
             Some(Origin::Tile(_)) if asking.board.is_none() => {
                 tile_foot(this, index, (asking, ran, shown), looks, palette)

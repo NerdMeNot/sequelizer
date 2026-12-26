@@ -217,7 +217,7 @@ def ask(q, base, model, timeout, app, unasked, saved, lake):
         env["SEQUELIZER_DEV_AI_UNASKED"] = "1"
     started = time.time()
     proc = subprocess.Popen([str(app)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    seen = {"ran": None, "said": None, "overview": 0, "failed": None}
+    seen = {"ran": None, "said": None, "overview": 0, "why": 0, "failed": None}
     ran_at = None
     try:
         while time.time() - started < timeout:
@@ -232,6 +232,7 @@ def ask(q, base, model, timeout, app, unasked, saved, lake):
                 continue
             seen["said"] = said[0] if said else None
             seen["overview"] = sum(1 for _, o in audit if o.endswith("for an overview the person asked for"))
+            seen["why"] = sum(1 for _, o in audit if o.startswith("ok") and o.endswith("to say why it changed"))
             for sql, outcome in audit:
                 # With --unasked the last one counts: it may look again.
                 if outcome.endswith("run by the person") or "run without asking" in outcome:
@@ -267,6 +268,8 @@ def score(q, seen, database, lake):
         return not guessed, f"offered a query: {said[:80]!r}"
     if kind == "overview":
         return seen["overview"] >= 2, f"{seen['overview']} overview reads; said {said[:60]!r}"
+    if kind == "why":
+        return seen["why"] == 1 and bool(re.search(q["golden"], said)), f"told apart {seen['why']} times; said {said[:160]!r}"
     if kind == "says":
         return bool(re.search(q["golden"], said)), f"said {said[:160]!r}"
     if not ran:

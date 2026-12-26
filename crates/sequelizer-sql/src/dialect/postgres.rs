@@ -67,6 +67,7 @@ pub(super) static RULES: Rules = Rules {
         limit: &["offset", "all", "rows", "only"],
     },
     writes: Writes {
+        sets: true,
         // A backslash is only itself in `E'…'` doubled, whatever the
         // server's `standard_conforming_strings` says.
         text: |text| {

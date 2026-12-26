@@ -24,6 +24,7 @@ pub mod dashboard;
 pub mod drafted;
 pub mod sessions;
 pub mod trouble;
+pub mod why;
 pub use session::Transaction;
 mod session;
 pub use check::{Checked, Level, Reach, Route, SshKey, Step};

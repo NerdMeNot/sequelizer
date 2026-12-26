@@ -50,6 +50,7 @@ mod txn;
 mod uses;
 mod value;
 mod watch;
+mod why;
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};

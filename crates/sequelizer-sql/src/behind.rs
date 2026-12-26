@@ -11,6 +11,7 @@
 use std::ops::Range;
 
 use sequelizer_context::Column;
+use sequelizer_context::ask::period::Day;
 use sequelizer_engine::question::Step;
 
 use crate::Dialect;
@@ -119,6 +120,8 @@ struct Cut<'a> {
     of: &'a str,
     /// What it is cast to after: `::date`.
     cast: &'a str,
+    /// It is a date made of its parts, already its stretch's first day.
+    made: bool,
 }
 
 impl<'a> Behind<'a> {
@@ -225,6 +228,10 @@ impl<'a> Behind<'a> {
     #[must_use]
     pub fn stepped(&self, at: usize, step: Step, held: &[Held<'_>]) -> Option<String> {
         let cut = self.cut(at)?;
+        // Made of its year and month, there are no days in it to find.
+        if cut.made && step < cut.step {
+            return None;
+        }
         let day_alone = cut.cast.eq_ignore_ascii_case("::date");
         // A date has no hours to show.
         let cast = if step == Step::Hour && day_alone {
@@ -436,8 +443,62 @@ impl<'a> Behind<'a> {
         Some(format!("{sql}\nGROUP BY {places}\nORDER BY {order}"))
     }
 
+    /// Its first figure or the one at `at`, and its rows, over what
+    /// `held` and `within` keep: what [`why`](crate::why) counts by.
+    pub(crate) fn over(
+        &self,
+        held: &[Held<'_>],
+        within: Option<(usize, Day, Day)>,
+    ) -> Option<(&str, String)> {
+        let mut kept = self.holding(held)?;
+        if let Some((at, from, until)) = within {
+            let of = tight(self.dialect, self.cut(at)?.of);
+            let writes = &rules(self.dialect).writes;
+            let day = |day: Day| (writes.day)(&(writes.text)(&day.iso()));
+            // Ends rather than the cut itself: an index can find them.
+            kept.push(format!("{of} >= {}", day(from)));
+            kept.push(format!("{of} < {}", day(until)));
+        }
+        let kept: Vec<&str> = self.kept.iter().chain(&kept).map(String::as_str).collect();
+        let kept = if kept.is_empty() {
+            String::new()
+        } else {
+            format!(" WHERE {}", kept.join(" AND "))
+        };
+        Some((self.opening, format!("FROM {}{kept}", self.from)))
+    }
+
+    /// What `sql` averages, where it is one average, rounded or not.
+    pub(crate) fn averaged(&self, sql: &'a str) -> Option<&'a str> {
+        let sigs = with_blanks(self.dialect, sql);
+        let at = match sigs.first()? {
+            first if first.name.eq_ignore_ascii_case("round") => 2,
+            _ => 0,
+        };
+        let opens = sigs.get(at + 1).filter(|sig| sig.is("("))?;
+        if !sigs.get(at)?.name.eq_ignore_ascii_case("avg") {
+            return None;
+        }
+        let rest = sql.get(opens.range.end..)?;
+        let ends = closing(rest)?;
+        // `avg(a) / avg(b)` is no average.
+        let after = rest.get(ends + 1..)?.trim();
+        let alone = after.is_empty() || (at == 2 && after.starts_with([',', ')', ':']));
+        let inner = rest.get(..ends)?;
+        let distinct = inner
+            .trim_start()
+            .get(..8)
+            .is_some_and(|w| w.eq_ignore_ascii_case("distinct"));
+        (alone && !distinct).then_some(inner)
+    }
+
     fn cut(&self, at: usize) -> Option<Cut<'a>> {
         let sql = self.shown.get(at).filter(|shown| !shown.figure)?.sql;
+        made_date(sql).or_else(|| self.started(sql))
+    }
+
+    /// `sql`, a time cut the way the dialect writes it.
+    fn started(&self, sql: &'a str) -> Option<Cut<'a>> {
         Step::ALL.into_iter().find_map(|step| {
             let written = (rules(self.dialect).writes.start_of)(step, "\0");
             let (before, after) = written.split_once('\0')?;
@@ -454,9 +515,40 @@ impl<'a> Behind<'a> {
                 name.chars()
                     .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ' ')
             });
-            (cast.is_empty() || plain).then_some(Cut { step, of, cast })
+            (cast.is_empty() || plain).then_some(Cut {
+                step,
+                of,
+                cast,
+                made: false,
+            })
         })
     }
+}
+
+/// `make_date(year, month, 1)`, how a table that keeps a time in parts has
+/// it by month; by day with a day of its own, by year with neither.
+fn made_date(sql: &str) -> Option<Cut<'_>> {
+    const MADE: &str = "make_date(";
+    let opens = sql.get(..MADE.len())?;
+    let rest = sql.get(MADE.len()..)?;
+    if !opens.eq_ignore_ascii_case(MADE) || closing(rest)? + 1 != rest.len() {
+        return None;
+    }
+    let parts: Vec<&str> = rest.strip_suffix(')')?.split(',').map(str::trim).collect();
+    let [_, month, day] = *parts else {
+        return None; // or a part with a comma of its own
+    };
+    let step = match (month, day) {
+        ("1", "1") => Step::Year,
+        (_, "1") => Step::Month,
+        _ => Step::Day,
+    };
+    Some(Cut {
+        step,
+        of: sql,
+        cast: "",
+        made: true,
+    })
 }
 
 impl Shown<'_> {
@@ -766,6 +858,30 @@ mod tests {
         );
         let hours = behind(dated).stepped(0, Step::Hour, &[]).unwrap();
         assert!(hours.starts_with("SELECT date_trunc('hour', (at)) AS hour"));
+    }
+
+    #[test]
+    fn a_date_made_of_its_parts_is_that_month() {
+        let made = behind(
+            "SELECT make_date(year, month, 1) AS month, count(*) AS n FROM flights GROUP BY make_date(year, month, 1)",
+        );
+        assert_eq!(made.step(0), Some(Step::Month));
+        assert_eq!(made.stepped(0, Step::Day, &[]), None);
+        let years = made.stepped(0, Step::Year, &[]).unwrap();
+        assert!(years.contains("date_trunc('year', make_date(year, month, 1))"));
+        let one = |sql| behind(sql).step(0);
+        assert_eq!(
+            one("SELECT make_date(y, m, d), count(*) FROM t GROUP BY 1"),
+            Some(Step::Day)
+        );
+        assert_eq!(
+            one("SELECT make_date(y, 1, 1), count(*) FROM t GROUP BY 1"),
+            Some(Step::Year)
+        );
+        assert_eq!(
+            one("SELECT make_date(y, m, 1) + 3, count(*) FROM t GROUP BY 1"),
+            None
+        );
     }
 
     #[test]

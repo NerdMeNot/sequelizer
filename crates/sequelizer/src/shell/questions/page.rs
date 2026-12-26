@@ -577,6 +577,13 @@ impl Questions {
             });
         let fills = open.lists_rows();
         let press = matches!(open.mode, Mode::Asked).then(|| Self::press(cx));
+        // Why it changed is read beside the change: both are in view.
+        let tall = if open.why.is_some() {
+            CHART * 0.6
+        } else {
+            CHART
+        };
+        let fills = fills && open.why.is_none();
         let drawn = if rows == 0 {
             div()
                 .py(px(S6))
@@ -585,7 +592,7 @@ impl Questions {
                 .into_any_element()
         } else {
             read.drawn
-                .view("answer", CHART, press.as_ref(), palette)
+                .view("answer", tall, press.as_ref(), palette)
                 .unwrap_or_else(|| {
                     let ways = Ways {
                         press,
@@ -596,7 +603,7 @@ impl Questions {
                             if fills {
                                 d.flex_1().min_h_0()
                             } else {
-                                d.h(px(CHART + S6 * 2.))
+                                d.h(px(tall + S6 * 2.))
                             }
                         })
                         .child(charts::table("answer", &read.listed, &ways, palette))
@@ -637,6 +644,7 @@ impl Questions {
                     }),
             )
             .child(drawn)
+            .children(open.why.as_ref().map(|(why, _)| why.clone())) // a handle
             .child(
                 div()
                     .flex_none()

@@ -23,6 +23,7 @@ mod scope;
 mod split;
 mod typed;
 mod uses;
+pub mod why;
 mod word;
 
 pub use complete::{Completion, CompletionKind, Completions, complete, quote_name, quote_name_in};

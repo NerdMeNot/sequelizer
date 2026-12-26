@@ -79,7 +79,7 @@ fn sentences(asking: &Asking, palette: &Palette) -> Option<Div> {
     Some(markdown::view(before, 0, palette).opacity(BEFORE))
 }
 
-/// A turn read in phases, in the panel and in Converse: what was done, what
+/// A turn read in phases: what was done, what
 /// was found, what was assumed, then the card.
 pub(in crate::shell::assistant) fn asking_view(
     this: &WeakEntity<Assistant>,

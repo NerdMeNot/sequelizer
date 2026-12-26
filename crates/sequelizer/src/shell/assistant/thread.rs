@@ -8,7 +8,7 @@ use std::time::SystemTime;
 
 use gpui::Context;
 use sequelizer_ai::{Conversation, Spend};
-use sequelizer_store::{Scope, StepKind, ThreadStep, ThreadSummary, ThreadTurn};
+use sequelizer_store::{Scope, StepKind, ThreadStep, ThreadTurn};
 
 use sequelizer_context::ask::Outcome;
 
@@ -19,9 +19,6 @@ use super::ask::view::card_name;
 use super::own::from_kept;
 use super::{Assistant, How, State, Trace, Turn};
 use crate::local::Local;
-
-/// How many threads Recent threads lists.
-const RECENT: u32 = 8;
 
 impl Turn {
     /// The turn as a thread keeps it. The store's job owns the copy.
@@ -207,12 +204,7 @@ fn trace_of(step: ThreadStep) -> Trace {
 }
 
 impl Assistant {
-    /// Threads of this database, newest first, for Recent threads.
-    pub(super) fn recent(&self) -> &[ThreadSummary] {
-        &self.recent
-    }
-
-    /// The thread on disk the panel shows, once its first turn is kept.
+    /// The thread on disk that is shown, once its first turn is kept.
     pub const fn thread(&self) -> Option<i64> {
         self.thread
     }
@@ -228,7 +220,7 @@ impl Assistant {
     }
 
     /// Keeps the newest turn, if it came to an answer, starting a thread
-    /// for it if the panel has none yet. Resolves once it is written.
+    /// for it if there is none yet. Resolves once it is written.
     pub(super) fn keep_turn(&self, cx: &Context<Self>) -> Option<impl Future<Output = ()> + use<>> {
         if self.quiet.is_some() {
             return None;
@@ -258,13 +250,12 @@ impl Assistant {
                 Some(row) if store.replace_thread_turn(row, &kept).ok()? => row,
                 _ => store.add_thread_turn(thread, &kept).ok()?,
             };
-            let recent = store.threads(scope, RECENT).unwrap_or_default();
-            Some((thread, row, recent))
+            Some((thread, row))
         });
         let this = cx.entity().downgrade();
         let mut cx = cx.to_async();
         Some(async move {
-            let Some((thread, row, recent)) = writing.await.flatten() else {
+            let Some((thread, row)) = writing.await.flatten() else {
                 return;
             };
             this.update(&mut cx, |assistant, cx| {
@@ -275,46 +266,34 @@ impl Assistant {
                     turn.again.told = true;
                     assistant.thread = Some(thread);
                 }
-                assistant.recent = recent;
                 cx.notify();
             })
             .ok();
         })
     }
 
-    /// Reads Recent threads again.
-    pub(super) fn load_recent(&mut self, cx: &Context<Self>) {
+    /// `SEQUELIZER_DEV_REOPEN=1` shows the newest kept thread.
+    pub(super) fn dev_reopen(&mut self, cx: &Context<Self>) {
+        if std::env::var_os("SEQUELIZER_DEV_REOPEN").is_none() || !self.turns.is_empty() {
+            return;
+        }
         let Some(place) = &self.place else {
             return;
         };
         // The store's job owns its copies.
         let (label, database) = (place.label.clone(), place.database.clone());
         let reading = cx.global::<Local>().ask(move |store| {
-            store
-                .threads(
-                    Scope {
-                        connection: &label,
-                        database: &database,
-                    },
-                    RECENT,
-                )
-                .unwrap_or_default()
+            let scope = Scope {
+                connection: &label,
+                database: &database,
+            };
+            store.threads(scope, 1).unwrap_or_default().pop()
         });
-        self.recent_task = Some(cx.spawn(async move |this, cx| {
-            let recent = reading.await.unwrap_or_default();
-            this.update(cx, |assistant, cx| {
-                assistant.recent = recent;
-                assistant.recent_task = None;
-                // `SEQUELIZER_DEV_REOPEN=1` shows the newest kept thread.
-                if std::env::var_os("SEQUELIZER_DEV_REOPEN").is_some()
-                    && assistant.turns.is_empty()
-                    && let Some(newest) = assistant.recent.first().map(|thread| thread.id)
-                {
-                    assistant.open_thread(newest, cx);
-                }
-                cx.notify();
-            })
-            .ok();
+        self.opening_task = Some(cx.spawn(async move |this, cx| {
+            if let Some(newest) = reading.await.flatten() {
+                this.update(cx, |assistant, cx| assistant.open_thread(newest.id, cx))
+                    .ok();
+            }
         }));
     }
 
@@ -330,7 +309,7 @@ impl Assistant {
         let reading = cx
             .global::<Local>()
             .ask(move |store| store.thread_rows(thread).ok());
-        self.recent_task = Some(cx.spawn(async move |this, cx| {
+        self.opening_task = Some(cx.spawn(async move |this, cx| {
             let kept = reading.await.flatten();
             this.update(cx, |assistant, cx| {
                 assistant.opening = None;
@@ -372,12 +351,9 @@ impl Assistant {
                 turn
             })
             .collect();
-        // Another thread's turns: every row is measured afresh.
-        self.list.reset(self.turns.len());
         self.conversation = Some(conversation);
         self.thread = Some(thread);
-        self.recent_task = None;
-        self.scroll.scroll_to_bottom();
+        self.opening_task = None;
         cx.emit(super::AssistantEvent::Kept);
         cx.notify();
     }

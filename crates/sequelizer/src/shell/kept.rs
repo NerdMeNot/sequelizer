@@ -425,7 +425,6 @@ impl Shell {
             }
         }
         // An answer's button says the new name.
-        self.refresh_tray(cx);
         self.note_tabs(cx);
         cx.notify();
     }
@@ -646,7 +645,6 @@ impl Shell {
         });
         let editor = tab.editor.clone(); // a cheap handle, read beside the tab
         tab.hold_against_question(editor.read(cx));
-        self.refresh_tray(cx);
         self.note_tabs(cx);
         cx.notify();
     }

@@ -9,7 +9,7 @@ use gpui::{
 };
 
 use super::super::about::{About, OnBoard, Origin};
-use super::{ATTACHED, ConverseEvent, ConverseView};
+use super::{ATTACHED, ConverseView};
 use crate::assets::Icon;
 use crate::field::{FieldEvent, TextField};
 use crate::shell::flat::{list_heading, list_row};
@@ -109,7 +109,7 @@ impl ConverseView {
             .catalog
             .readable()
             .map(|table| format!("{}.{}", table.name.schema, table.name.table))
-            .filter(|name| holds(name) && !self.attached.iter().any(|t| **t == **name))
+            .filter(|name| holds(name) && !assistant.attached.iter().any(|t| **t == **name))
             .take(TABLES)
             .map(|name| Found::Table(name.into()));
         let questions = self.questions.read(cx).all().iter();
@@ -175,10 +175,12 @@ impl ConverseView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.attached.len() < ATTACHED && !self.attached.iter().any(|t| **t == *table) {
-            self.attached.push(table.into());
-            cx.emit(ConverseEvent::Attached);
-        }
+        self.assistant.update(cx, |assistant, _| {
+            let attached = &mut assistant.attached;
+            if attached.len() < ATTACHED && !attached.iter().any(|t| **t == *table) {
+                attached.push(table.into());
+            }
+        });
         self.focus_box(window, cx);
     }
 

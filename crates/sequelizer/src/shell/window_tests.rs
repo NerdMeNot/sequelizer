@@ -191,94 +191,6 @@ fn the_databases_page_opens_from_its_menu_once_and_what_changed_is_noted(cx: &mu
     .unwrap();
 }
 
-/// The assistant's "Looking at" follows the tab: a table opened from the
-/// explorer, then the database's own page. Both set the tab's screen after the tab
-/// is shown, and the tray once read before that, showing the last tab's.
-#[gpui::test]
-fn the_assistants_tray_follows_what_the_tab_shows(cx: &mut TestAppContext) {
-    const TRAY: &str = "sqz_window_tray";
-    cx.executor().allow_parking();
-    let io = Io::start().unwrap();
-    let admin = open(&io, "postgres");
-    for sql in [
-        format!("DROP DATABASE IF EXISTS {TRAY} WITH (FORCE)"),
-        format!("CREATE DATABASE {TRAY}"),
-    ] {
-        wait(admin.run(&sql, 1)).unwrap();
-    }
-    let setup = open(&io, TRAY);
-    wait(setup.run("CREATE TABLE public.orders (id int PRIMARY KEY)", 1)).unwrap();
-    drop(setup);
-    let local = Local::start(None).unwrap();
-    cx.update(|cx| {
-        cx.set_global(io);
-        cx.set_global(local);
-        crate::ai_switch::start(cx);
-        crate::shell::bind_keys(cx);
-    });
-    let mut target = target();
-    target.database = TRAY.into();
-    let opening = Opening::Connect {
-        target: Box::new(target),
-        credentials: Box::new(Credentials::password(Password::Given("sqz".into()))),
-        label: "dev".into(),
-        saved: None,
-    };
-    let (shell, cx) = cx.add_window_view(|window, cx| Shell::new(opening, window, cx));
-    until(cx, "the connection", |cx| {
-        shell.read_with(cx, |s, _| s.link.connection().is_some())
-    });
-    let tray = |cx: &VisualTestContext| -> Vec<(String, String)> {
-        shell.read_with(cx, |s, cx| {
-            s.assistant
-                .read(cx)
-                .tray()
-                .iter()
-                .map(|chip| (chip.label.to_owned(), chip.text.to_string()))
-                .collect()
-        })
-    };
-    // Until its switch is read, AI counts as off and ⌘I does nothing.
-    until(cx, "the AI switch", |cx| cx.read(crate::ai_switch::in_app));
-    shell.update_in(cx, |shell, window, cx| {
-        shell.new_tab("SELECT 1", window, cx);
-    });
-    cx.dispatch_action(super::ToggleAssistant);
-    cx.run_until_parked();
-    assert_eq!(
-        tray(cx).first().map(|(label, _)| label.as_str()),
-        Some("SQL")
-    );
-
-    shell.update_in(cx, |shell, window, cx| {
-        shell.open_object(
-            "public",
-            "orders",
-            sequelizer_engine::ObjectKind::Table,
-            true,
-            true,
-            window,
-            cx,
-        );
-    });
-    cx.run_until_parked();
-    assert_eq!(tray(cx), [("Table".to_owned(), "public.orders".to_owned())]);
-
-    cx.dispatch_action(ShowDatabase);
-    cx.run_until_parked();
-    assert_eq!(
-        tray(cx),
-        [(
-            "Screen".to_owned(),
-            "The database's own page: its tables, most used first".to_owned()
-        )]
-    );
-
-    cx.update(|window, _| window.remove_window());
-    drop(shell);
-    wait(admin.run(&format!("DROP DATABASE IF EXISTS {TRAY} WITH (FORCE)"), 1)).unwrap();
-}
-
 /// A question asked before the database's tables are read waits for them,
 /// and is asked once they are; with no model set up, the answer says so
 /// and offers the page that picks one. A waiting question can be taken
@@ -768,7 +680,7 @@ fn letting_the_ai_read_production_waits_for_its_name(cx: &mut TestAppContext) {
 
 /// Converse: leaving a conversation while it is answered keeps what was
 /// said and gives the waiting question back; it can be opened again; and
-/// ⌘I goes back to the tabs with the conversation beside them.
+/// it is still there after looking at a query.
 #[gpui::test]
 fn a_conversation_left_half_way_is_kept_and_opened_again(cx: &mut TestAppContext) {
     use sequelizer_engine::AiAccess;
@@ -800,37 +712,57 @@ fn a_conversation_left_half_way_is_kept_and_opened_again(cx: &mut TestAppContext
     });
     assistant.read_with(cx, |a, _| assert!(a.thread().is_some()));
 
-    cx.dispatch_action(super::ToggleAssistant);
+    cx.dispatch_action(super::ShowQuery);
+    cx.dispatch_action(super::ShowConverse);
     cx.run_until_parked();
-    shell.read_with(cx, |s, _| {
-        assert!(!s.converse_shown());
-        assert_eq!(s.dock, super::Dock::Assistant);
-    });
     assistant.read_with(cx, |a, _| assert_eq!(a.asked_count(), 1));
 }
 
-/// A table added to a question is said with it; the tab's own table,
-/// only looked at, isn't.
+/// A table added to a question is said with it.
 #[gpui::test]
 fn a_table_added_goes_with_the_question(cx: &mut TestAppContext) {
     let (shell, cx) = converse_window(cx);
     let assistant = shell.read_with(cx, |s, _| Entity::clone(&s.assistant));
-    let tray = || {
-        vec![super::assistant::Chip {
-            label: "Table",
-            text: "billing.refunds".into(),
-            sql: false,
-        }]
-    };
-    assistant.update(cx, |a, cx| {
-        a.set_tray(tray(), false, cx);
-        assert_eq!(a.about("How many a week?"), "How many a week?");
-        a.set_tray(tray(), true, cx);
-        assert_eq!(
-            a.about("How many a week?"),
-            "How many a week? (about billing.refunds)"
-        );
+    let asked =
+        |cx: &VisualTestContext| assistant.read_with(cx, |a, _| a.about("How many a week?"));
+    assert_eq!(asked(cx), "How many a week?");
+    shell.update_in(cx, |shell, window, cx| {
+        let view = Entity::clone(&shell.converse.view);
+        view.update(cx, |view, cx| view.attach("billing.refunds", window, cx));
     });
+    assert_eq!(asked(cx), "How many a week? (about billing.refunds)");
+}
+
+/// There is no chat beside the tabs: ⌘I opens Converse, and a failed
+/// statement's Explain this error asks there, its query with it.
+#[gpui::test]
+fn an_error_is_explained_in_converse(cx: &mut TestAppContext) {
+    let (shell, sent, cx) = shop_converse("sqz_window_explain_error", cx);
+    let assistant = shell.read_with(cx, |s, _| Entity::clone(&s.assistant));
+    shell.update_in(cx, |shell, window, cx| {
+        shell.new_tab("SELECT no_such_column FROM sales.refunds", window, cx);
+    });
+    cx.dispatch_action(super::ShowConverse);
+    cx.run_until_parked();
+    shell.read_with(cx, |s, _| assert!(s.converse_shown()));
+    cx.simulate_keystrokes("cmd-[");
+    shell.read_with(cx, |s, _| assert!(!s.converse_shown()));
+
+    click("run", cx);
+    until(cx, "the error", |cx| {
+        shell.read_with(cx, |s, cx| {
+            let tab = s.active_tab().unwrap();
+            tab.running.is_none() && tab.shown().read(cx).error_message().is_some()
+        })
+    });
+    shell.update_in(cx, Shell::explain_error);
+    shell.read_with(cx, |s, _| assert!(s.converse_shown()));
+    until(cx, "an answer", |cx| {
+        assistant.read_with(cx, |a, _| a.asked_count() == 1 && !a.busy())
+    });
+    let sent = sent.lock().unwrap().join("\n");
+    assert!(sent.contains("Explain this error"), "{sent}");
+    assert!(sent.contains("SELECT no_such_column FROM sales.refunds"));
 }
 
 /// A connection the server ends: the window says so at once, gets it
@@ -3140,9 +3072,8 @@ fn a_table_an_answer_points_at_is_a_card(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("converse-made-0").is_some());
     click("table-ask", cx);
     shell.read_with(cx, |shell, cx| {
-        let tray = shell.converse.view.read(cx).tray();
-        let texts: Vec<&str> = tray.iter().map(|chip| &*chip.text).collect();
-        assert_eq!(texts, ["sales.refunds"]);
+        let assistant = shell.assistant.read(cx);
+        assert_eq!(assistant.attached(), [Box::<str>::from("sales.refunds")]);
     });
     click("table-open", cx);
     shell.read_with(cx, |shell, _| {
@@ -4095,12 +4026,10 @@ fn ai_turned_off_takes_all_of_it_from_the_window(cx: &mut TestAppContext) {
     for its in ITS {
         assert!(cx.debug_bounds(its).is_none(), "{its} is still there");
     }
-    cx.dispatch_action(super::ToggleAssistant);
     cx.dispatch_action(super::EditWithAi);
     cx.dispatch_action(super::ShowConverse);
     cx.run_until_parked();
     shell.read_with(cx, |shell, _| {
-        assert!(matches!(shell.dock, super::Dock::Hidden));
         assert!(shell.editing.is_none() && !shell.converse_shown());
     });
 

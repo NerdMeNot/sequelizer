@@ -118,7 +118,7 @@ impl ConverseView {
                 .collect();
         }
         // Something is added already: what can be asked of that.
-        if !self.attached.is_empty() {
+        if !assistant.attached.is_empty() {
             return general
                 .map(|start| Start {
                     detail: "About what you added".into(),

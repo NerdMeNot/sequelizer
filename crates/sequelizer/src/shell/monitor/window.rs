@@ -91,7 +91,6 @@ impl Shell {
     /// Shows Monitor, read at once.
     pub(in crate::shell) fn open_monitor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.surface = Surface::Monitor;
-        self.refresh_tray(cx);
         let view = &self.monitor.view;
         view.update(cx, |view, cx| view.look_again(cx));
         view.read(cx).focus_handle(cx).focus(window, cx);

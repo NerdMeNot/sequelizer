@@ -1,8 +1,8 @@
-//! The assistant beside every screen: it reads and explains, and never
-//! changes the database.
+//! The window's assistant, which Converse draws: it reads and explains, and
+//! never changes the database.
 //!
-//! A question goes out with the "Looking at" tray (what the person is on,
-//! cut to what the connection's privacy allows), the tables it seems to
+//! A question goes out with the tables the person added and what it is about
+//! (cut to what the connection's privacy allows), the tables it seems to
 //! need from the catalog, and the rules. The model may look tables up in
 //! the catalog, and, where the connection's AI access and privacy allow,
 //! run reads and plans through the AI's own connection: a read-only session
@@ -93,9 +93,9 @@ const QUESTION_CHARS: usize = 8_000;
 /// The job whose model answers.
 const JOB: &str = sequelizer_ai::ANSWERS;
 
-/// What the panel tells the shell.
+/// What a conversation tells the shell.
 pub enum AssistantEvent {
-    /// The person asked this: the shell fills the tray, then asks.
+    /// The person asked this: the shell shows Converse, then asks.
     Ask(Box<str>),
     /// Open this SQL in a new tab.
     OpenSql(Box<str>),
@@ -125,12 +125,6 @@ pub enum AssistantEvent {
     /// Put the answer of the turn with this id where it was asked from: its
     /// question, or its query tab.
     Home(u64),
-    /// Add this SQL below what the query tab in front holds.
-    AddSql(Box<str>),
-    /// Hide the panel.
-    Close,
-    /// Show the conversation in Converse.
-    Expand,
     /// Go where an answer's link leads: the person pressed its button.
     Go(Going),
     /// Show this wait in Monitor.
@@ -142,8 +136,6 @@ pub enum AssistantEvent {
     /// The conversation shown changed: one was reopened or started, or
     /// a turn was kept in it.
     Kept,
-    /// Show every conversation: Converse and its list.
-    AllConversations,
     /// Put right what stopped an answer: a key, an address, a model.
     Settle(Page),
     /// Show what is known: the person pressed its button.
@@ -181,15 +173,6 @@ struct Queued {
     aside: bool,
 }
 
-/// One item of the "Looking at" tray.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Chip {
-    pub label: &'static str,
-    pub text: Box<str>,
-    /// Query text: sent only where the connection's privacy allows it.
-    pub sql: bool,
-}
-
 /// The connection the window is on, as the assistant needs it.
 #[derive(Debug, Clone)]
 pub struct Place {
@@ -219,7 +202,7 @@ impl Place {
 }
 
 /// What this connection lets the assistant do, and which model answers:
-/// read from the store when the panel opens and before each question.
+/// read from the store when Converse opens and before each question.
 #[derive(Debug, Clone)]
 pub(super) struct Rules {
     /// The saved connection they are for: its AI switch.
@@ -257,7 +240,7 @@ pub(super) struct MonthLimit {
 }
 
 impl MonthLimit {
-    /// Spent most of it: the panel says so before it runs out.
+    /// Spent most of it: Converse says so before it runs out.
     const NEAR: f64 = 0.8;
 
     /// Whether `more` on top of what is spent reaches the limit.
@@ -295,7 +278,7 @@ impl Rules {
     }
 }
 
-/// What the model did on its way to an answer, as the panel shows it.
+/// What the model did on its way to an answer, as Converse shows it.
 #[derive(Debug, Clone)]
 pub(super) enum Trace {
     /// A table's knowledge that went with the question, and how it went:
@@ -398,7 +381,7 @@ enum Tables {
 /// One question and its answer.
 #[derive(Debug, Clone)]
 pub(super) struct Turn {
-    /// Told apart from turns asked after the panel was cleared, for a
+    /// Told apart from turns asked after the conversation was cleared, for a
     /// drafted write that finishes after it.
     id: u64,
     question: Box<str>,
@@ -579,21 +562,10 @@ pub struct Assistant {
     aside: bool,
     /// The menu open over an answer that was pressed.
     offered: Option<changed::Open>,
-    /// The newest turn's id when the list was last kept in step.
-    listed_newest: Option<u64>,
     /// The turn whose question the composer holds, to be asked another way.
     editing: Option<u64>,
-    tray: Vec<Chip>,
-    /// The tray holds tables the person added to the question, in
-    /// Converse, not what a screen shows: a question for figures is about
-    /// them too.
-    added: bool,
-    /// What the query tab an answer's SQL is applied to is called: the
-    /// one in front.
-    target: Option<SharedString>,
-    /// Labels of tray items the person took out; kept while the tray
-    /// shows the same thing.
-    removed: Vec<&'static str>,
+    /// The tables the person added to the question, `schema.table` each.
+    attached: Vec<Box<str>>,
     rules: Option<Rules>,
     composer: Entity<TextArea>,
     turns: Vec<Turn>,
@@ -616,7 +588,7 @@ pub struct Assistant {
     /// while it was still being written to the thread.
     again_after: Option<u64>,
     /// A drafted write being tried or run: one at a time. Kept when the
-    /// panel is cleared, so the write ends and is audited.
+    /// conversation is cleared, so the write ends and is audited.
     writing: Option<Task<()>>,
     /// The database's name typed to run a drafted write on production.
     /// When the answer being written was asked, and the task that redraws
@@ -631,22 +603,12 @@ pub struct Assistant {
     asked: u64,
     /// The thread on disk the turns belong to, once the first is kept.
     thread: Option<i64>,
-    /// This database's newest threads.
-    recent: Vec<sequelizer_store::ThreadSummary>,
-    /// Reading Recent threads, or a thread to show.
-    recent_task: Option<Task<()>>,
+    /// Reading a thread to show.
+    opening_task: Option<Task<()>>,
     /// A timing waiting for the person; dropped, it counts as denied.
     pending: Option<Pending>,
     allowed: Allowed,
     loading: Option<Task<()>>,
-    /// Scrolls the questions to start from, before the first turn.
-    scroll: gpui::ScrollHandle,
-    /// The turns, drawn only where they are in view, following the newest
-    /// words while the person is at the end.
-    list: gpui::ListState,
-    /// Whether the list follows the newest words: the jump button shows
-    /// when it doesn't.
-    following: bool,
     /// The values kept for questions on this environment, and the task
     /// reading them.
     values: Arc<sequelizer_context::ask::Values>,
@@ -695,12 +657,8 @@ impl Assistant {
             made_for: None,
             about: None,
             aside: false,
-            listed_newest: None,
             editing: None,
-            tray: Vec::new(),
-            added: false,
-            target: None,
-            removed: Vec::new(),
+            attached: Vec::new(),
             rules: None,
             composer,
             turns: Vec::new(),
@@ -720,14 +678,10 @@ impl Assistant {
             started: None,
             asked: 0,
             thread: None,
-            recent: Vec::new(),
-            recent_task: None,
+            opening_task: None,
             pending: None,
             allowed: Allowed::default(),
             loading: None,
-            scroll: gpui::ScrollHandle::new(),
-            list: Self::turn_list(cx),
-            following: true,
             values: Arc::default(),
             values_task: None,
             grounds: None,
@@ -763,7 +717,7 @@ impl Assistant {
         if !first {
             self.forget(cx);
         }
-        self.load_recent(cx);
+        self.dev_reopen(cx);
         self.load_values(cx);
     }
 
@@ -777,7 +731,6 @@ impl Assistant {
         if !same {
             self.forget(cx);
         }
-        self.load_recent(cx);
         self.load_values(cx);
     }
 
@@ -834,7 +787,6 @@ impl Assistant {
         cx.emit(AssistantEvent::Kept);
         self.dev_write(cx);
         self.dev_go(cx);
-        self.dev_apply(cx);
         self.dev_again(cx);
         if let Some(turn) = self.again_after.take() {
             self.answer_again(turn, cx);
@@ -1018,39 +970,10 @@ impl Assistant {
         self.retry(None, cx);
     }
 
-    /// What the person is looking at now.
-    /// The query tab in front, which an answer's SQL can be applied to.
-    pub fn set_target(&mut self, target: Option<SharedString>, cx: &mut Context<Self>) {
-        if target != self.target {
-            self.target = target;
-            cx.notify();
-        }
-    }
-
-    pub const fn target(&self) -> Option<&SharedString> {
-        self.target.as_ref()
-    }
-
-    /// What goes with a question: what a screen shows, or (`added`) the
-    /// tables the person added to it.
-    pub fn set_tray(&mut self, tray: Vec<Chip>, added: bool, cx: &mut Context<Self>) {
-        if added {
-            // Each was asked for: none is left out for its label.
-            self.removed.clear();
-        }
-        self.added = added;
-        if tray != self.tray {
-            self.removed
-                .retain(|label| tray.iter().any(|chip| chip.label == *label));
-            self.tray = tray;
-            cx.notify();
-        }
-    }
-
     /// Questions to start a conversation from: about the tables added to
     /// it, or this database's busiest table and its tables together.
     pub(super) fn first_questions(&self) -> Vec<SharedString> {
-        let general = starters(&self.tray, self.dialect());
+        let general = starters(self.attached.first().map(|table| &**table), self.dialect());
         // An overview reads the table: offered only where the AI may.
         let reads = self.rules.as_ref().is_some_and(Rules::runs);
         let busiest = self
@@ -1058,7 +981,7 @@ impl Assistant {
             .tables()
             .iter()
             .max_by_key(|table| (table.uses, table.row_estimate))
-            .filter(|_| reads && self.tray.is_empty());
+            .filter(|_| reads && self.attached.is_empty());
         busiest
             .map(|table| format!("Give me an overview of {}", table.name.table).into())
             .into_iter()
@@ -1071,15 +994,13 @@ impl Assistant {
     /// tables added to it, and those the query it is about reads, by name,
     /// so its words are matched on them.
     pub(super) fn about(&self, question: &str) -> String {
-        let added = self.tray.iter();
-        let added = added.filter(|chip| self.added && chip.label == "Table");
         let query = self.turns.last().and_then(|turn| turn.about.as_ref());
         let read = query.map_or_else(Vec::new, |about| {
             let dialect = self.dialect();
             let path = [dialect.home_schema()];
             blanks::reads(dialect, &about.sql, &self.catalog, &path)
         });
-        let mut tables: Vec<String> = added.map(|chip| chip.text.to_string()).collect();
+        let mut tables: Vec<String> = self.attached.iter().map(ToString::to_string).collect();
         for table in read.iter().map(|read| read.table.name.to_string()) {
             if !tables.contains(&table) {
                 tables.push(table);
@@ -1132,8 +1053,6 @@ impl Assistant {
         self.turns.clear();
         self.conversation = Some(Conversation::new());
         self.reader = None;
-        // The conversation just left is listed under the starters.
-        self.load_recent(cx);
         cx.emit(AssistantEvent::Kept);
         cx.notify();
     }
@@ -1154,11 +1073,6 @@ impl Assistant {
         self.rules = None;
         self.loading = None;
         cx.notify();
-    }
-
-    /// Reads the earlier conversations again: one was forgotten elsewhere.
-    pub fn reload_recent(&mut self, cx: &Context<Self>) {
-        self.load_recent(cx);
     }
 
     /// The person changed what it may do or who answers: what they allowed
@@ -1222,10 +1136,10 @@ impl Assistant {
         self.composer.read(cx).focus_handle(cx)
     }
 
-    /// What the tray holds now.
+    /// The tables added to the next question.
     #[cfg(all(test, feature = "server-tests"))]
-    pub fn tray(&self) -> &[Chip] {
-        &self.tray
+    pub fn attached(&self) -> &[Box<str>] {
+        &self.attached
     }
 
     /// The window's connection, once it is open.
@@ -1355,8 +1269,7 @@ impl Assistant {
     /// ends or the tables are read: the newest question waits, replacing
     /// one that was waiting. `false` only without a connection.
     pub fn ask(&mut self, question: &str, cx: &mut Context<Self>) -> bool {
-        // Only Converse shows what it is about, so only there does it go.
-        let about = self.about.take_if(|_| self.added);
+        let about = self.about.take();
         let question = question.into();
         let aside = std::mem::take(&mut self.aside);
         self.ask_about(
@@ -1447,13 +1360,10 @@ impl Assistant {
             this.update(cx, Self::ended).ok();
         }));
         self.started = Some((Instant::now(), Self::tick(cx)));
-        // A new question is followed from its start.
-        self.list.set_follow_mode(gpui::FollowMode::Tail);
-        self.following = true;
         cx.notify();
     }
 
-    /// Redraws the panel each second, for the answer's elapsed time; ends
+    /// Redraws the conversation each second, for the answer's elapsed time; ends
     /// when dropped with the answer.
     fn tick(cx: &Context<Self>) -> Task<()> {
         cx.spawn(async move |this, cx| {
@@ -1474,14 +1384,12 @@ impl Assistant {
         Some(since.elapsed().as_secs()).filter(|secs| *secs >= WORTH_SAYING)
     }
 
-    /// The tray as sent: without what the person removed, and without
-    /// query text where the connection doesn't send it.
-    fn sent_tray(&self, rules: &Rules) -> Vec<(&'static str, &str)> {
-        self.tray
+    /// What goes with the question: the tables added to it, and the query
+    /// it is about where the connection sends query text.
+    fn looking_at(&self, rules: &Rules) -> Vec<(&'static str, &str)> {
+        self.attached
             .iter()
-            .filter(|chip| !self.removed.contains(&chip.label))
-            .filter(|chip| !chip.sql || rules.privacy.query_text)
-            .map(|chip| (chip.label, &*chip.text))
+            .map(|table| ("Table", &**table))
             .chain(
                 self.about_at(self.turns.len().saturating_sub(1))
                     .filter(|_| rules.privacy.query_text)
@@ -1523,7 +1431,7 @@ impl Assistant {
                 How::Read | How::Plan => self.allowed.reads = true,
             }
         }
-        // The answer's task may have gone (the panel cleared); nothing waits then.
+        // The answer's task may have gone (the conversation cleared); nothing waits then.
         pending.decide.send(decision).ok();
         cx.notify();
     }
@@ -1579,41 +1487,6 @@ impl Assistant {
             fit::choose(store, (scope, here), &catalog, line, &Choice::Asked).ok();
         });
         self.update_turn(cx, |turn| turn.differs = Some(Box::new(found)));
-    }
-
-    /// The turns' list: anchored to its end, following new words there.
-    fn turn_list(cx: &Context<Self>) -> gpui::ListState {
-        let list = gpui::ListState::new(0, gpui::ListAlignment::Top, gpui::px(600.));
-        list.set_follow_mode(gpui::FollowMode::Tail);
-        let this = cx.entity().downgrade();
-        list.set_scroll_handler(move |event, _, cx| {
-            let following = event.is_following_tail;
-            this.update(cx, |assistant, cx| {
-                if assistant.following != following {
-                    assistant.following = following;
-                    cx.notify();
-                }
-            })
-            .ok();
-        });
-        list
-    }
-
-    /// Back to the newest words, following them again.
-    pub(super) fn follow(&mut self, cx: &mut Context<Self>) {
-        self.list.set_follow_mode(gpui::FollowMode::Tail);
-        self.following = true;
-        cx.notify();
-    }
-
-    /// Keeps the list's rows in step with the turns.
-    fn sync_list(&mut self) {
-        let newest = self.turns.last().map(|turn| turn.id);
-        sync_rows(
-            &self.list,
-            self.turns.len(),
-            (newest, &mut self.listed_newest),
-        );
     }
 
     /// Opens or closes a turn's steps.
@@ -2154,7 +2027,7 @@ fn prepare(
         .map(|spec: &ToolSpec| Tool::new(spec.name, spec.description, spec.arguments))
         .collect::<Result<Arc<[Tool]>, _>>()
         .map_err(|error| fail(trouble(&error.to_string(), ""), None))?;
-    let tray = assistant.sent_tray(&rules);
+    let looking_at = assistant.looking_at(&rules);
     let (about, knowledge) = known(&rules.knowledge);
     let brief = Brief {
         engine: &place.engine,
@@ -2162,7 +2035,7 @@ fn prepare(
         on: behind(place.connection.capabilities()),
         environment: place.environment.as_ref().map(|e| &*e.name),
         reads,
-        looking_at: &tray,
+        looking_at: &looking_at,
         about,
         knowledge: &knowledge,
         drafts_writes: rules.access == AiAccess::DraftWrites,
@@ -2784,26 +2657,15 @@ async fn open_reader(this: &WeakEntity<Assistant>, cx: &mut AsyncApp) -> Result<
         .map_err(|_| "Closed".to_owned())
 }
 
-/// The questions offered before anything is asked, from what the person
-/// is looking at.
-fn starters(tray: &[Chip], dialect: Dialect) -> Vec<SharedString> {
-    let has = |label: &str| tray.iter().find(|chip| chip.label == label);
-    if has("Error").is_some() {
-        return vec!["Explain this error".into(), "How do I fix it?".into()];
-    }
-    if let Some(table) = has("Table") {
-        let table = dialect.said(&table.text);
+/// The questions offered before anything is asked: about the table added
+/// to it, else about the database.
+fn starters(table: Option<&str>, dialect: Dialect) -> Vec<SharedString> {
+    if let Some(table) = table {
+        let table = dialect.said(table);
         return vec![
             format!("What is in {table}?").into(),
             format!("Which tables refer to {table}?").into(),
             format!("Show a few typical rows of {table}").into(),
-        ];
-    }
-    if has("SQL").is_some() {
-        return vec![
-            "Explain this query".into(),
-            "Will it use an index?".into(),
-            "How could it be faster?".into(),
         ];
     }
     vec![
@@ -2928,19 +2790,9 @@ mod tests {
     }
 
     #[test]
-    fn starters_follow_what_is_on_screen() {
-        let chip = |label, text: &str| Chip {
-            label,
-            text: text.into(),
-            sql: false,
-        };
-        let starters = |tray: &[Chip]| starters(tray, Dialect::Postgres);
-        assert_eq!(starters(&[chip("Error", "x")])[0], "Explain this error");
-        assert!(starters(&[chip("Table", "sales.orders")])[0].contains("sales.orders"));
-        assert_eq!(
-            starters(&[chip("SQL", "select 1")])[0],
-            "Explain this query"
-        );
-        assert_eq!(starters(&[]).len(), 3);
+    fn the_questions_to_start_from_are_about_the_table_added() {
+        let of = |table| starters(table, Dialect::Postgres);
+        assert!(of(Some("sales.orders"))[0].contains("sales.orders"));
+        assert_eq!(of(None).len(), 3);
     }
 }

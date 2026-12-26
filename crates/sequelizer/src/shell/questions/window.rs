@@ -82,7 +82,6 @@ impl Shell {
     pub(in crate::shell) fn open_questions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.surface = Surface::Questions;
         self.load_conversations(cx);
-        self.refresh_tray(cx);
         self.questions
             .view
             .read(cx)

@@ -81,7 +81,6 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.surface = Surface::Dashboards;
-        self.refresh_tray(cx);
         self.dashboards.view.update(cx, Dashboards::read_new);
         self.dashboards
             .view

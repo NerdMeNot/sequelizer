@@ -111,7 +111,7 @@ pub(super) fn where_and_how(
     cx: &AsyncApp,
 ) -> Result<(Place, impl Future<Output = Option<Rules>> + use<>), Trouble> {
     this.read_with(cx, |assistant, cx| {
-        // The task's own copy: it outlives this borrow of the panel.
+        // The task's own copy: it outlives this borrow of the assistant.
         let place = assistant.place.clone()?;
         let rules = read_rules(&place, Arc::clone(&assistant.whole), cx);
         Some((place, rules))

@@ -448,6 +448,7 @@ One screen for views, materialized views, functions (and aggregates), sequences 
 
 ## The assistant (M7c)
 
+- (Gone since 2026-12-27: Converse is the only place for a conversation, and ⌘I opens it. What follows is how the dock was.)
 - It is a dock on the right of the work window, 380 px, opened by ⌘I, the title bar's Assist (lit while open), or ⌘K's "Ask the assistant" row (which asks what was typed). ⌘K stays the command palette, so the board's inline ⌘K edit is ⇧⌘I (and the toolbar's Edit).
 - "Looking at" is the active tab: its SQL (the first 4,000 characters, struck through and marked "not sent" where the connection doesn't send query text), the last error, or the table or screen it shows. Each item can be taken out of a question.
 - It knows where the person is: the tray carries the table, SQL or error, and in Admin a Screen line, the page and what its last read counted (connections, chains of waits, jobs suggested, settings worth a look, areas this login lacks), counts and names only. It refreshes when the page changes or a read lands.

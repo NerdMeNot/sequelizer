@@ -36,7 +36,6 @@ impl Shell {
     /// Shows Lake, read again.
     pub(in crate::shell) fn open_lake(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.surface = Surface::Lake;
-        self.refresh_tray(cx);
         let view = &self.lake.view;
         view.update(cx, |view, cx| view.look(cx));
         view.read(cx).focus_handle(cx).focus(window, cx);

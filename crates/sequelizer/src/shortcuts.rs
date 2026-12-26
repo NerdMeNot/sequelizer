@@ -50,10 +50,6 @@ fn sections() -> [Section; 7] {
                 ),
                 ("Commands…", Box::new(shell::Commands)),
                 ("Show or hide the list", Box::new(shell::ToggleList)),
-                (
-                    "Show or hide the assistant",
-                    Box::new(shell::ToggleAssistant),
-                ),
             ],
         ),
         (
@@ -142,8 +138,7 @@ fn editing() -> Vec<(&'static str, Box<dyn Action>)> {
 /// Whether `action` is the AI's: not offered while it is off.
 pub fn is_ai(action: &dyn Action) -> bool {
     let action = action.as_any();
-    action.is::<shell::ToggleAssistant>()
-        || action.is::<shell::EditWithAi>()
+    action.is::<shell::EditWithAi>()
         || action.is::<shell::ShowConverse>()
         || action.is::<shell::NewConversation>()
         || action.is::<shell::EarlierQuestion>()
@@ -183,10 +178,6 @@ pub fn commands(can: Capabilities) -> Vec<(&'static str, Box<dyn Action>)> {
         ("Go to a table, view, column…", Box::new(shell::GoToObject)),
         ("Comment or uncomment", Box::new(editor::ToggleComment)),
         ("Show or hide the list", Box::new(shell::ToggleList)),
-        (
-            "Show or hide the assistant",
-            Box::new(shell::ToggleAssistant),
-        ),
         ("Switch light or dark", Box::new(shell::ToggleAppearance)),
         ("Next tab", Box::new(shell::NextTab)),
         ("Previous tab", Box::new(shell::PreviousTab)),

@@ -125,7 +125,6 @@ impl Shell {
     /// Shows Optimise, as it was left; read again if that was a while ago.
     pub(in crate::shell) fn open_optimise(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.surface = Surface::Optimise;
-        self.refresh_tray(cx);
         let view = &self.optimise.view;
         view.update(cx, Optimise::read_if_old);
         view.read(cx).focus_handle(cx).focus(window, cx);

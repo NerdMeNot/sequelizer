@@ -1,5 +1,5 @@
 //! "Keep this for next time?": after a person corrects an answer (a
-//! question that follows another in the same thread), the panel offers to
+//! question that follows another in the same thread), it offers to
 //! keep their words as a warning in the table's facts, on the columns
 //! they name, cut to one line. The words are theirs, not learned from
 //! data, and go to every environment of the database, which the offer says

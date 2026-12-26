@@ -840,7 +840,6 @@ impl Shell {
         }
         self.place_meaning(cx);
         self.changes_seen(cx);
-        self.refresh_tray(cx);
         cx.notify();
     }
 

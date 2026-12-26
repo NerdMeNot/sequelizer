@@ -374,7 +374,6 @@ impl Shell {
         tab.object = Some(object);
         tab.title = Some(schema.to_owned().into());
         self.place_meaning(cx);
-        self.refresh_tray(cx);
         cx.notify();
     }
 }

@@ -5,8 +5,7 @@
 
 use gpui::{Context, IntoElement, ParentElement, Styled, Window, div, prelude::*, px, rgb};
 
-use super::assistant::view::DOCK;
-use super::{Dock, Panel, QueryTab, Shell};
+use super::{Panel, QueryTab, Shell};
 use crate::assets::Icon;
 use crate::local::Local;
 use crate::theme::Palette;
@@ -59,12 +58,7 @@ impl Shell {
     /// The room the rows of a query have in `window`.
     pub(super) fn panel_width(&self, window: &Window) -> f32 {
         let list = if self.list_open { LIST } else { 0. };
-        let dock = if self.dock == Dock::Assistant {
-            DOCK
-        } else {
-            0.
-        };
-        f32::from(window.viewport_size().width) - RAIL - list - dock
+        f32::from(window.viewport_size().width) - RAIL - list
     }
 
     /// How wide `tab`'s rows are where a chart suits them and there is room

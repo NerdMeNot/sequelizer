@@ -1,6 +1,6 @@
 //! The phases, as tasks: understanding and writing (the model's, checked
 //! here), and running. Each updates the newest turn as it goes, so the
-//! panel shows where it has got to.
+//! conversation shows where it has got to.
 
 use std::sync::Arc;
 use std::time::{Instant, SystemTime};
@@ -37,7 +37,7 @@ mod write;
 
 pub(super) use write::go_on;
 
-/// The most rows read for the person to see: the panel shows the first
+/// The most rows read for the person to see: the card shows the first
 /// few, and Open in a query tab has them all.
 const SHOWN_ROWS: u32 = 200;
 
@@ -341,7 +341,7 @@ async fn theirs(
         ..Asking::new()
     };
     let runs = session.runs() && sent_now(this, &session, cx) > 0;
-    // The panel keeps its own handle on the session (mostly `Arc`s).
+    // The conversation keeps its own handle on the session (mostly `Arc`s).
     let held = session.clone();
     this.update(cx, |assistant, cx| {
         assistant.start_asking(held);
@@ -746,7 +746,7 @@ fn near(session: &Session, sql: &str) -> String {
     format!("\n\nThe tables given:\n{}", lines.join("\n"))
 }
 
-/// Ends a phase's task: the turn's state, and the panel free again.
+/// Ends a phase's task: the turn's state, and the conversation free again.
 pub(super) fn finish(this: &WeakEntity<Assistant>, state: State, cx: &mut AsyncApp) {
     this.update(cx, |assistant, cx| {
         assistant.asking_task = None;

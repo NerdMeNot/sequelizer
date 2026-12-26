@@ -4,7 +4,7 @@
 //! own ways on; what it made is listed at the right. Before the first
 //! question it is that question, large, or who answers when no model does.
 //!
-//! It draws the panel's own `Assistant`: asking here asks there. A table,
+//! It draws the window's one `Assistant`. A table,
 //! a saved question or a dashboard's tile is added to a question by name
 //! (`converse/add.rs`), and only those go with it: what is open in Work
 //! isn't looked at from here. `converse/start.rs` is the four cards a new
@@ -32,7 +32,7 @@ use super::controls::{Controls, ControlsEvent};
 use super::describe::Ended;
 use super::steps::strip;
 use super::view::{composer_frame, turn_view};
-use super::{Assistant, Chip, Turn};
+use super::{Assistant, Turn};
 use crate::assets::Icon;
 use crate::settings::Page;
 use crate::shell::conversations::ConversationList;
@@ -57,8 +57,6 @@ const STARTING: f32 = 698.;
 const ATTACHED: usize = 6;
 
 pub enum ConverseEvent {
-    /// The tables added to the question changed.
-    Attached,
     /// What Monitor sees now belongs in the question box.
     Slow,
     /// What the AI may do on this saved connection, as it is kept now.
@@ -98,8 +96,6 @@ pub struct ConverseView {
     /// version of the newest turn again.
     first: Option<u64>,
     newest: Option<u64>,
-    /// The tables added to the next question, `schema.table`.
-    attached: Vec<Box<str>>,
     finding: Option<Finding>,
     /// What is looked for in the conversation shown.
     looking: Option<find::Looking>,
@@ -197,7 +193,6 @@ impl ConverseView {
             following: true,
             first: None,
             newest: None,
-            attached: Vec::new(),
             finding: None,
             looking: None,
             adding: None,
@@ -257,34 +252,20 @@ impl ConverseView {
             .update(cx, |controls, cx| controls.toggle(place.as_ref(), cx));
     }
 
-    /// What goes with every question asked here: the tables added.
-    pub fn tray(&self) -> Vec<Chip> {
-        self.attached
-            .iter()
-            .map(|table| Chip {
-                label: "Table",
-                // The assistant's own copy.
-                text: table.clone(),
-                sql: false,
-            })
-            .collect()
-    }
-
     /// No table goes with the next question: a conversation was left.
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.finding = None;
         self.adding = None;
         self.made_at = None;
-        if !self.attached.is_empty() {
-            self.attached.clear();
-            cx.emit(ConverseEvent::Attached);
-        }
+        self.assistant
+            .update(cx, |assistant, _| assistant.attached.clear());
         cx.notify();
     }
 
-    fn detach(&mut self, table: &str, cx: &mut Context<Self>) {
-        self.attached.retain(|t| **t != *table);
-        cx.emit(ConverseEvent::Attached);
+    fn detach(&self, table: &str, cx: &mut Context<Self>) {
+        self.assistant.update(cx, |assistant, _| {
+            assistant.attached.retain(|t| **t != *table);
+        });
         cx.notify();
     }
 
@@ -340,7 +321,7 @@ impl ConverseView {
                 let row = assistant
                     .turns
                     .get(index)
-                    .map(|turn| turn_view(assistant, &this, index, turn, palette, true, runnable));
+                    .map(|turn| turn_view(assistant, &this, index, turn, palette, runnable));
                 let found = view.is_found(index);
                 column(READING)
                     // Its place in the margin is where it was found.
@@ -435,7 +416,7 @@ impl ConverseView {
     /// The tables that go with what is asked, each taken off when pressed.
     fn attached_tables(&self, palette: &Palette, cx: &Context<Self>) -> Vec<Stateful<Div>> {
         let dialect = self.assistant.read(cx).dialect();
-        let chips = self.attached.iter().map(|table| {
+        let chips = self.assistant.read(cx).attached.iter().map(|table| {
             let gone = table.clone();
             attached(
                 Icon::Table,
@@ -474,7 +455,8 @@ impl ConverseView {
                 },
             ))
         });
-        let any = !self.attached.is_empty() || about.is_some() || made_for.is_some();
+        let any =
+            !self.assistant.read(cx).attached.is_empty() || about.is_some() || made_for.is_some();
         let chips = any.then(|| {
             div()
                 .flex()
@@ -862,8 +844,7 @@ impl Focusable for ConverseView {
 impl Render for ConverseView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = theme::palette(cx);
-        // The panel is hidden while this is shown: the arriving words are
-        // drawn from here.
+        // Words that arrived are drawn a share a frame until they catch up.
         if self.assistant.update(cx, |assistant, _| assistant.reveal()) {
             window.request_animation_frame();
         }

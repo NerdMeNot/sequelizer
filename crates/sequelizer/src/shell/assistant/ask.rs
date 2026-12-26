@@ -556,7 +556,7 @@ impl std::fmt::Debug for Session {
 }
 
 impl Session {
-    /// The AI may run reads here: the query can be run from the panel.
+    /// The AI may run reads here: the query can be run from the conversation.
     pub(super) fn runs(&self) -> bool {
         self.rules.runs()
     }
@@ -1434,7 +1434,7 @@ fn values_of(columns: Vec<KeptColumn>, words: &[ValueWord]) -> Values {
     )
 }
 
-/// The state a turn read in phases ends in, for the panel's footer.
+/// The state a turn read in phases ends in, for the conversation's foot.
 pub(super) const fn waiting(phase: Phase) -> Option<&'static str> {
     match phase {
         Phase::Reading => Some("Reading your question…"),

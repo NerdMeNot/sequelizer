@@ -90,7 +90,7 @@ use arrived::{ArrivedEvent, ArrivedView};
 use assistant::about::{About, Origin};
 use assistant::converse::{ConverseEvent, ConverseView};
 use assistant::edit::{EditEvent, InlineEdit};
-use assistant::{Assistant, AssistantEvent, Chip, Place};
+use assistant::{Assistant, AssistantEvent, Place};
 use batch::{Batch, Queued};
 use changed::{Changed, ChangedView, Look, Said};
 use conversations::{ConversationEvent, ConversationList};
@@ -142,7 +142,6 @@ actions!(
         ShowSaved,
         ShowDatabase,
         ShowChanged,
-        ToggleAssistant,
         EditWithAi,
         ShowHistory,
         ShowExplorer,
@@ -163,24 +162,6 @@ actions!(
     ]
 );
 
-/// What the window shows on its right, beside the work.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Dock {
-    Hidden,
-    Assistant,
-}
-
-impl Dock {
-    /// `SEQUELIZER_DEV_ASSIST=1` starts with the assistant open.
-    fn at_start() -> Self {
-        if std::env::var_os("SEQUELIZER_DEV_ASSIST").is_some() {
-            Self::Assistant
-        } else {
-            Self::Hidden
-        }
-    }
-}
-
 /// The window's shortcuts. They work wherever focus is in the window.
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
@@ -194,7 +175,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-tab", PreviousTab, None),
         KeyBinding::new("cmd-shift-[", PreviousTab, None),
         KeyBinding::new("cmd-b", ToggleList, None),
-        KeyBinding::new("cmd-i", ToggleAssistant, None),
+        KeyBinding::new("cmd-i", ShowConverse, None),
         KeyBinding::new("cmd-shift-i", EditWithAi, None),
         KeyBinding::new("ctrl-cmd-down", NextEnvironment, None),
         KeyBinding::new("ctrl-cmd-up", PreviousEnvironment, None),
@@ -358,7 +339,6 @@ pub struct Shell {
     reader: reader::window::ReaderHold,
     /// The assistant beside the work, while the dock shows it.
     assistant: Entity<Assistant>,
-    dock: Dock,
     /// The inline edit open over a tab's editor: the tab's number.
     editing: Option<(u32, Entity<InlineEdit>, Subscription)>,
     /// `SEQUELIZER_DEV_EDIT_AI`'s instruction, waiting for the next frame.
@@ -571,7 +551,7 @@ fn watch_grid(
             // A table's view says why, and reviews its edits.
             ResultEvent::CannotEdit { .. } | ResultEvent::Review => {}
             ResultEvent::ExplainError => {
-                shell.ask_assistant("Explain this error", window, cx);
+                shell.explain_error(window, cx);
             }
             ResultEvent::Meaning(table, column) => {
                 shell.edit_meaning(table, column, window, cx);
@@ -922,7 +902,6 @@ impl Shell {
             editing: None,
             dev_edit: None,
             assistant,
-            dock: Dock::at_start(),
             _assistant_events: assistant_events,
             peek,
             peeking: None,
@@ -1120,7 +1099,6 @@ impl Shell {
                 self.call_after(at, &sql);
             }
         }
-        self.refresh_tray(cx);
         self.note_tabs(cx);
         cx.notify();
     }
@@ -1213,7 +1191,6 @@ impl Shell {
                         tab.hold_against_kept(editor.read(cx).text());
                     }
                     shell.keep_if_preview(number, cx);
-                    shell.refresh_tray(cx);
                     shell.note_tabs(cx);
                 }
             },
@@ -1281,7 +1258,6 @@ impl Shell {
         if let Some(tab) = self.tabs.get_mut(index) {
             tab.seen = self.shows;
         }
-        self.refresh_tray(cx);
         self.note_tabs(cx);
         self.reader_follows(cx);
         cx.notify();
@@ -1764,7 +1740,6 @@ impl Shell {
             }
         });
         // The tab shows the object only now.
-        self.refresh_tray(cx);
         self.note_tabs(cx);
         cx.notify();
     }
@@ -2053,7 +2028,6 @@ impl Shell {
             object.focus(window, cx);
         }
         self.place_meaning(cx);
-        self.refresh_tray(cx);
         cx.notify();
     }
 
@@ -2242,7 +2216,6 @@ impl Shell {
         if let Some(object) = &tab.object {
             object.focus(window, cx);
         }
-        self.refresh_tray(cx);
         cx.notify();
     }
 
@@ -2542,15 +2515,13 @@ impl Shell {
     }
 
     /// Shows Converse in place of the list and the tabs: the conversation
-    /// as it was left, or a new one. The side panel gives way to it.
+    /// as it was left, or a new one.
     fn open_converse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.ai_on(cx) {
             return;
         }
-        self.dock = Dock::Hidden;
         self.surface = Surface::Converse;
         self.load_conversations(cx);
-        self.refresh_tray(cx);
         self.assistant
             .update(cx, |assistant, cx| assistant.refresh(cx));
         self.converse
@@ -2590,7 +2561,6 @@ impl Shell {
                 &view,
                 window,
                 |shell, _, event: &ConverseEvent, _, cx| match event {
-                    ConverseEvent::Attached => shell.refresh_tray(cx),
                     ConverseEvent::Slow => {
                         shell.monitor.view.update(cx, monitor::Monitor::say_slow);
                     }
@@ -2737,7 +2707,7 @@ impl Shell {
         }
     }
 
-    /// The assistant's panel, and what its events do.
+    /// The window's assistant, and what its events do.
     fn assistant_view(
         window: &Window,
         cx: &mut Context<Self>,
@@ -2772,10 +2742,6 @@ impl Shell {
                     shell.answer_on_tile(*turn, *onto, window, cx);
                 }
                 AssistantEvent::Home(turn) => shell.answer_home(*turn, window, cx),
-                AssistantEvent::AddSql(sql) => shell.add_answer_sql(sql, window, cx),
-                AssistantEvent::Expand | AssistantEvent::AllConversations => {
-                    shell.open_converse(window, cx);
-                }
                 AssistantEvent::Settle(page) => {
                     // The event's page, copied out for the change.
                     let page = *page;
@@ -2820,11 +2786,6 @@ impl Shell {
                     shell.opened_by_answer(None, window, cx, |shell, window, cx| {
                         shell.ask_differs(table, line, window, cx);
                     });
-                }
-                AssistantEvent::Close => {
-                    shell.dock = Dock::Hidden;
-                    let active = shell.active;
-                    shell.show_tab(active, window, cx);
                 }
             },
         );
@@ -2914,9 +2875,22 @@ impl Shell {
         let Some(tab) = self.active_tab().filter(|tab| tab.object.is_none()) else {
             return;
         };
-        let sql = tab.editor.read(cx).slice(0..TRAY_BYTES);
+        let sql = tab.editor.read(cx).slice(0..ASKED_BYTES);
         let about = About::new(tab.name(), Origin::Query(Some(tab.number)), sql);
         self.ask_about_this(about, window, cx);
+    }
+
+    /// "Explain this error": asked of the statement that failed, in a
+    /// conversation about its query tab.
+    fn explain_error(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let message = self
+            .active_tab()
+            .and_then(|tab| tab.shown().read(cx).error_message())
+            .map(|message| format!("Explain this error: {message}"));
+        if let Some(question) = message {
+            self.ask_about_query(window, cx);
+            self.ask_assistant(&question, window, cx);
+        }
     }
 
     /// A new conversation about a query, a question or a tile.
@@ -3019,8 +2993,6 @@ impl Shell {
                     shell.assistant.update(cx, |assistant, cx| {
                         if assistant.thread() == Some(id) {
                             assistant.forget(cx);
-                        } else {
-                            assistant.reload_recent(cx);
                         }
                     });
                 }
@@ -3870,7 +3842,6 @@ impl Shell {
                 self.ran_early.push((number, sql.clone()));
             } else {
                 self.call_after(at, &sql);
-                self.refresh_tray(cx);
                 self.note_tabs(cx);
             }
         }
@@ -3925,8 +3896,6 @@ impl Shell {
         if owner == Some(number) {
             self.start_next(number, Some(window), cx);
         }
-        // An error, or its end, shows in the assistant's tray.
-        self.refresh_tray(cx);
     }
 
     /// A statement left the session in `state`.
@@ -4124,7 +4093,6 @@ impl Shell {
             return;
         };
         Self::dev_remember(&place, cx);
-        self.refresh_tray(cx);
         self.assistant.update(cx, |assistant, cx| {
             assistant.set_place(place, cx);
             assistant.refresh(cx);
@@ -4191,75 +4159,6 @@ impl Shell {
         });
     }
 
-    /// What the active tab shows, for the assistant's tray.
-    fn looking_at(&self, cx: &App) -> Vec<Chip> {
-        if self.converse_shown() {
-            return self.converse.view.read(cx).tray();
-        }
-        let Some(tab) = self.active_tab() else {
-            return Vec::new();
-        };
-        let chip = |label, text: &str, sql| Chip {
-            label,
-            text: text.into(),
-            sql,
-        };
-        if let Some(object) = &tab.object {
-            return vec![match &object.view {
-                Shown::Table(view) => {
-                    let (schema, name) = view.read(cx).names();
-                    chip("Table", &format!("{schema}.{name}"), false)
-                }
-                Shown::Arrived(_) => chip(
-                    "Screen",
-                    "The database's own page: its tables, most used first",
-                    false,
-                ),
-                Shown::Schema(_) => chip(
-                    "Schema",
-                    tab.title.as_ref().map_or("", |title| title.as_ref()),
-                    false,
-                ),
-                Shown::Changed(_) => chip("Screen", "What changed in the structure", false),
-                Shown::Database(_) => chip("Screen", "The database's environments", false),
-                Shown::Compare(view) => chip(
-                    "Screen",
-                    &format!("Compare {}", view.read(cx).title()),
-                    false,
-                ),
-                Shown::Other(_) => chip(
-                    "Object",
-                    tab.title.as_ref().map_or("", |title| title.as_ref()),
-                    false,
-                ),
-            }];
-        }
-        let mut chips: Vec<Chip> = sql_chip(tab.editor.read(cx).slice(0..TRAY_BYTES))
-            .into_iter()
-            .collect();
-        if let Some(message) = tab.shown().read(cx).error_message() {
-            chips.push(chip("Error", message, false));
-        }
-        chips
-    }
-
-    /// Gives the assistant what the active tab shows now, while it is open.
-    fn refresh_tray(&self, cx: &mut Context<Self>) {
-        if self.dock == Dock::Assistant || self.converse_shown() {
-            let tray = self.looking_at(cx);
-            let added = self.converse_shown();
-            // An answer's SQL applies to the query tab in front, not one a full page covers.
-            let target = self
-                .active_tab()
-                .filter(|tab| tab.object.is_none() && !self.off_work())
-                .map(QueryTab::name);
-            self.assistant.update(cx, |assistant, cx| {
-                assistant.set_tray(tray, added, cx);
-                assistant.set_target(target, cx);
-            });
-        }
-    }
-
     /// Whether AI is on for this window's connection: nothing of it is
     /// shown or done otherwise.
     fn ai_on(&self, cx: &App) -> bool {
@@ -4301,12 +4200,7 @@ impl Shell {
             if let Some(meaning) = &self.meaning {
                 meaning.view.update(cx, Meaning::turned_off);
             }
-            let docked = self.dock == Dock::Assistant;
-            self.dock = Dock::Hidden;
             if self.converse_shown() {
-                self.show_tab(self.active, window, cx);
-            } else if docked && self.surface == Surface::Work && !self.finding {
-                // Typing was in the panel, perhaps: back to the tab.
                 self.show_tab(self.active, window, cx);
             }
         } else if on {
@@ -4316,38 +4210,13 @@ impl Shell {
         cx.notify();
     }
 
-    fn open_assistant(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.ai_on(cx) {
-            return;
-        }
-        self.dock = Dock::Assistant;
-        self.refresh_tray(cx);
-        self.assistant
-            .update(cx, |assistant, cx| assistant.refresh(cx));
-        self.assistant.read(cx).focus_handle(cx).focus(window, cx);
-        cx.notify();
-    }
-
-    fn toggle_assistant(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.converse_shown() {
-            // The same conversation, beside the work.
-            self.show_tab(self.active, window, cx);
-            self.open_assistant(window, cx);
-        } else if self.dock == Dock::Assistant {
-            self.dock = Dock::Hidden;
-            self.show_tab(self.active, window, cx);
-        } else {
-            self.open_assistant(window, cx);
-        }
-    }
-
-    /// Asks the assistant `question` about what the active tab shows.
+    /// Asks `question` in the conversation shown, or as it was left.
     fn ask_assistant(&mut self, question: &str, window: &mut Window, cx: &mut Context<Self>) {
         if !self.ai_on(cx) {
             return;
         }
         if !self.converse_shown() {
-            self.open_assistant(window, cx);
+            self.open_converse(window, cx);
         }
         self.assistant
             .update(cx, |assistant, cx| assistant.ask(question, cx));
@@ -4444,15 +4313,6 @@ impl Shell {
         cx.notify();
     }
 
-    /// "Add to Query 2": an answer's SQL added below everything in the
-    /// query tab in front, as its own statement; nothing there is replaced.
-    fn add_answer_sql(&mut self, sql: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editing.is_some() {
-            self.close_edit(false, window, cx);
-        }
-        self.add_to_query(sql, window, cx);
-    }
-
     /// "Fix it": the inline edit on the statement that failed, asked to
     /// fix the error.
     fn fix_error(&mut self, words: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -4503,7 +4363,6 @@ impl Shell {
         cx.notify();
     }
 
-    /// The assistant's keys: ⌘I shows it, ⇧⌘I edits with it.
     /// Saved SQL and the database's own page: places the window shows.
     fn place_actions(root: gpui::Div, cx: &Context<Self>) -> gpui::Div {
         root.on_action(cx.listener(|shell, _: &ShowSaved, window, cx| {
@@ -4524,10 +4383,7 @@ impl Shell {
     }
 
     fn assistant_actions(root: gpui::Div, cx: &Context<Self>) -> gpui::Div {
-        root.on_action(cx.listener(|shell, _: &ToggleAssistant, window, cx| {
-            shell.toggle_assistant(window, cx);
-        }))
-        .on_action(cx.listener(|shell, _: &EditWithAi, window, cx| {
+        root.on_action(cx.listener(|shell, _: &EditWithAi, window, cx| {
             shell.edit_with_ai(window, cx);
         }))
         .on_action(cx.listener(|shell, _: &NewConversation, window, cx| {
@@ -4598,23 +4454,19 @@ impl Shell {
             self.lake.view.update(cx, |view, cx| view.look(cx));
             cx.notify();
         }
-        // `SEQUELIZER_DEV_CONVERSE=1` shows Converse; what is composed or
-        // asked below is then composed or asked there.
-        if std::env::var_os("SEQUELIZER_DEV_CONVERSE").is_some() && self.ai_on(cx) {
+        // `SEQUELIZER_DEV_CONVERSE=1` shows Converse, as composing or
+        // asking below does.
+        let shows = ["CONVERSE", "COMPOSE", "ASK"]
+            .iter()
+            .any(|what| std::env::var_os(format!("SEQUELIZER_DEV_{what}")).is_some());
+        if shows && self.ai_on(cx) {
             self.surface = Surface::Converse;
             self.load_conversations(cx);
-            self.refresh_tray(cx);
             cx.notify();
         }
-        let dock = if self.converse_shown() {
-            Dock::Hidden
-        } else {
-            Dock::Assistant
-        };
         // `SEQUELIZER_DEV_COMPOSE=<text>` types into the composer (`\n`
         // a new line), without asking.
         if let Ok(text) = std::env::var("SEQUELIZER_DEV_COMPOSE") {
-            self.dock = dock;
             self.assistant.update(cx, |assistant, cx| {
                 assistant.compose(&text.replace("\\n", "\n"), cx);
             });
@@ -4625,8 +4477,6 @@ impl Shell {
         if self.assistant.read(cx).busy() {
             return;
         }
-        self.dock = dock;
-        self.refresh_tray(cx);
         // `first||second` asks second as a follow-up once first is answered.
         let (first, then) = question
             .split_once("||")
@@ -4797,8 +4647,7 @@ impl Shell {
             let page = came::over_page(bar, self.list_open, view);
             return row.child(page);
         }
-        let row = row
-            .when(self.list_open, |row| row.child(self.list(palette, cx)))
+        row.when(self.list_open, |row| row.child(self.list(palette, cx)))
             .child(
                 div()
                     .relative()
@@ -4819,11 +4668,7 @@ impl Shell {
                                 .child(self.preview.clone()),
                         )
                     }),
-            );
-        // Entity handles are cheap references.
-        row.when(self.dock == Dock::Assistant, |row| {
-            row.child(self.assistant.clone())
-        })
+            )
     }
 
     /// Shows one of the active tab's results, or its plan.
@@ -4896,25 +4741,9 @@ impl Shell {
     }
 }
 
-/// How much of a query tab the assistant's tray looks at: it is for a
-/// query, not a whole migration script, and it is read on every edit while
-/// it is open.
-const TRAY_BYTES: usize = 16_384;
-
-/// A query tab's SQL for the assistant, cut to what a question takes with
-/// it; `None` for a blank one.
-fn sql_chip(text: &str) -> Option<Chip> {
-    let sql = text.trim();
-    let end = sql
-        .char_indices()
-        .nth(4_000)
-        .map_or(sql.len(), |(at, _)| at);
-    (!sql.is_empty()).then(|| Chip {
-        label: "SQL",
-        text: sql.get(..end).unwrap_or(sql).into(),
-        sql: true,
-    })
-}
+/// How much of a query tab a question about it reads: it is for a query,
+/// not a whole migration script.
+const ASKED_BYTES: usize = 16_384;
 
 /// Notes the saved connection `id` was opened, and on what version, so the
 /// Connections window lists it first and says what it runs.

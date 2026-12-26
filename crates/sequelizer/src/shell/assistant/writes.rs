@@ -118,7 +118,7 @@ impl Assistant {
     }
 
     /// Sets the stage of part `part` of the turn with id `turn`, if the
-    /// panel still shows it.
+    /// conversation still shows it.
     fn set_stage(&mut self, turn: u64, part: usize, stage: WriteStage, cx: &mut Context<Self>) {
         let Some(turn) = self.turns.iter_mut().find(|shown| shown.id == turn) else {
             return;
@@ -136,25 +136,6 @@ impl Assistant {
         };
         if self.write_stage(turn, part).is_none_or(WriteStage::open) {
             self.set_stage(id, part, WriteStage::Discarded, cx);
-        }
-    }
-
-    /// `SEQUELIZER_DEV_APPLY=1`: once an answer is in, presses Add to
-    /// Query N on its first SQL, as the person would.
-    pub(super) fn dev_apply(&self, cx: &mut Context<Self>) {
-        if std::env::var("SEQUELIZER_DEV_APPLY").is_err() || self.target.is_none() {
-            return;
-        }
-        let sql = self.turns.last().and_then(|shown| {
-            sequelizer_context::parts(&shown.answer)
-                .into_iter()
-                .find_map(|part| match part {
-                    sequelizer_context::Part::Sql(sql) => Some(Box::<str>::from(sql)),
-                    sequelizer_context::Part::Go(_) | sequelizer_context::Part::Text(_) => None,
-                })
-        });
-        if let Some(sql) = sql {
-            cx.emit(super::AssistantEvent::AddSql(sql));
         }
     }
 

@@ -98,7 +98,7 @@ pub struct Palette {
     pub rail_hover: u32,
     /// The rail's icons, a step quieter than `muted`.
     pub rail_ink: u32,
-    /// Under the pointer: on the work surface, and on the side panels.
+    /// Under the pointer: on the work surface, and on the lists beside.
     pub hover: u32,
     pub hover_side: u32,
     /// A faint line inside a surface; `border` divides surfaces.

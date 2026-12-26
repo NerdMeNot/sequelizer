@@ -453,7 +453,8 @@ impl Brief<'_> {
                  - Reply with it in one ```sql block, ending with a semicolon, then at most one short sentence on what it does.\n\
                  - Nothing runs: the person reads it and keeps it in the editor or not.\n\
                  - Use only tables and columns that exist; look up ones you are not shown with find_tables and describe_table.\n\
-                 - If what they ask isn't clear enough to write, ask one short question and give no SQL.\n",
+                 - If what they ask isn't clear enough to write, ask one short question and give no SQL.\n\
+                 - Every condition comes from the person's words, or from something known that says rows never count (tests, deleted rows, duplicates). Where what is known keeps only some rows because of a definition (only those over a size, say), that isn't a rule: use it only when they ask for that very thing.\n",
             );
             text.push_str(LIMIT_RULE);
         } else {
@@ -912,6 +913,8 @@ mod tests {
             "{text}"
         );
         assert!(!new.contains("The statement:"));
+        // "Late means over 15 minutes" is no reason to count only late ones.
+        assert!(new.contains("because of a definition"));
     }
 
     use super::*;

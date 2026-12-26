@@ -1032,7 +1032,7 @@ impl Settings {
                 "Shortcuts",
                 Icon::Cells,
             ),
-            (Page::Licences, "settings-licences", "Licences", Icon::File),
+            (Page::Licences, "settings-licences", "About", Icon::File),
         ];
         let rows = rows.map(|(page, id, name, which)| {
             let on = page == here;

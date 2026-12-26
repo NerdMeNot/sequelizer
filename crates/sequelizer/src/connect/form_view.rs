@@ -21,7 +21,7 @@ use crate::theme::size::{
 };
 use crate::theme::ty::Type;
 use crate::theme::{self, Palette};
-use crate::ui::{Button, Kind, dot, icon, segmented, tip};
+use crate::ui::{Button, Kind, dot, icon, mark, segmented, tip};
 
 actions!(connect, [CloseForm]);
 
@@ -124,6 +124,10 @@ impl Form {
             .flex()
             .flex_col()
             .gap(px(S1))
+            // Said once, as someone arrives.
+            .when(self.first, |d| {
+                d.child(div().pb(px(S3)).child(mark(56., palette)))
+            })
             .child(div().heading().child(
                 // A cheap reference to the text.
                 self.heading.clone().unwrap_or_else(|| self.title().into()),

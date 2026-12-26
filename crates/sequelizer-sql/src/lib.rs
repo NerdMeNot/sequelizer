@@ -41,7 +41,7 @@ pub use member::with_member;
 pub use put_back::put_back;
 pub use repeats::{Repeat, repeats};
 pub use split::{changes_rows, changes_structure, statement_at, statements, unterminated};
-pub use typed::{Narrowed, is_sql, narrowing, without_values};
+pub use typed::{Narrowed, is_sql, is_words, narrowing, without_values};
 pub use uses::{absent, changed_table, tables_in};
 pub use whole::{reads_once, rows_starting};
 pub use word::{Trial, trial};

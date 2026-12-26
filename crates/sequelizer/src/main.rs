@@ -419,6 +419,8 @@ pub fn menus(open: &[Listed], ai: bool) -> Vec<Menu> {
             name: "Sequelizer".into(),
             disabled: false,
             items: vec![
+                MenuItem::action("About Sequelizer", ShowLicences),
+                MenuItem::separator(),
                 MenuItem::action("Settings…", ShowSettings),
                 MenuItem::separator(),
                 MenuItem::os_submenu("Services", SystemMenuType::Services),

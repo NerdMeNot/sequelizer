@@ -98,6 +98,8 @@ pub(super) struct Proposal {
     /// Where the statement starts, and its text before.
     start: usize,
     original: Box<str>,
+    /// Where the change ends.
+    end: usize,
     /// Buffer lines the change added or rewrote.
     pub(super) added: Vec<usize>,
     /// Lines it took out, each before the buffer line it preceded.
@@ -245,11 +247,14 @@ impl SqlEditor {
                 range.end,
             )]);
             editor.type_text(after);
+            // Read from its start: its end would scroll that away.
+            editor.click(range.start);
         });
         let first = self.editor.buffer().line_of(range.start);
         let (added, removed) = marks(&original, after, first);
         self.proposal = Some(Proposal {
             start: range.start,
+            end: range.start + after.len(),
             original,
             added,
             removed,
@@ -262,7 +267,9 @@ impl SqlEditor {
     /// Keeps the proposed change: it is the person's edit now, one ⌘Z
     /// away from what was there.
     pub fn keep(&mut self, cx: &mut Context<Self>) {
-        if self.proposal.take().is_some() {
+        if let Some(kept) = self.proposal.take() {
+            // Typing goes on after it.
+            self.act(cx, |editor| editor.click(kept.end));
             self.regroup();
             cx.emit(super::EditorEvent::Edited);
             cx.notify();

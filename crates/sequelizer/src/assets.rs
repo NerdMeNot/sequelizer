@@ -93,6 +93,20 @@ const ICONS: &[(&str, &str)] = &[
     icon!("flask.svg"),
 ];
 
+/// Sequelizer's own mark, the striped swift: with its bars, and solid for
+/// sizes at which they would run together.
+const MARK: &[(&str, &str)] = &[icon!("sequelizer.svg"), icon!("sequelizer-small.svg")];
+
+/// The mark's path for a height of `size` points.
+pub fn mark(size: f32) -> &'static str {
+    const BARS_FROM: f32 = 40.;
+    if size < BARS_FROM {
+        "icons/sequelizer-small.svg"
+    } else {
+        "icons/sequelizer.svg"
+    }
+}
+
 /// The engines' own logos, kept apart from the icons: they are not
 /// Phosphor's and no [`Icon`] names them (see [`engine_logo`]).
 const ENGINES: &[(&str, &str)] = &[
@@ -297,6 +311,7 @@ impl AssetSource for Assets {
         Ok(ICONS
             .iter()
             .chain(ENGINES)
+            .chain(MARK)
             .find(|(name, _)| *name == path)
             .map(|(_, svg)| Cow::Borrowed(svg.as_bytes())))
     }
@@ -305,6 +320,7 @@ impl AssetSource for Assets {
         Ok(ICONS
             .iter()
             .chain(ENGINES)
+            .chain(MARK)
             .filter(|(name, _)| name.starts_with(path))
             .map(|(name, _)| SharedString::new_static(name))
             .collect())
@@ -326,6 +342,14 @@ pub fn engine_logo(engine: Engine) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_mark_loads_at_every_size() {
+        for size in [16., 40., 64.] {
+            let found = Assets.load(mark(size)).unwrap();
+            assert!(found.is_some(), "{size}");
+        }
+    }
 
     #[test]
     fn every_icon_is_named_and_loads() {

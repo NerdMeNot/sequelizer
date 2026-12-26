@@ -3,6 +3,8 @@
 //! lands in place, added lines tinted and removed ones struck through
 //! between them, to keep (⌘↵) or undo (esc); typing again refines it.
 //! Nothing runs; the model sees the statement and the catalog, never rows.
+//! Plain words where a statement goes ("refunds per month by reason") are
+//! written as one in their place, tried on the planner before it is shown.
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -14,6 +16,7 @@ use gpui::{
 use sequelizer_ai::{Conversation, Spend, Tool, Trouble};
 use sequelizer_context::{Brief, Budget, Catalog, Part};
 use sequelizer_engine::plan::{Effect, Explain};
+use sequelizer_sql::{changes_rows, changes_structure};
 
 use super::{MAX_STEPS, Place, Rules, look_up, read_rules, record_spend, trouble};
 use crate::ai::{self, Key};
@@ -82,6 +85,8 @@ enum Stage {
         /// The page of Settings › General that puts it right, if one does.
         settings: Option<Page>,
     },
+    /// No statement: what it asks back, or why it can't be done.
+    Said(Box<str>),
     /// The model's statement is the one there: nothing to show. Its
     /// words, if it said any.
     Unchanged(Box<str>),
@@ -104,6 +109,10 @@ pub struct InlineEdit {
     current: Box<str>,
     place: Place,
     catalog: Arc<Catalog>,
+    /// Whether the tables are still being read, and what was asked
+    /// meanwhile: it goes once they are.
+    reading: bool,
+    waits: Option<Box<str>>,
     stage: Stage,
     task: Option<Task<()>>,
     apply_when_ready: bool,
@@ -112,6 +121,8 @@ pub struct InlineEdit {
     connection: Option<Connection>,
     /// What the statement before reached in its plan.
     was: Was,
+    /// Whether it writes a statement of its own, where there was none.
+    writes: bool,
     effect: Option<Effect>,
     planning: Option<Task<()>>,
     _events: Subscription,
@@ -144,11 +155,14 @@ impl InlineEdit {
             current: before.into(),
             place,
             catalog,
+            reading: false,
+            waits: None,
             stage: Stage::Asking,
             task: None,
             apply_when_ready: false,
             connection: None,
             was: Was::Unplanned,
+            writes: false,
             effect: None,
             planning: None,
             _events: events,
@@ -159,6 +173,36 @@ impl InlineEdit {
     #[must_use]
     pub fn with_connection(self, connection: Option<Connection>) -> Self {
         Self { connection, ..self }
+    }
+
+    /// Holds what is asked until `tables_read`, while `reading`.
+    #[must_use]
+    pub fn while_reading(self, reading: bool) -> Self {
+        Self { reading, ..self }
+    }
+
+    /// The tables are here, or couldn't be read: what waited goes.
+    pub fn tables_read(&mut self, catalog: Arc<Catalog>, cx: &mut Context<Self>) {
+        self.catalog = catalog;
+        self.reading = false;
+        if let Some(instruction) = self.waits.take() {
+            self.start(instruction, cx);
+        }
+    }
+
+    /// Writes a new statement where there is none, or in the place of the
+    /// words that ask for it.
+    #[must_use]
+    pub fn writing(self, cx: &mut Context<Self>) -> Self {
+        self.field.update(cx, |field, _| {
+            field.set_placeholder("Say what it should show: “refunds per month by reason”…");
+        });
+        Self {
+            current: Box::default(),
+            was: Was::Planned(None),
+            writes: true,
+            ..self
+        }
     }
 
     pub fn focus_handle(&self, cx: &App) -> FocusHandle {
@@ -254,19 +298,30 @@ impl InlineEdit {
 
     fn start(&mut self, instruction: Box<str>, cx: &mut Context<Self>) {
         self.stage = Stage::Working;
+        if self.reading {
+            self.waits = Some(instruction);
+            cx.notify();
+            return;
+        }
         let rules = read_rules(&self.place, Arc::clone(&self.catalog), cx);
         let job = Job {
             place: self.place.clone(),
             catalog: Arc::clone(&self.catalog),
             // Words after a change refine it.
             before: self.current.clone(),
+            writes: self.writes,
             instruction,
         };
+        // A queue handle: what is written is tried on the planner.
+        let tries = self.connection.clone().filter(|_| self.writes);
         self.task = Some(cx.spawn(async move |this, cx| {
             // Its own handle on the catalog.
             let whole = Arc::clone(&job.catalog);
             let rules = super::compared(rules.await, &job.place, whole, cx).await;
-            let stage = rewrite(job, rules, cx).await;
+            let stage = match tries {
+                Some(connection) => tried(job, rules, &connection, cx).await,
+                None => rewrite(&job, rules, cx).await,
+            };
             this.update(cx, |edit, cx| {
                 edit.stage = stage;
                 edit.task = None;
@@ -287,6 +342,8 @@ struct Job {
     place: Place,
     catalog: Arc<Catalog>,
     before: Box<str>,
+    /// `before` is empty, or the model's own.
+    writes: bool,
     instruction: Box<str>,
 }
 
@@ -331,7 +388,8 @@ fn setup(job: &Job, rules: Option<Rules>) -> Result<Setup, (Trouble, Option<Page
             Some(Page::General),
         ));
     }
-    if !rules.privacy.query_text {
+    // Words the person just typed to it aren't their query's text.
+    if !job.writes && !rules.privacy.query_text {
         return Err(refusal(
             "This connection never sends query text to the AI",
             "The statement is what it would edit. Allow query text in Settings › General.",
@@ -381,14 +439,14 @@ fn setup(job: &Job, rules: Option<Rules>) -> Result<Setup, (Trouble, Option<Page
 }
 
 /// Asks the model for the rewritten statement, letting it look tables up.
-async fn rewrite(job: Job, rules: Option<Rules>, cx: &AsyncApp) -> Stage {
+async fn rewrite(job: &Job, rules: Option<Rules>, cx: &AsyncApp) -> Stage {
     let Setup {
         model,
         vendor,
         tools,
         preamble,
         rules,
-    } = match setup(&job, rules) {
+    } = match setup(job, rules) {
         Ok(setup) => setup,
         Err((trouble, settings)) => return Stage::Failed { trouble, settings },
     };
@@ -475,7 +533,63 @@ async fn rewrite(job: Job, rules: Option<Rules>, cx: &AsyncApp) -> Stage {
             None,
         );
     };
-    proposed(&job, &text, spend, model)
+    proposed(job, &text, spend, model)
+}
+
+/// What `rewrite` gives, tried on the planner first where it is a query:
+/// one the server can't plan is put right once, with its own words for
+/// why. Nothing runs.
+async fn tried(job: Job, rules: Option<Rules>, connection: &Connection, cx: &AsyncApp) -> Stage {
+    let stage = rewrite(&job, rules, cx).await;
+    let Stage::Ready {
+        asked,
+        after,
+        spend,
+        ..
+    } = &stage
+    else {
+        return stage;
+    };
+    let dialect = connection.capabilities().dialect;
+    if changes_rows(dialect, after) || changes_structure(dialect, after) {
+        return stage;
+    }
+    let planned = connection.explain(after.clone(), Explain::Plan).await;
+    let Err(why) = planned else {
+        return stage;
+    };
+    let again = Job {
+        place: job.place.clone(),
+        catalog: Arc::clone(&job.catalog),
+        before: after.clone(),
+        writes: true,
+        instruction: format!(
+            "{asked}\n\nThe server can't plan the statement: {why}\nPut it right."
+        )
+        .into(),
+    };
+    let rules = cx.update(|cx| read_rules(&again.place, Arc::clone(&again.catalog), cx));
+    // Its own handle on the catalog.
+    let whole = Arc::clone(&again.catalog);
+    let rules = super::compared(rules.await, &again.place, whole, cx).await;
+    match rewrite(&again, rules, cx).await {
+        Stage::Ready {
+            after,
+            note,
+            spend: more,
+            model,
+            ..
+        } => Stage::Ready {
+            // ↵ on the same words keeps it.
+            asked: job.instruction,
+            after,
+            note,
+            spend: spend.plus(more),
+            model,
+        },
+        // The first, for the person to put right.
+        _ => stage,
+    }
 }
 
 /// `sql` changed as `instruction` asks, for whoever isn't editing it:
@@ -496,9 +610,10 @@ pub(in crate::shell) fn rewritten<V: 'static>(
             place,
             catalog,
             before: sql,
+            writes: false,
             instruction,
         };
-        match rewrite(job, rules, &cx).await {
+        match rewrite(&job, rules, &cx).await {
             Stage::Ready { after, .. } => Ok(after),
             Stage::Failed { trouble, .. } => {
                 Err(
@@ -507,6 +622,7 @@ pub(in crate::shell) fn rewritten<V: 'static>(
                         .to_owned(),
                 )
             }
+            Stage::Said(words) => Err(words.into()),
             Stage::Unchanged(_) | Stage::Asking | Stage::Working => {
                 Err("The AI found no other way to write it.".to_owned())
             }
@@ -531,15 +647,11 @@ fn proposed(job: &Job, text: &str, spend: Spend, model: Box<str>) -> Stage {
         .collect::<Vec<_>>()
         .join(" ");
     let Some(sql) = sql else {
-        return failed(
-            if note.is_empty() {
-                "No SQL came back"
-            } else {
-                &note
-            },
-            "",
-            None,
-        );
+        return if note.is_empty() {
+            failed("No SQL came back", "", None)
+        } else {
+            Stage::Said(note.into())
+        };
     };
     if same_statement(&job.before, sql) {
         return Stage::Unchanged(note.into());
@@ -614,7 +726,7 @@ impl Render for InlineEdit {
                             .flex()
                             .items_center()
                             .gap(px(S2))
-                            .child(icon(Icon::Sparkle, ICON_SMALL, palette.muted))
+                            .child(icon(Icon::Chat, ICON_SMALL, palette.muted))
                             .child(div().flex_1().min_w_0().child(self.field.clone())),
                     )
                     .child(self.status(palette, cx)),
@@ -623,6 +735,26 @@ impl Render for InlineEdit {
 }
 
 impl InlineEdit {
+    /// Before anything is asked: common changes, and what is sent.
+    fn asking(&self, row: Div, quiet: Div, palette: &Palette, cx: &Context<Self>) -> Div {
+        // Nothing to change yet where a new one is written.
+        let common = if self.writes { &[][..] } else { &COMMON[..] };
+        let sent = if self.writes {
+            "Nothing runs. Sent: your words and the catalog."
+        } else {
+            "Nothing runs. Sent: the statement and the catalog."
+        };
+        row.children(common.iter().enumerate().map(|(at, words)| {
+            Button::new(("edit-common", at), *words)
+                .kind(Kind::Secondary)
+                .small()
+                .render(palette)
+                .on_click(cx.listener(move |edit, _, _, cx| edit.ask(words, false, cx)))
+        }))
+        .child(quiet.child(sent))
+        .child(hint("↵ ask · esc close", palette))
+    }
+
     /// The bar's second line: what it does, how it is going, or what came
     /// back, with Keep and Undo.
     fn status(&self, palette: &Palette, cx: &Context<Self>) -> Div {
@@ -634,18 +766,13 @@ impl InlineEdit {
             .text_color(rgb(palette.muted));
         let row = div().h(px(22.)).flex().items_center().gap(px(S2));
         match &self.stage {
-            Stage::Asking => row
-                .children(COMMON.iter().enumerate().map(|(at, words)| {
-                    Button::new(("edit-common", at), *words)
-                        .kind(Kind::Secondary)
-                        .small()
-                        .render(palette)
-                        .on_click(cx.listener(move |edit, _, _, cx| edit.ask(words, false, cx)))
-                }))
-                .child(quiet.child("Nothing runs. Sent: the statement and the catalog."))
-                .child(hint("↵ ask · esc close", palette)),
+            Stage::Asking => self.asking(row, quiet, palette, cx),
             Stage::Working => row
-                .child(quiet.child("Rewriting…"))
+                .child(quiet.child(if self.writes {
+                    "Writing…"
+                } else {
+                    "Rewriting…"
+                }))
                 .child(hint("esc close", palette)),
             Stage::Failed { trouble, settings } => {
                 let said = super::headline(trouble.cause).unwrap_or(&trouble.said);
@@ -682,6 +809,7 @@ impl InlineEdit {
                             })
                     }))
             }
+            Stage::Said(words) => said(words, row, palette),
             Stage::Unchanged(note) => row
                 .child(quiet.child(if note.is_empty() {
                     "No change: the statement already does that. Say what should be different."
@@ -729,6 +857,22 @@ impl InlineEdit {
                 ),
         }
     }
+}
+
+/// What the model asks back, or why it wrote nothing.
+fn said(words: &str, row: Div, palette: &Palette) -> Div {
+    row.child(
+        div()
+            .id("edit-said")
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .small()
+            // The bar has one line; the whole of it on hover.
+            .tooltip(tip(words.to_owned(), None))
+            .child(words.to_owned()),
+    )
+    .child(hint("↵ ask again · esc close", palette))
 }
 
 /// Keys, quietly, at the end of the bar.

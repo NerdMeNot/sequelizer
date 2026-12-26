@@ -1,3 +1,5 @@
+<img src="crates/sequelizer/assets/brand/icon.svg" width="96" alt="">
+
 # Sequelizer
 
 A native database client, built with [GPUI](https://www.gpui.rs). The goal:
@@ -24,6 +26,7 @@ pinned in `rust-toolchain.toml`; rustup installs it on first use.
 ```sh
 cargo run -p sequelizer            # the app
 cargo run --release -p sequelizer  # as shipped: fat LTO, stripped, panic=abort
+scripts/bundle.sh                  # target/Sequelizer.app, with its icon, from a release build
 ```
 
 ## The checks

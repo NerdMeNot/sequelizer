@@ -789,6 +789,11 @@ impl Assistant {
         cx.notify();
     }
 
+    /// Whether the database's tables are still being read.
+    pub const fn reads_tables(&self) -> bool {
+        matches!(self.tables, Tables::Reading)
+    }
+
     /// As before the tables were read; what they were, to hand back.
     #[cfg(all(test, feature = "server-tests"))]
     pub fn unread_tables(&mut self) -> Arc<Catalog> {

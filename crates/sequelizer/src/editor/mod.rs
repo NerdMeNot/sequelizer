@@ -408,6 +408,17 @@ impl SqlEditor {
         }
     }
 
+    /// The statement under the newest cursor where it is plain words, not
+    /// SQL. Asked as the tab is drawn, so a long text isn't looked at.
+    pub fn sentence(&self) -> Option<Range<usize>> {
+        const LONGEST: usize = 16 * 1024;
+        if self.proposal.is_some() || self.editor.text().len() > LONGEST {
+            return None;
+        }
+        self.statement()
+            .filter(|range| sequelizer_sql::is_words(self.slice(range.clone())))
+    }
+
     /// Where a new statement goes: the newest cursor, as an empty range.
     pub fn at_cursor(&self) -> Range<usize> {
         let head = self.editor.newest().head;

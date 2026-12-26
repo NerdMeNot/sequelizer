@@ -1,4 +1,4 @@
-//! Settings › Licences: the notices of everything the app ships that others
+//! Settings › About: the app's own mark and version, and the notices of everything the app ships that others
 //! made: the fonts, the icons and every open-source crate compiled in, each
 //! by name with its licence, searched, and pressed to be read.
 //!
@@ -21,7 +21,7 @@ use crate::settings::{WIDE, sheet, title};
 use crate::theme::size::{CARD_ROW, PAGE, S2, S3, S4};
 use crate::theme::ty::{LH_SMALL, Type as _};
 use crate::theme::{self, Palette};
-use crate::ui::{Button, Kind};
+use crate::ui::{Button, Kind, mark};
 
 /// The notices of this platform's build, as `scripts/licences.py` wrote them.
 #[cfg(not(windows))]
@@ -280,6 +280,7 @@ impl Render for Licences {
             .track_scroll(&self.scroll);
             let said = "The open source Sequelizer is built with. Press one to read its notice.";
             return page
+                .child(about(palette))
                 .child(title(palette, "Licences", said))
                 // An entity handle is a cheap reference.
                 .child(div().w(px(LIST_SEARCH)).child(self.search.clone()))
@@ -323,6 +324,23 @@ impl Render for Licences {
                 .child(list.size_full()),
         )
     }
+}
+
+/// The app itself: its mark, name and version.
+fn about(palette: &Palette) -> Div {
+    div()
+        .pt(px(S4))
+        .flex()
+        .items_center()
+        .gap(px(S3))
+        .child(mark(48., palette))
+        .child(
+            div().child(div().title().child("Sequelizer")).child(
+                div()
+                    .text_color(rgb(palette.muted))
+                    .child(concat!("Version ", env!("CARGO_PKG_VERSION"))),
+            ),
+        )
 }
 
 /// The search's width: a crate's name is short.

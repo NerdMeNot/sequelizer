@@ -1091,15 +1091,23 @@ impl Shell {
         });
         let results = new_grid(cx);
         results.update(cx, |results, _| results.offer_fix(ai));
-        let run = cx.subscribe(
+        let run = cx.subscribe_in(
             &editor,
-            move |shell, editor, event: &EditorEvent, cx| match event {
-                EditorEvent::Run(range) => {
-                    shell.run(number, &editor, std::slice::from_ref(range), cx);
+            window,
+            move |shell, editor, event: &EditorEvent, window, cx| match event {
+                // Plain words are written as SQL in their place.
+                EditorEvent::Run(_) if shell.writes_here(editor, cx) => {
+                    // The bar open already is writing them.
+                    if shell.editing.is_none() {
+                        shell.edit_with_ai(window, cx);
+                    }
                 }
-                EditorEvent::RunAll(ranges) => shell.run(number, &editor, ranges, cx),
+                EditorEvent::Run(range) => {
+                    shell.run(number, editor, std::slice::from_ref(range), cx);
+                }
+                EditorEvent::RunAll(ranges) => shell.run(number, editor, ranges, cx),
                 EditorEvent::Explain(range, how) => {
-                    shell.explain(number, &editor, range.clone(), *how, cx);
+                    shell.explain(number, editor, range.clone(), *how, cx);
                 }
                 EditorEvent::Edited => {
                     if let Some(tab) = shell.tabs.iter_mut().find(|tab| tab.number == number) {
@@ -1435,6 +1443,7 @@ impl Shell {
                             shell.assistant.update(cx, |assistant, cx| {
                                 assistant.catalog_failed(&error.to_string(), cx);
                             });
+                            shell.tables_read(cx);
                         })
                         .ok();
                     return;
@@ -1473,6 +1482,7 @@ impl Shell {
                     shell.assistant.update(cx, |assistant, cx| {
                         assistant.set_catalog(Arc::clone(&catalog), cx);
                     });
+                    shell.tables_read(cx);
                     if let Some(meaning) = &shell.meaning {
                         meaning
                             .view
@@ -4281,10 +4291,24 @@ impl Shell {
             .update(cx, |assistant, cx| assistant.ask(question, cx));
     }
 
-    /// The inline edit over tab `number`'s editor, if one is open.
+    /// The inline edit open goes on with the tables just read.
+    fn tables_read(&self, cx: &mut Context<Self>) {
+        if let Some((_, edit, _)) = &self.editing {
+            let catalog = self.assistant.read(cx).catalog();
+            edit.update(cx, |edit, cx| edit.tables_read(catalog, cx));
+        }
+    }
+
+    /// Whether what stands where a statement goes in `editor` is plain
+    /// words, which ⌘↵ writes as SQL there.
+    fn writes_here(&self, editor: &Entity<SqlEditor>, cx: &App) -> bool {
+        self.ai_on(cx) && editor.read(cx).sentence().is_some()
+    }
+
     /// ⇧⌘I: opens the inline edit above the statement under the cursor,
     /// or the selection. Again, or on a tab without SQL, closes it,
-    /// undoing a change it shows.
+    /// undoing a change it shows. Where plain words stand, it asks for
+    /// them at once; where nothing does, it writes a new statement.
     fn edit_with_ai(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.ai_on(cx) {
             return;
@@ -4298,15 +4322,17 @@ impl Shell {
         };
         let (number, editor) = (tab.number, Entity::clone(&tab.editor));
         // No statement there: the bar writes a new one at the cursor.
-        let range = {
+        let (range, words) = {
             let editor = editor.read(cx);
-            editor.statement().unwrap_or_else(|| editor.at_cursor())
+            let words = editor.sentence().is_some();
+            let range = editor.statement().unwrap_or_else(|| editor.at_cursor());
+            (range, words)
         };
         let assistant = self.assistant.read(cx);
         let Some(place) = assistant.place().cloned() else {
             return;
         };
-        let catalog = assistant.catalog();
+        let (catalog, reading) = (assistant.catalog(), assistant.reads_tables());
         // The statement's text, kept to check it hasn't changed when the
         // change is shown.
         let before = editor.read(cx).slice(range.clone()).to_owned();
@@ -4314,7 +4340,14 @@ impl Shell {
         // A queue handle: the bar plans each change on it.
         let connection = self.link.connection().cloned();
         let edit = cx.new(|cx| {
-            InlineEdit::new(place, catalog, range, &before, window, cx).with_connection(connection)
+            let edit = InlineEdit::new(place, catalog, range, &before, window, cx)
+                .with_connection(connection)
+                .while_reading(reading);
+            if words || before.trim().is_empty() {
+                edit.writing(cx)
+            } else {
+                edit
+            }
         });
         let events = cx.subscribe_in(
             &edit,
@@ -4342,6 +4375,9 @@ impl Shell {
             editor.open_room(start, assistant::edit::ROOM_ROWS, edit.clone().into(), cx);
         });
         edit.read(cx).focus_handle(cx).focus(window, cx);
+        if words {
+            edit.update(cx, |edit, cx| edit.ask(before.trim(), false, cx));
+        }
         self.editing = Some((number, edit, events));
         cx.notify();
     }

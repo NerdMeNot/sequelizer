@@ -21,6 +21,7 @@ mod questions;
 mod reader;
 mod reshape;
 mod why;
+mod words;
 
 use super::sections::Section;
 use super::{ObjectTab, Shell, ShowDatabase};

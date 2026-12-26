@@ -20,7 +20,7 @@ use crate::local::Local;
 use crate::theme::size::{HAIR, RADIUS, RADIUS_LARGE, S1, S2, S3, S4, TITLE_BAR};
 use crate::theme::ty::Type;
 use crate::theme::{self, Palette};
-use crate::ui::{icon, icon_button, tip};
+use crate::ui::{icon, icon_button, mark, tip};
 use crate::windows::{self, Opening, Then};
 
 mod file;
@@ -523,7 +523,14 @@ impl Connections {
             .text_color(rgb(palette.title_text))
             // The traffic lights, which the system draws, are on the left.
             .child(div().flex_1())
-            .child(div().medium().child("Sequelizer"))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(S2))
+                    .child(mark(16., palette))
+                    .child(div().medium().child("Sequelizer")),
+            )
             .child(
                 div().flex_1().flex().justify_end().child(
                     icon_button("look", look, palette.muted, palette)

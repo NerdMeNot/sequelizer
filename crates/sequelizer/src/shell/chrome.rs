@@ -122,7 +122,7 @@ impl Shell {
                             .bg(rgb(palette.work))
                             .child(tab.editor.clone())
                             .when(tab.editor.read(cx).is_blank(), |d| {
-                                d.child(blank_query(palette))
+                                d.child(blank_query(self.ai_on(cx), palette))
                             }),
                     )
                     .child(self.run_bar(tab, palette, cx))

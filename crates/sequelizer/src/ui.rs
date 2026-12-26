@@ -27,6 +27,18 @@ pub fn icon(icon: Icon, size: f32, color: u32) -> Svg {
         .text_color(rgb(color))
 }
 
+/// Sequelizer's mark, `height` points high, in the app's own green.
+pub fn mark(height: f32, palette: &Palette) -> Svg {
+    /// The bird is taller than it is wide.
+    const WIDE: f32 = 701.3 / 821.6;
+    svg()
+        .path(crate::assets::mark(height))
+        .h(px(height))
+        .w(px(height * WIDE))
+        .flex_none()
+        .text_color(rgb(palette.accent))
+}
+
 /// What a button does, which decides how loud it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {

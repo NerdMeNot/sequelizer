@@ -53,6 +53,121 @@ pub fn is_sql(dialect: Dialect, text: &str, catalog: &Catalog, search_path: &[&s
         || (kw(0, "values") && mark(1, "("))
 }
 
+/// Whether `text` is plain words asking for something ("refunds per month
+/// by reason"), and nothing a server could run or that was meant for one:
+/// where in doubt it is SQL, which the server then speaks for.
+#[must_use]
+pub fn is_words(text: &str) -> bool {
+    // What any engine here starts a statement with, but for `show`.
+    const STARTS: [&str; 54] = [
+        "abort",
+        "alter",
+        "analyze",
+        "attach",
+        "begin",
+        "call",
+        "checkpoint",
+        "close",
+        "cluster",
+        "comment",
+        "commit",
+        "copy",
+        "create",
+        "deallocate",
+        "declare",
+        "delete",
+        "describe",
+        "detach",
+        "discard",
+        "do",
+        "drop",
+        "end",
+        "execute",
+        "explain",
+        "export",
+        "fetch",
+        "from",
+        "grant",
+        "import",
+        "insert",
+        "install",
+        "listen",
+        "load",
+        "lock",
+        "merge",
+        "move",
+        "notify",
+        "pivot",
+        "pragma",
+        "prepare",
+        "reassign",
+        "refresh",
+        "reindex",
+        "release",
+        "reset",
+        "revoke",
+        "rollback",
+        "savepoint",
+        "select",
+        "set",
+        "summarize",
+        "truncate",
+        "update",
+        "with",
+    ];
+    const ALSO: [&str; 7] = [
+        "start", "table", "unlisten", "unpivot", "use", "vacuum", "values",
+    ];
+    // `SHOW transaction isolation level`, `SHOW tables from …`.
+    const SHOWN: [&str; 8] = [
+        "columns",
+        "create",
+        "databases",
+        "schemas",
+        "session",
+        "tables",
+        "time",
+        "transaction",
+    ];
+    let plain =
+        |c: char| c.is_alphanumeric() || c.is_whitespace() || ",.'’“”\"-–?!:%$£€&/<>_+".contains(c);
+    if !text.chars().all(plain) || text.contains("::") || text.trim_start().starts_with("--") {
+        return false;
+    }
+    let mut words = text.split_whitespace();
+    let Some(first) = words.next().map(str::to_lowercase) else {
+        return false;
+    };
+    let second = words.next().unwrap_or_default().to_lowercase();
+    if words.next().is_none() {
+        return false;
+    }
+    let starts = || STARTS.iter().chain(&ALSO);
+    if first == "show" {
+        return !SHOWN.contains(&&*second);
+    }
+    // `slect`, `updaet`: SQL with a slip in it.
+    !starts().any(|word| *word == first || (word.len() > 4 && is_slip(&first, word)))
+}
+
+/// Whether `typed` is `word` with one letter more, less, or another, or
+/// with its letters in another order.
+fn is_slip(typed: &str, word: &str) -> bool {
+    let (a, b): (Vec<char>, Vec<char>) = (typed.chars().collect(), word.chars().collect());
+    let same = |x: &mut dyn Iterator<Item = &char>, y: &mut dyn Iterator<Item = &char>| {
+        x.zip(y).take_while(|(x, y)| x == y).count()
+    };
+    let start = same(&mut a.iter(), &mut b.iter());
+    let end = same(&mut a.iter().rev(), &mut b.iter().rev());
+    let longest = a.len().max(b.len());
+    let one = a.len().abs_diff(b.len()) <= 1 && start + end + 1 >= longest;
+    let sorted = |mut letters: Vec<char>| {
+        letters.sort_unstable();
+        letters
+    };
+    one || sorted(a) == sorted(b)
+}
+
 /// `sql` as it may be told to a model: each value written `:v1`, `:v2`…,
 /// its comments left out. The numbers that say which column or how many
 /// rows (`GROUP BY 1`, `LIMIT 10`) stay: they are the query's shape.
@@ -147,6 +262,43 @@ mod tests {
 
     fn shop() -> Catalog {
         Catalog::new(vec![Table::new(Name::new("sales", "refunds"), Vec::new())])
+    }
+
+    #[test]
+    fn words_are_told_from_anything_meant_for_the_server() {
+        for text in [
+            "refunds per month by reason",
+            "top 10 customers, last month's only",
+            "show me the largest refunds",
+            "how many orders are unpaid?",
+            "List orders over £100",
+            "customers who never came back\n",
+        ] {
+            assert!(is_words(text), "{text}");
+        }
+        for text in [
+            "",
+            "orders",
+            "sales orders",
+            "select the best customers",
+            "slect id from orders",
+            "SELCT id FROM orders",
+            "selet id from orders",
+            "vacuum full orders",
+            "show transaction isolation level",
+            "show time zone",
+            "show tables from memory",
+            "SHOW server_version",
+            "refresh materialized view sales",
+            "count(*) from orders",
+            "a = b and c",
+            "BEGIN; refunds per month",
+            "-- refunds per month",
+            "set search_path to sales",
+            "reindex table orders",
+        ] {
+            assert!(!is_words(text), "{text}");
+        }
     }
 
     #[test]

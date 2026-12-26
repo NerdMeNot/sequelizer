@@ -617,9 +617,10 @@ impl TableMeaning {
         palette: &Palette,
         cx: &Context<Self>,
     ) -> Option<gpui::Stateful<Div>> {
-        let (table, used, _) = self.owner.read(cx).used_here(&self.name)?;
+        let owner = self.owner.read(cx);
+        let (table, used, _) = owner.used_here(&self.name)?;
         let comments = meaning::comments(table, &used);
-        if comments.is_empty() {
+        if comments.is_empty() || !owner.place.comments {
             return None;
         }
         Some(

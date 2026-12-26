@@ -19,3 +19,14 @@ pub struct Wrote {
     pub write: Write,
     pub rows: u64,
 }
+
+/// What to do with a write once it is checked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Finish {
+    PlanOnly,
+    Rollback,
+    /// With the rows its trial changed, if it was tried: a run that would
+    /// change another number is rolled back and refused, since the person
+    /// approved what the trial showed.
+    Commit(Option<u64>),
+}

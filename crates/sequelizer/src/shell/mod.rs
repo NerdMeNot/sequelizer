@@ -2111,6 +2111,7 @@ impl Shell {
             // The place's own copy.
             environment: self.environment().cloned(),
             dialect: connection.capabilities().dialect,
+            comments: connection.capabilities().comments,
         }
     }
 

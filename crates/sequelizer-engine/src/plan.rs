@@ -149,6 +149,9 @@ impl Effect {
     }
 }
 
+/// How a driver says a step reads all of a table.
+const EVERY_ROW: &str = "every row";
+
 /// A step's row estimate is "off" past this factor either way.
 const MISJUDGED: f64 = 10.0;
 
@@ -162,6 +165,9 @@ impl Plan {
     /// a sentence.
     #[must_use]
     pub fn headline(&self) -> String {
+        if !self.is_weighed() {
+            return self.reads_said();
+        }
         let is = match self.kind {
             PlanKind::Analyzed => "is",
             PlanKind::Estimated | PlanKind::Generic => "would be",
@@ -177,11 +183,51 @@ impl Plan {
         }
     }
 
-    /// The rows the whole plan expects, and its cost: none without steps. A write's top step
-    /// returns no rows: the rows it changes are its input's.
+    /// Whether the engine says what each step took, or would cost. Some
+    /// only say which steps there are, and time the whole.
+    #[must_use]
+    pub fn is_weighed(&self) -> bool {
+        match self.kind {
+            PlanKind::Analyzed => {
+                self.steps.len() < 2 || self.steps.iter().skip(1).any(|s| s.actual.is_some())
+            }
+            PlanKind::Estimated | PlanKind::Generic => self
+                .steps
+                .iter()
+                .any(|s| s.cost > 0.0 || s.estimated_rows > 0.0),
+        }
+    }
+
+    /// What it reads, for a plan whose steps weren't weighed.
+    fn reads_said(&self) -> String {
+        let read = |step: &&Step| step.plain.how.is_some();
+        let whole: Vec<&str> = self
+            .steps
+            .iter()
+            .filter(|step| {
+                let how = step.plain.how.as_deref();
+                how.is_some_and(|how| how.starts_with(EVERY_ROW))
+            })
+            .map(|step| step.plain.does.trim_start_matches("Read "))
+            .collect();
+        match whole.as_slice() {
+            [] if self.steps.iter().any(|step| read(&step)) => {
+                "It looks up only the rows it needs".to_owned()
+            }
+            [] => "It reads no table".to_owned(),
+            whole => format!("It goes through every row of {}", whole.join(" and ")),
+        }
+    }
+
+    /// The rows the whole plan expects, and its cost: none without steps,
+    /// or where the engine expects nothing. A write's top step returns no
+    /// rows: the rows it changes are its input's.
     #[must_use]
     pub fn reach(&self) -> Option<(f64, f64)> {
         let top = self.steps.first()?;
+        if self.kind != PlanKind::Analyzed && !self.is_weighed() {
+            return None;
+        }
         let rows = if self.writes {
             self.children(0)
                 .next()
@@ -371,6 +417,32 @@ mod tests {
         plan.steps[2].cost = 40.0;
         plan.steps[1].cost = 60.0;
         assert_eq!(plan.headline(), "No one step takes most of it");
+    }
+
+    #[test]
+    fn a_plan_with_no_figures_says_what_it_reads() {
+        let reads = |does: &str, how: Option<&str>| {
+            let mut read = step(1, "scan", 0.0, None);
+            read.estimated_rows = 0.0;
+            read.plain.does = does.into();
+            read.plain.how = how.map(Into::into);
+            read
+        };
+        let mut plan = slow();
+        plan.kind = PlanKind::Estimated;
+        plan.steps = vec![
+            reads("Give the rows", None),
+            reads("Read orders", Some("every row")),
+            reads("Look up c", Some("by its key")),
+        ];
+        assert!(!plan.is_weighed());
+        assert_eq!(plan.headline(), "It goes through every row of orders");
+        assert_eq!(plan.reach(), None);
+        plan.steps.remove(1);
+        assert_eq!(plan.headline(), "It looks up only the rows it needs");
+        plan.steps.remove(1);
+        assert_eq!(plan.headline(), "It reads no table");
+        assert!(slow().is_weighed());
     }
 
     #[test]

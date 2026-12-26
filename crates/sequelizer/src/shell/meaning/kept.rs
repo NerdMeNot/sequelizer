@@ -35,6 +35,8 @@ pub struct Place {
     pub environment: Option<Environment>,
     /// The engine's SQL, for learning from the person's statements.
     pub dialect: Dialect,
+    /// The database can keep what is said of a table as its comment.
+    pub comments: bool,
 }
 
 impl Place {

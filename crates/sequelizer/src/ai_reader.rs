@@ -10,12 +10,13 @@
 use std::future::Future;
 
 use sequelizer_engine::result::{Limits, Rows};
-use sequelizer_engine::{AiAccess, AiScope, Marked, Personal};
-use sequelizer_lake::{AiLake, Reading};
+use sequelizer_engine::{AiAccess, AiScope, Engine, Marked, Personal};
+use sequelizer_lake::AiLake;
 use sequelizer_pg::Server;
+use sequelizer_sqlite::AiSqlite;
 use tokio::sync::{mpsc, oneshot};
 
-use crate::db::embedded::Session;
+use crate::db::embedded::{Canceller, Session};
 use crate::db::{self, Credentials, Error, Target};
 use crate::io::Io;
 
@@ -60,7 +61,7 @@ impl AiReader {
         let task = io.spawn(async move {
             let (requests, queue) = mpsc::channel(2);
             if target.is_embedded() {
-                open_lake(target, credentials, queue).await?;
+                open_inside(target, credentials, queue).await?;
                 return Ok(Self { requests });
             }
             let held = db::connect(&target, credentials).await?;
@@ -194,9 +195,72 @@ async fn serve(mut held: Server, mut queue: mpsc::Receiver<Request>) {
     }
 }
 
-/// Opens the AI's own session on the lake or file, on a thread of its own, which
-/// then answers `queue` until the handle drops.
-async fn open_lake(
+/// What limits one read, whichever engine makes it.
+struct Reading {
+    access: AiAccess,
+    scope: AiScope,
+    limits: Limits,
+    personal: (Personal, Marked),
+}
+
+/// The AI's session with an engine inside this program.
+trait Inside: Sized {
+    fn canceller(&self) -> Canceller;
+    /// It reads from a copy that has fallen behind: open it again.
+    fn is_old(&self) -> Result<bool, Error>;
+    fn read(&self, sql: &str, reading: Reading) -> Result<Rows, Error>;
+    fn plan(&self, sql: &str, reading: Reading, timed: bool) -> Result<Box<[Box<str>]>, Error>;
+}
+
+macro_rules! inside {
+    ($session:ty, $driver:ident, $canceller:path, $is_old:expr) => {
+        impl Inside for $session {
+            fn canceller(&self) -> Canceller {
+                $canceller(Self::canceller(self))
+            }
+
+            fn is_old(&self) -> Result<bool, Error> {
+                $is_old(self)
+            }
+
+            fn read(&self, sql: &str, reading: Reading) -> Result<Rows, Error> {
+                Ok(Self::read(self, sql, &reading.into())?)
+            }
+
+            fn plan(
+                &self,
+                sql: &str,
+                reading: Reading,
+                timed: bool,
+            ) -> Result<Box<[Box<str>]>, Error> {
+                Ok(Self::plan(self, sql, &reading.into(), timed)?)
+            }
+        }
+
+        impl From<Reading> for $driver::Reading {
+            fn from(reading: Reading) -> Self {
+                Self {
+                    access: reading.access,
+                    scope: reading.scope,
+                    limits: reading.limits,
+                    personal: reading.personal,
+                }
+            }
+        }
+    };
+}
+
+inside!(AiLake, sequelizer_lake, Canceller::Lake, |lake: &Self| Ok(
+    lake.is_old()?
+));
+// It reads the file itself, as it is now.
+inside!(AiSqlite, sequelizer_sqlite, Canceller::Sqlite, |_| Ok(
+    false
+));
+
+/// Opens the AI's own session on the lake or file, on a thread of its own,
+/// which then answers `queue` until the handle drops.
+async fn open_inside(
     target: Target,
     credentials: Credentials,
     queue: mpsc::Receiver<Request>,
@@ -204,43 +268,57 @@ async fn open_lake(
     let read = db::Read::of(&target, credentials).await?;
     let (reply, opened) = oneshot::channel();
     std::thread::Builder::new()
-        .name("lake (AI)".to_owned())
-        .spawn(move || {
-            let open = || match (&target.file, &target.lake) {
-                (Some(file), _) => Ok(AiLake::open_file(&file.path)?),
-                (None, Some(lake)) => {
-                    db::lake::at(&target, lake, &read, |at| Ok(AiLake::open(at)?))
-                }
-                (None, None) => Err(gone()),
-            };
-            // Outlives the lake: closing it is inside the engine too.
-            let session = Session::new();
-            match open() {
-                Ok(held) => {
-                    if reply.send(Ok(())).is_ok() {
-                        serve_lake(held, &open, queue, &session);
-                    }
-                }
-                // Whoever asked may have gone.
-                Err(error) => {
-                    reply.send(Err(error)).ok();
-                }
+        .name(format!("{} (AI)", target.engine().key()))
+        .spawn(move || match (&target.file, &target.lake) {
+            (Some(file), _) if file.engine == Engine::Sqlite => {
+                hold(&|| Ok(AiSqlite::open(&file.path)?), reply, queue);
+            }
+            (Some(file), _) => hold(&|| Ok(AiLake::open_file(&file.path)?), reply, queue),
+            (None, Some(lake)) => hold(
+                &|| db::lake::at(&target, lake, &read, |at| Ok(AiLake::open(at)?)),
+                reply,
+                queue,
+            ),
+            // Whoever asked may have gone.
+            (None, None) => {
+                reply.send(Err(gone())).ok();
             }
         })
         .map_err(Error::here)?;
     opened.await.map_err(|_| gone())?
 }
 
-fn serve_lake(
-    mut held: AiLake,
-    open: &dyn Fn() -> Result<AiLake, Error>,
+/// Opens the session, says how that went, and answers `queue`.
+fn hold<S: Inside>(
+    open: &dyn Fn() -> Result<S, Error>,
+    reply: oneshot::Sender<Result<(), Error>>,
+    queue: mpsc::Receiver<Request>,
+) {
+    // Outlives what is open: closing it is inside the engine too.
+    let session = Session::new();
+    match open() {
+        Ok(held) => {
+            if reply.send(Ok(())).is_ok() {
+                serve_inside(held, open, queue, &session);
+            }
+        }
+        // Whoever asked may have gone.
+        Err(error) => {
+            reply.send(Err(error)).ok();
+        }
+    }
+}
+
+fn serve_inside<S: Inside>(
+    mut held: S,
+    open: &dyn Fn() -> Result<S, Error>,
     mut queue: mpsc::Receiver<Request>,
     session: &Session,
 ) {
     session.stopped_by(held.canceller());
     // A lake in a file is read from a copy of its catalog, taken again
     // once the lake has changed.
-    let current = |held: &mut AiLake| {
+    let current = |held: &mut S| {
         if held.is_old()? {
             *held = open()?;
             session.stopped_by(held.canceller());
@@ -264,7 +342,7 @@ fn serve_lake(
                     limits,
                     personal: (personal, marked),
                 };
-                let read = current(&mut held).and_then(|()| Ok(held.read(&sql, &reading)?));
+                let read = current(&mut held).and_then(|()| held.read(&sql, reading));
                 reply.send(read).ok();
             }
             Request::Timed {
@@ -280,7 +358,7 @@ fn serve_lake(
                     limits: Limits::default(),
                     personal: (personal, marked),
                 };
-                let plan = current(&mut held).and_then(|()| Ok(held.plan(&sql, &reading, true)?));
+                let plan = current(&mut held).and_then(|()| held.plan(&sql, reading, true));
                 reply.send(plan).ok();
             }
             Request::Explain {
@@ -296,7 +374,7 @@ fn serve_lake(
                     limits: Limits::default(),
                     personal: (Personal::Sent, Marked::default()),
                 };
-                let plan = current(&mut held).and_then(|()| Ok(held.plan(&sql, &reading, false)?));
+                let plan = current(&mut held).and_then(|()| held.plan(&sql, reading, false));
                 reply.send(plan).ok();
             }
         }

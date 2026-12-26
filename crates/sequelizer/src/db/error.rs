@@ -9,6 +9,7 @@ use sequelizer_engine::ConnectProblem;
 pub enum Error {
     Pg(sequelizer_pg::Error),
     Lake(sequelizer_lake::Error),
+    Sqlite(sequelizer_sqlite::Error),
     /// Something on this side, in words for the person.
     Here(Box<str>),
 }
@@ -18,6 +19,7 @@ impl fmt::Display for Error {
         match self {
             Self::Pg(error) => error.fmt(f),
             Self::Lake(error) => error.fmt(f),
+            Self::Sqlite(error) => error.fmt(f),
             Self::Here(words) => f.write_str(words),
         }
     }
@@ -28,6 +30,7 @@ impl std::error::Error for Error {
         match self {
             Self::Pg(error) => error.source(),
             Self::Lake(error) => error.source(),
+            Self::Sqlite(error) => error.source(),
             Self::Here(_) => None,
         }
     }
@@ -45,6 +48,12 @@ impl From<sequelizer_lake::Error> for Error {
     }
 }
 
+impl From<sequelizer_sqlite::Error> for Error {
+    fn from(error: sequelizer_sqlite::Error) -> Self {
+        Self::Sqlite(error)
+    }
+}
+
 impl Error {
     /// Something on this side went wrong: a file, the secrets, a task.
     pub fn here(words: impl fmt::Display) -> Self {
@@ -52,8 +61,8 @@ impl Error {
     }
 
     /// The connection was lost, rather than the statement refused or
-    /// failed. A lake has none to lose: `DuckDB` is in this program, and
-    /// reaches its catalog and files again by itself.
+    /// failed. A lake or a file has none to lose: its engine is in this
+    /// program, and reaches what it needs again by itself.
     pub fn lost(&self) -> bool {
         matches!(self, Self::Pg(error) if error.lost())
     }
@@ -63,6 +72,7 @@ impl Error {
         match self {
             Self::Pg(error) => error.sql_state() == Some("57014"),
             Self::Lake(error) => error.interrupted(),
+            Self::Sqlite(error) => error.interrupted(),
             Self::Here(_) => false,
         }
     }
@@ -71,7 +81,7 @@ impl Error {
     pub fn code(&self) -> Option<&str> {
         match self {
             Self::Pg(error) => error.sql_state(),
-            Self::Lake(_) | Self::Here(_) => None,
+            Self::Lake(_) | Self::Sqlite(_) | Self::Here(_) => None,
         }
     }
 
@@ -79,7 +89,7 @@ impl Error {
         match self {
             Self::Pg(error) => error.hint(),
             Self::Lake(error) => error.failure()?.hint.as_deref(),
-            Self::Here(_) => None,
+            Self::Sqlite(_) | Self::Here(_) => None,
         }
     }
 
@@ -93,6 +103,7 @@ impl Error {
                 .chain(std::iter::once(sql.len()))
                 .nth(error.position()?),
             Self::Lake(error) => error.failure()?.at.filter(|at| sql.is_char_boundary(*at)),
+            Self::Sqlite(error) => error.at().filter(|at| sql.is_char_boundary(*at)),
             Self::Here(_) => None,
         }
     }
@@ -106,7 +117,7 @@ impl Error {
     pub fn not_allowed_on(&self) -> Option<&str> {
         match self {
             Self::Pg(error) => error.not_allowed_on(),
-            Self::Lake(_) | Self::Here(_) => None,
+            Self::Lake(_) | Self::Sqlite(_) | Self::Here(_) => None,
         }
     }
 
@@ -115,6 +126,7 @@ impl Error {
         match self {
             Self::Pg(error) => error.connect_problem(),
             Self::Lake(error) => error.connect_problem(),
+            Self::Sqlite(error) => error.connect_problem(),
             Self::Here(_) => ConnectProblem::Other,
         }
     }
@@ -123,7 +135,7 @@ impl Error {
     pub fn unknown_host_key(&self) -> Option<&str> {
         match self {
             Self::Pg(error) => error.unknown_host_key(),
-            Self::Lake(_) | Self::Here(_) => None,
+            Self::Lake(_) | Self::Sqlite(_) | Self::Here(_) => None,
         }
     }
 }

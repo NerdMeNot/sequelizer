@@ -37,6 +37,7 @@ pub use sequelizer_pg::owner::Owner;
 
 pub(crate) mod embedded;
 mod error;
+mod inside;
 pub(crate) mod lake;
 
 pub use error::Error;
@@ -330,6 +331,7 @@ impl TlsCopies {
 pub enum WholeRows {
     Pg(sequelizer_pg::whole::WholeRows),
     Lake(sequelizer_lake::WholeRows),
+    Sqlite(sequelizer_sqlite::WholeRows),
 }
 
 impl From<sequelizer_pg::whole::WholeRows> for WholeRows {
@@ -344,21 +346,31 @@ impl From<sequelizer_lake::WholeRows> for WholeRows {
     }
 }
 
+impl From<sequelizer_sqlite::WholeRows> for WholeRows {
+    fn from(rows: sequelizer_sqlite::WholeRows) -> Self {
+        Self::Sqlite(rows)
+    }
+}
+
 impl WholeRows {
-    pub const fn len(&self) -> usize {
+    pub fn len(&self) -> usize {
         match self {
             Self::Pg(rows) => rows.len(),
             Self::Lake(rows) => rows.len(),
+            Self::Sqlite(rows) => rows.len(),
         }
     }
 
     /// Each row's values in order; `None` is NULL.
     pub fn rows(&self) -> impl Iterator<Item = Vec<Option<&str>>> {
-        let (pg, lake) = match self {
-            Self::Pg(rows) => (Some(rows.rows()), None),
-            Self::Lake(rows) => (None, Some(rows.rows())),
+        let (pg, lake, sqlite) = match self {
+            Self::Pg(rows) => (Some(rows.rows()), None, None),
+            Self::Lake(rows) => (None, Some(rows.rows()), None),
+            Self::Sqlite(rows) => (None, None, Some(rows.rows())),
         };
-        pg.into_iter().flatten().chain(lake.into_iter().flatten())
+        let inside = lake.into_iter().flatten();
+        let inside = inside.chain(sqlite.into_iter().flatten());
+        pg.into_iter().flatten().chain(inside)
     }
 }
 
@@ -592,7 +604,10 @@ impl ObjectRead {
             Dialect::DuckDb => {
                 sequelizer_lake::table::replace_view(&self.schema, &self.name, definition)
             }
-            Dialect::Postgres | Dialect::Sqlite => {
+            Dialect::Sqlite => {
+                sequelizer_sqlite::table::replace_view(&self.schema, &self.name, definition)
+            }
+            Dialect::Postgres => {
                 sequelizer_pg::ddl::replace_view(&self.schema, &self.name, definition)
             }
         }
@@ -650,7 +665,8 @@ impl ObjectRead {
 pub fn json_path(dialect: Dialect, column: &str, path: &[sequelizer_engine::json::Step]) -> String {
     match dialect {
         Dialect::DuckDb => sequelizer_lake::table::json_path(column, path),
-        Dialect::Postgres | Dialect::Sqlite => sequelizer_pg::keyset::json_path(column, path),
+        Dialect::Sqlite => sequelizer_sqlite::table::json_path(column, path),
+        Dialect::Postgres => sequelizer_pg::keyset::json_path(column, path),
     }
 }
 
@@ -659,7 +675,8 @@ pub fn json_path(dialect: Dialect, column: &str, path: &[sequelizer_engine::json
 pub const fn type_for(dialect: Dialect, kind: import::Kind) -> &'static str {
     match dialect {
         Dialect::DuckDb => sequelizer_lake::import::type_for(kind),
-        Dialect::Postgres | Dialect::Sqlite => sequelizer_pg::import::type_for(kind),
+        Dialect::Sqlite => sequelizer_sqlite::import::type_for(kind),
+        Dialect::Postgres => sequelizer_pg::import::type_for(kind),
     }
 }
 
@@ -667,7 +684,8 @@ pub const fn type_for(dialect: Dialect, kind: import::Kind) -> &'static str {
 pub fn may_hold(dialect: Dialect, type_name: &str, kind: import::Kind) -> bool {
     match dialect {
         Dialect::DuckDb => sequelizer_lake::import::may_hold(type_name, kind),
-        Dialect::Postgres | Dialect::Sqlite => sequelizer_pg::import::may_hold(type_name, kind),
+        Dialect::Sqlite => sequelizer_sqlite::import::may_hold(type_name, kind),
+        Dialect::Postgres => sequelizer_pg::import::may_hold(type_name, kind),
     }
 }
 
@@ -722,6 +740,7 @@ pub struct TableRead {
 pub enum Shape {
     Pg(Box<sequelizer_pg::table::Table>),
     Lake(Box<sequelizer_lake::table::Table>),
+    Sqlite(Box<sequelizer_sqlite::table::Table>),
 }
 
 impl TableRead {
@@ -730,6 +749,7 @@ impl TableRead {
         match self.table {
             Shape::Pg(_) => Dialect::Postgres,
             Shape::Lake(_) => Dialect::DuckDb,
+            Shape::Sqlite(_) => Dialect::Sqlite,
         }
     }
 
@@ -737,6 +757,7 @@ impl TableRead {
         match &self.table {
             Shape::Pg(table) => &table.details,
             Shape::Lake(table) => &table.details,
+            Shape::Sqlite(table) => &table.details,
         }
     }
 
@@ -749,6 +770,7 @@ impl TableRead {
             Shape::Lake(table) => {
                 sequelizer_lake::table::table_ddl(&self.schema, &self.name, table, options)
             }
+            Shape::Sqlite(table) => sequelizer_sqlite::table::table_ddl(table, options),
         }
     }
 
@@ -783,6 +805,15 @@ impl TableRead {
                 };
                 sequelizer_lake::table::statements(&target, edits).map_err(Error::from)
             }
+            Shape::Sqlite(table) => {
+                let target = sequelizer_sqlite::table::Target {
+                    key: table.key.as_ref()?,
+                    schema: &self.schema,
+                    table: &self.name,
+                    types: &types,
+                };
+                sequelizer_sqlite::table::statements(&target, edits).map_err(Error::from)
+            }
         })
     }
 
@@ -798,7 +829,10 @@ impl TableRead {
 
     /// The statement that drops one of its indexes, for the person to run.
     pub fn drop_index(&self, index: &str) -> String {
-        sequelizer_pg::ddl::drop_index(&self.schema, index)
+        match self.table {
+            Shape::Sqlite(_) => sequelizer_sqlite::table::drop_index(&self.schema, index),
+            Shape::Pg(_) | Shape::Lake(_) => sequelizer_pg::ddl::drop_index(&self.schema, index),
+        }
     }
 
     /// The columns this login may read, by name.
@@ -854,6 +888,7 @@ impl TableRead {
             }
             // A lake's or a file's: its driver says how rows are found.
             Shape::Lake(table) => table.key.clone()?,
+            Shape::Sqlite(table) => table.key.clone()?,
         };
         // The source's own copies: it outlives this read, page after page.
         Some(TableSource {
@@ -879,6 +914,9 @@ impl TableRead {
             Shape::Pg(_) => sequelizer_pg::columns_sql(&self.schema, &self.name, &columns),
             Shape::Lake(_) => {
                 sequelizer_lake::table::columns_sql(&self.schema, &self.name, &columns)
+            }
+            Shape::Sqlite(_) => {
+                sequelizer_sqlite::table::columns_sql(&self.schema, &self.name, &columns)
             }
         }
     }
@@ -909,7 +947,7 @@ pub struct Connection {
 enum Stop {
     Pg(Box<sequelizer_pg::Canceller>),
     /// And which engine: a lake, or a file; and what it is called in SQL.
-    Lake(sequelizer_lake::Canceller, Engine, Box<str>),
+    Inside(embedded::Canceller, Engine, Box<str>),
 }
 
 /// What a connection that was only tested turned out to be.
@@ -941,7 +979,8 @@ pub fn test(
         };
         if target.is_embedded() {
             let started = std::time::Instant::now();
-            let testing = tokio::task::spawn_blocking(move || lake::test(&target, &read, &mut say));
+            let testing =
+                tokio::task::spawn_blocking(move || inside::test(&target, &read, &mut say));
             return Ok(Tested {
                 version: testing.await.map_err(|_| gone())??,
                 took: started.elapsed(),
@@ -1349,17 +1388,17 @@ impl Connection {
                 // The lake's thread has the target; the window keeps the
                 // names it shows.
                 let (database, user) = (target.database.clone(), target.user.clone());
-                let opened = lake::open(target, read, queue).await?;
+                let (opened, ended) = inside::open(target, read, queue).await?;
                 remember_all(accepted).await?;
                 return Ok(Self {
                     requests,
                     database,
                     user,
-                    canceller: Stop::Lake(opened.canceller, engine, opened.alias),
+                    canceller: Stop::Inside(opened.canceller, engine, opened.alias),
                     capabilities: opened.capabilities,
                     served: opened.served,
                     version: opened.version,
-                    ended: opened.ended,
+                    ended,
                 });
             }
             let (server, kept) = connect_keeping(&target, credentials).await?;
@@ -1430,8 +1469,8 @@ impl Connection {
     /// What the lake is called in SQL, for a connection to one.
     pub fn lake(&self) -> Option<&str> {
         match &self.canceller {
-            Stop::Lake(_, Engine::DuckLake, alias) => Some(alias),
-            Stop::Lake(..) | Stop::Pg(_) => None,
+            Stop::Inside(_, Engine::DuckLake, alias) => Some(alias),
+            Stop::Inside(..) | Stop::Pg(_) => None,
         }
     }
 
@@ -1445,7 +1484,7 @@ impl Connection {
     pub fn engine_said(&self) -> String {
         let engine = match &self.canceller {
             Stop::Pg(_) => Engine::Postgres,
-            Stop::Lake(_, engine, _) => *engine,
+            Stop::Inside(_, engine, _) => *engine,
         };
         format!("{} {}", engine.display_name(), self.version)
     }
@@ -2019,7 +2058,9 @@ impl Connection {
             Dialect::DuckDb => kind
                 .has_rows()
                 .then(|| sequelizer_lake::table::open_sql(schema, name)),
-            Dialect::Sqlite => None,
+            Dialect::Sqlite => kind
+                .has_rows()
+                .then(|| sequelizer_sqlite::table::open_sql(schema, name)),
         }
     }
 
@@ -2035,7 +2076,7 @@ impl Connection {
         io.spawn(async move {
             match canceller {
                 Stop::Pg(canceller) => canceller.cancel().await?,
-                Stop::Lake(canceller, ..) => canceller.cancel(),
+                Stop::Inside(canceller, ..) => canceller.cancel(),
             }
             settled.await
         })

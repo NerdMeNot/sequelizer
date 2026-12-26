@@ -34,30 +34,7 @@ const CHUNK: u32 = 2000;
 /// The longest of a rejected record's value and message sent back.
 const SHOWN_CHARS: u32 = 200;
 
-/// One file column and where it goes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Column<'a> {
-    /// Its place among the file's fields.
-    pub file: usize,
-    /// The table column it goes into.
-    pub name: &'a str,
-    /// That column's type, as `format_type` writes it (for a new table,
-    /// the type to make it with).
-    pub type_name: &'a str,
-}
-
-/// What to import, and where.
-#[derive(Debug, Clone, Copy)]
-pub struct Plan<'a> {
-    pub schema: &'a str,
-    pub table: &'a str,
-    pub columns: &'a [Column<'a>],
-    /// Make the table first, from the columns' types.
-    pub create: bool,
-    /// The table's key, by column name: a record whose key is already
-    /// there updates that row. Without one, every record is a new row.
-    pub key: &'a [&'a str],
-}
+pub use sequelizer_engine::import::{Column, Plan};
 
 /// Where an import's records come from, a batch at a time.
 pub trait Source {

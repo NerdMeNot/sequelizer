@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/sequelizer", "crates/sequelizer-ai", "crates/sequelizer-context", "crates/sequelizer-editor", "crates/sequelizer-engine", "crates/sequelizer-lake", "crates/sequelizer-pg", "crates/sequelizer-sql", "crates/sequelizer-store"]
+members = ["crates/sequelizer", "crates/sequelizer-ai", "crates/sequelizer-context", "crates/sequelizer-editor", "crates/sequelizer-engine", "crates/sequelizer-lake", "crates/sequelizer-pg", "crates/sequelizer-sql", "crates/sequelizer-sqlite", "crates/sequelizer-store"]
 # Patched upstream crates (vendor/PATCHES.md): built as dependencies, not linted or formatted as ours.
 exclude = ["vendor"]
 
@@ -23,6 +23,7 @@ sequelizer-engine = { path = "crates/sequelizer-engine" }
 sequelizer-lake = { path = "crates/sequelizer-lake" }
 sequelizer-pg = { path = "crates/sequelizer-pg" }
 sequelizer-sql = { path = "crates/sequelizer-sql" }
+sequelizer-sqlite = { path = "crates/sequelizer-sqlite" }
 sequelizer-store = { path = "crates/sequelizer-store" }
 
 # Native UI: Zed's GPUI. crates.io's `gpui` stopped at 0.2.2; Zed publishes newer snapshots as

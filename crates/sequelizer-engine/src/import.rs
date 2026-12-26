@@ -685,6 +685,34 @@ pub fn match_column(name: &str, columns: &[&str], taken: &[usize]) -> Option<(us
         })
 }
 
+/// One file column and where it goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Column<'a> {
+    /// Its place among the file's fields.
+    pub file: usize,
+    /// The table column it goes into.
+    pub name: &'a str,
+    /// That column's type (for a new table, the type to make it with).
+    pub type_name: &'a str,
+}
+
+/// What to import, and where.
+#[derive(Debug, Clone, Copy)]
+pub struct Plan<'a> {
+    pub schema: &'a str,
+    pub table: &'a str,
+    pub columns: &'a [Column<'a>],
+    /// Make the table first, from the columns' types.
+    pub create: bool,
+    /// The table's key, by column name: a record whose key is already
+    /// there updates that row. Without one, every record is a new row.
+    pub key: &'a [&'a str],
+}
+
+/// Where a blocking import's records come from: the next batch; `None` at the end; why not, when the rest
+/// can't be read.
+pub type Source<'a> = dyn FnMut() -> Option<Result<Vec<Record>, Box<str>>> + 'a;
+
 /// Rejected records reported one by one; the rest are counted.
 pub const SHOWN: usize = 200;
 

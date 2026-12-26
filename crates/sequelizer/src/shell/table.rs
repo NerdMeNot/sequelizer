@@ -1955,8 +1955,11 @@ fn summary(details: &TableDetails) -> String {
         || "Rows not counted yet".to_owned(),
         |n| format!("About {} rows", units::compact(n)),
     );
-    let bytes = about.heap_bytes + about.index_bytes + about.toast_bytes;
-    format!("{rows} · {}", units::bytes(bytes))
+    match about.heap_bytes + about.index_bytes + about.toast_bytes {
+        // Not known: a file's tables aren't measured where that takes long.
+        0 => rows,
+        bytes => format!("{rows} · {}", units::bytes(bytes)),
+    }
 }
 
 fn seconds(at: SystemTime) -> u64 {

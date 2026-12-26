@@ -31,7 +31,11 @@ pub(in crate::shell::assistant) async fn overview(
     };
     let ground = session.grounds.ground(&session.catalog);
     let facts = ground.facts.iter().find(|(n, _)| n == name).map(|(_, f)| f);
-    let plan = overview::plan(table, facts);
+    let mut plan = overview::plan(table, facts);
+    // Where the engine can't read a sample, it isn't said to be one.
+    plan.sample = plan
+        .sample
+        .filter(|p| !session.dialect.sample(*p).is_empty());
     set_phase(this, Phase::Running, "Reading the table…", cx);
     let started = Instant::now();
     let mut profile = Overview::default();

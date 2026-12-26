@@ -5,7 +5,9 @@
 
 use std::time::Duration;
 
-use crate::quote::{quote_ident, quote_literal};
+use sequelizer_engine::Dialect;
+
+use crate::quote::{as_text, quote_ident, quote_literal};
 use crate::{Result, Server};
 
 /// A text column, with what the statistics say of it.
@@ -61,12 +63,16 @@ LIMIT $1";
 /// read-only session, so its checks apply; only whether a row came back
 /// is used, and nothing of it is sent to a model.
 #[must_use]
-pub fn value_probe((schema, table, column): (&str, &str, &str), value: &str) -> String {
+pub fn value_probe(
+    (schema, table, column): (&str, &str, &str),
+    value: &str,
+    dialect: Dialect,
+) -> String {
     format!(
-        "SELECT 1 AS found FROM {}.{} WHERE {}::text = {} LIMIT 1",
+        "SELECT 1 AS found FROM {}.{} WHERE {} = {} LIMIT 1",
         quote_ident(schema),
         quote_ident(table),
-        quote_ident(column),
+        as_text(&quote_ident(column), dialect),
         quote_literal(value)
     )
 }
@@ -76,14 +82,18 @@ pub fn value_probe((schema, table, column): (&str, &str, &str), value: &str) -> 
 /// It may read the whole table, so it follows [`value_probe`] and is read
 /// under the session's time limit.
 #[must_use]
-pub fn spelled_probe((schema, table, column): (&str, &str, &str), values: &[&str]) -> String {
-    let column = quote_ident(column);
+pub fn spelled_probe(
+    (schema, table, column): (&str, &str, &str),
+    values: &[&str],
+    dialect: Dialect,
+) -> String {
+    let column = as_text(&quote_ident(column), dialect);
     let any: Vec<String> = values
         .iter()
         .map(|value| format!("lower({})", quote_literal(value)))
         .collect();
     format!(
-        "SELECT {column}::text AS found FROM {}.{} WHERE lower({column}::text) IN ({}) LIMIT 1",
+        "SELECT {column} AS found FROM {}.{} WHERE lower({column}) IN ({}) LIMIT 1",
         quote_ident(schema),
         quote_ident(table),
         any.join(", ")
@@ -93,10 +103,15 @@ pub fn spelled_probe((schema, table, column): (&str, &str, &str), values: &[&str
 /// What `schema.table.column` holds most among its first 10,000 rows, at
 /// most `most` values: a glimpse, never the whole table read.
 #[must_use]
-pub fn held_probe((schema, table, column): (&str, &str, &str), most: usize) -> String {
+pub fn held_probe(
+    (schema, table, column): (&str, &str, &str),
+    most: usize,
+    dialect: Dialect,
+) -> String {
+    let held = as_text("held", dialect);
     let column = quote_ident(column);
     format!(
-        "SELECT held::text FROM (SELECT {column} AS held FROM {}.{} WHERE {column} IS NOT NULL LIMIT 10000) AS sampled \
+        "SELECT {held} FROM (SELECT {column} AS held FROM {}.{} WHERE {column} IS NOT NULL LIMIT 10000) AS sampled \
          GROUP BY 1 ORDER BY count(*) DESC, 1 LIMIT {most}",
         quote_ident(schema),
         quote_ident(table),
@@ -109,15 +124,25 @@ pub fn held_probe((schema, table, column): (&str, &str, &str), most: usize) -> S
 pub fn span_probe(
     (schema, table, column): (&str, &str, &str),
     (from, until): (&str, &str),
+    dialect: Dialect,
 ) -> String {
     let (schema, table) = (quote_ident(schema), quote_ident(table));
     let column = quote_ident(column);
+    let (from, until) = (quote_literal(from), quote_literal(until));
+    if dialect == Dialect::Sqlite {
+        // Kept as text or as seconds, either is read as a day.
+        let at = format!("datetime({column}, 'auto')");
+        return format!(
+            "SELECT date((SELECT min({column}) FROM {schema}.{table}), 'auto') AS first, \
+             date((SELECT max({column}) FROM {schema}.{table}), 'auto') AS last, \
+             EXISTS (SELECT 1 FROM {schema}.{table} \
+             WHERE {at} >= datetime({from}) AND {at} < datetime({until})) AS within"
+        );
+    }
     format!(
         "SELECT min({column})::date AS first, max({column})::date AS last, \
-         EXISTS (SELECT 1 FROM {schema}.{table} WHERE {column} >= {} AND {column} < {}) AS within \
-         FROM {schema}.{table}",
-        quote_literal(from),
-        quote_literal(until),
+         EXISTS (SELECT 1 FROM {schema}.{table} WHERE {column} >= {from} AND {column} < {until}) AS within \
+         FROM {schema}.{table}"
     )
 }
 
@@ -195,7 +220,7 @@ mod tests {
     #[test]
     fn a_probe_quotes_every_name_and_the_value() {
         assert_eq!(
-            value_probe(("public", "Customers", "country"), "D'E"),
+            value_probe(("public", "Customers", "country"), "D'E", Dialect::Postgres),
             "SELECT 1 AS found FROM \"public\".\"Customers\" WHERE \"country\"::text = 'D''E' LIMIT 1"
         );
     }

@@ -80,30 +80,33 @@ pub enum Engine {
     DuckLake,
     /// A `DuckDB` file.
     DuckDb,
+    /// An `SQLite` file.
+    Sqlite,
 }
 
 impl Engine {
     /// Every engine this build supports.
-    pub const ALL: [Self; 3] = [Self::Postgres, Self::DuckLake, Self::DuckDb];
+    pub const ALL: [Self; 4] = [Self::Postgres, Self::Sqlite, Self::DuckDb, Self::DuckLake];
 
     /// Engines on their way, by the names people know them by: shown
     /// where an engine is picked, and not yet connected to.
-    pub const COMING: [&'static str; 4] = ["SQLite", "Turso", "MySQL", "MariaDB"];
+    pub const COMING: [&'static str; 3] = ["Turso", "MySQL", "MariaDB"];
 
-    /// The name people know it by.
     /// Whether a database is a file on this computer: no server, login or
     /// encryption.
     #[must_use]
     pub const fn is_file(self) -> bool {
-        matches!(self, Self::DuckDb)
+        matches!(self, Self::DuckDb | Self::Sqlite)
     }
 
+    /// The name people know it by.
     #[must_use]
     pub const fn display_name(self) -> &'static str {
         match self {
             Self::Postgres => "PostgreSQL",
             Self::DuckLake => "DuckLake",
             Self::DuckDb => "DuckDB",
+            Self::Sqlite => "SQLite",
         }
     }
 
@@ -114,6 +117,7 @@ impl Engine {
             Self::Postgres => "postgres",
             Self::DuckLake => "ducklake",
             Self::DuckDb => "duckdb",
+            Self::Sqlite => "sqlite",
         }
     }
 
@@ -124,6 +128,7 @@ impl Engine {
             Self::Postgres => "PG",
             Self::DuckLake => "DuckLake",
             Self::DuckDb => "DuckDB",
+            Self::Sqlite => "SQLite",
         }
     }
 
@@ -134,6 +139,7 @@ impl Engine {
             Self::Postgres => "postgres",
             Self::DuckLake => "ducklake",
             Self::DuckDb => "duckdb",
+            Self::Sqlite => "sqlite",
         }
     }
 
@@ -149,7 +155,7 @@ impl Engine {
         match self {
             // A lake's is its catalog's, when that is a PostgreSQL database.
             Self::Postgres | Self::DuckLake => 5432,
-            Self::DuckDb => 0,
+            Self::DuckDb | Self::Sqlite => 0,
         }
     }
 
@@ -163,6 +169,8 @@ impl Engine {
             Self::DuckLake => Version::new(0, 1),
             // The version linked in, which reads the files of all before it.
             Self::DuckDb => Version::new(1, 0),
+            // The one linked in, which reads every SQLite 3 file.
+            Self::Sqlite => Version::new(3, 0),
         }
     }
 
@@ -219,6 +227,7 @@ impl Engine {
                 view_security_invoker: version.major >= 15,
                 keys: true,
                 indexes: true,
+                comments: true,
                 statement_stats: true,
                 snapshots: false,
             },
@@ -242,41 +251,54 @@ impl Engine {
                 view_security_invoker: false,
                 keys: false,
                 indexes: false,
+                comments: true,
                 statement_stats: false,
                 snapshots: true,
             },
-            Self::DuckDb => Capabilities {
-                dialect: Dialect::DuckDb,
-                containers: &[Container::Database, Container::Schema],
-                object_kinds: &[
-                    ObjectKind::Table,
-                    ObjectKind::View,
-                    ObjectKind::Function,
-                    ObjectKind::Sequence,
-                    ObjectKind::Type,
-                ],
-                cheap_row_estimates: true,
-                roles: false,
-                row_security: false,
-                transactional_ddl: true,
-                explain_analyze: true,
-                generic_plan: false,
-                extensions: false,
-                live_sessions: false,
-                end_session: false,
-                vacuum: false,
-                replication: false,
-                io_stats: false,
-                index_last_used: false,
-                view_security_invoker: false,
-                keys: true,
-                indexes: true,
-                statement_stats: false,
-                snapshots: false,
+            Self::DuckDb => IN_A_FILE,
+            Self::Sqlite => Capabilities {
+                dialect: Dialect::Sqlite,
+                containers: &[Container::Database],
+                object_kinds: &[ObjectKind::Table, ObjectKind::View],
+                cheap_row_estimates: false,
+                comments: false,
+                ..IN_A_FILE
             },
         }
     }
 }
+
+/// What a database in a file of its own can do: `DuckDB`'s.
+const IN_A_FILE: Capabilities = Capabilities {
+    dialect: Dialect::DuckDb,
+    containers: &[Container::Database, Container::Schema],
+    object_kinds: &[
+        ObjectKind::Table,
+        ObjectKind::View,
+        ObjectKind::Function,
+        ObjectKind::Sequence,
+        ObjectKind::Type,
+    ],
+    cheap_row_estimates: true,
+    roles: false,
+    row_security: false,
+    transactional_ddl: true,
+    explain_analyze: true,
+    generic_plan: false,
+    extensions: false,
+    live_sessions: false,
+    end_session: false,
+    vacuum: false,
+    replication: false,
+    io_stats: false,
+    index_last_used: false,
+    view_security_invoker: false,
+    keys: true,
+    indexes: true,
+    comments: true,
+    statement_stats: false,
+    snapshots: false,
+};
 
 impl fmt::Display for Engine {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -364,6 +386,8 @@ pub struct Capabilities {
     /// Primary, foreign and unique keys.
     pub keys: bool,
     pub indexes: bool,
+    /// Tables and columns take a comment (`COMMENT ON`).
+    pub comments: bool,
     /// The engine keeps statistics of the statements it ran, for Optimise.
     pub statement_stats: bool,
     /// Every change is a snapshot: a table can be read as it was, and what
@@ -892,8 +916,14 @@ mod tests {
         for engine in Engine::ALL {
             let caps = engine.capabilities(engine.oldest_supported());
             for kind in caps.object_kinds {
+                // An engine without schemas keeps them in the database.
+                let level = if caps.has_schemas() {
+                    kind.container()
+                } else {
+                    Container::Database
+                };
                 assert!(
-                    caps.containers.contains(&kind.container()),
+                    caps.containers.contains(&level),
                     "{engine}: {kind:?} sits in a level the scope bar lacks"
                 );
             }

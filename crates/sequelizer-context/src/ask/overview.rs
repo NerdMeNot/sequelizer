@@ -234,7 +234,7 @@ fn coded(column: &Column, facts: Option<&Facts>) -> bool {
 
 fn is_time(column: &Column) -> bool {
     let t = column.type_name.to_ascii_lowercase();
-    t.starts_with("timestamp") || t == "date"
+    t.starts_with("timestamp") || t == "date" || t == "datetime"
 }
 
 fn is_category(column: &Column) -> bool {

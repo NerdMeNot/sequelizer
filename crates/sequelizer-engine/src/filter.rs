@@ -101,7 +101,8 @@ impl Family {
             "smallint" | "integer" | "bigint" | "int" | "int2" | "int4" | "int8" | "numeric"
             | "decimal" | "real" | "double precision" | "float4" | "float8" | "money" | "oid"
             | "double" | "float" | "tinyint" | "hugeint" | "utinyint" | "usmallint"
-            | "uinteger" | "ubigint" | "uhugeint" | "bignum" => Self::Number,
+            | "uinteger" | "ubigint" | "uhugeint" | "bignum" | "number" | "mediumint"
+            | "unsigned big int" => Self::Number,
             "timestamp with time zone"
             | "timestamp without time zone"
             | "timestamp"
@@ -109,9 +110,11 @@ impl Family {
             | "timestamp_s"
             | "timestamp_ms"
             | "timestamp_ns"
+            | "datetime"
             | "date" => Self::Time,
             "text" | "character varying" | "varchar" | "character" | "char" | "bpchar"
-            | "citext" | "name" | "uuid" | "inet" | "cidr" => Self::Text,
+            | "nchar" | "nvarchar" | "varying character" | "native character" | "clob"
+            | "string" | "citext" | "name" | "uuid" | "inet" | "cidr" => Self::Text,
             "boolean" | "bool" => Self::Boolean,
             "json" | "jsonb" => Self::Json,
             _ => Self::Other,

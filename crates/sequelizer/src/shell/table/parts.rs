@@ -72,7 +72,13 @@ pub(super) fn indexes(details: &TableDetails, now: u64, palette: &Palette) -> An
                 code(index.name.to_string(), ink),
                 code(index_columns(index).to_owned(), ink),
                 kind,
-                figure(units::bytes(index.bytes), ink),
+                figure(
+                    match index.bytes {
+                        0 => String::new(),
+                        bytes => units::bytes(bytes),
+                    },
+                    ink,
+                ),
                 figure(read, ink),
             ]
         })

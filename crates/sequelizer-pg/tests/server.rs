@@ -5895,6 +5895,7 @@ async fn a_columns_values_are_listed_from_statistics_and_read_bounded() {
 /// isn't, and what is there, and when, is said.
 #[tokio::test]
 async fn probes_say_what_is_there() {
+    use sequelizer_engine::Dialect;
     use sequelizer_pg::values::{held_probe, span_probe, spelled_probe};
     let setup = &admin().await;
     setup
@@ -5916,10 +5917,20 @@ async fn probes_say_what_is_there() {
             .map(|row| row.get::<_, String>(0))
             .collect::<Vec<_>>()
     };
-    let found = one(spelled_probe(name, &["none", "KIDS' WEAR"])).await;
+    let found = one(spelled_probe(
+        name,
+        &["none", "KIDS' WEAR"],
+        Dialect::Postgres,
+    ))
+    .await;
     assert_eq!(found, ["Kids' wear"]);
-    assert_eq!(one(spelled_probe(name, &["hats"])).await.len(), 0);
-    let held = one(held_probe(name, 2)).await;
+    assert_eq!(
+        one(spelled_probe(name, &["hats"], Dialect::Postgres))
+            .await
+            .len(),
+        0
+    );
+    let held = one(held_probe(name, 2, Dialect::Postgres)).await;
     assert_eq!(held, ["Clothing", "Kids' wear"], "as many of each");
 
     let days = ("sqz_probes", "days", "at");
@@ -5927,7 +5938,7 @@ async fn probes_say_what_is_there() {
         (("2026-10-01", "2026-11-01"), "t"),
         (("2026-11-01", "2026-12-01"), "f"),
     ] {
-        let sql = span_probe(days, between);
+        let sql = span_probe(days, between, Dialect::Postgres);
         let sql = format!("SELECT concat_ws(' ', first, last, within) FROM ({sql}) AS span");
         assert_eq!(one(sql).await, [format!("2026-09-02 2026-10-03 {within}")]);
     }

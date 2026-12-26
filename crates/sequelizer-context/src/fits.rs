@@ -190,7 +190,8 @@ impl Holds {
             | "timestamp"
             | "timestamp_s"
             | "timestamp_ms"
-            | "timestamp_ns" => Self::Time,
+            | "timestamp_ns"
+            | "datetime" => Self::Time,
             _ => Self::Other,
         }
     }

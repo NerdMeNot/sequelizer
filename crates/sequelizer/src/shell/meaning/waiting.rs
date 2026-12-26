@@ -454,6 +454,7 @@ mod tests {
             database: "shop".into(),
             environment: None,
             dialect: Dialect::Postgres,
+            comments: true,
         }
     }
 

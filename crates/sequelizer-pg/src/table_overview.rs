@@ -2,13 +2,14 @@
 //! one row of counts, rows a month, and a breakdown a column. Read through
 //! the AI's read-only session, so its checks apply; a large table is read
 //! through a sample ([`Dialect::sample`]), which the caller says. Written
-//! so that a lake's SQL reads it too.
+//! so that a lake's SQL reads it too; SQLite has its own words for a time
+//! and for text.
 
 use sequelizer_context::ask::overview::{GROUPS_SHOWN, MONTHS_SHOWN, Plan, VALUES_SHOWN};
 
 use sequelizer_engine::Dialect;
 
-use crate::quote::quote_ident;
+use crate::quote::{as_text, quote_ident};
 
 /// The table, quoted, with its sample.
 fn from(plan: &Plan<'_>, dialect: Dialect) -> String {
@@ -33,8 +34,11 @@ pub fn counts(plan: &Plan<'_>, dialect: Dialect) -> String {
     );
     if let Some(time) = plan.time {
         let time = quote_ident(&time.name);
-        parts.push(format!("min({time})::date::text"));
-        parts.push(format!("max({time})::date::text"));
+        parts.extend(["min", "max"].map(|end| match dialect {
+            Dialect::Postgres | Dialect::DuckDb => format!("{end}({time})::date::text"),
+            // Kept as text or as seconds, either is read as a day.
+            Dialect::Sqlite => format!("date({end}({time}), 'auto')"),
+        }));
     }
     format!("SELECT {} FROM {}", parts.join(", "), from(plan, dialect))
 }
@@ -43,8 +47,14 @@ pub fn counts(plan: &Plan<'_>, dialect: Dialect) -> String {
 #[must_use]
 pub fn months(plan: &Plan<'_>, dialect: Dialect) -> Option<String> {
     let time = quote_ident(&plan.time?.name);
+    let month = match dialect {
+        Dialect::Postgres | Dialect::DuckDb => {
+            format!("left(date_trunc('month', {time})::date::text, 7)")
+        }
+        Dialect::Sqlite => format!("strftime('%Y-%m', {time}, 'auto')"),
+    };
     Some(format!(
-        "SELECT left(date_trunc('month', {time})::date::text, 7), count(*) FROM {} \
+        "SELECT {month}, count(*) FROM {} \
          WHERE {time} IS NOT NULL GROUP BY 1 ORDER BY 1 DESC LIMIT {MONTHS_SHOWN}",
         from(plan, dialect)
     ))
@@ -62,7 +72,8 @@ pub fn groups<'t>(plan: &Plan<'t>, dialect: Dialect) -> Vec<(&'t str, String)> {
             (
                 &*column.name,
                 format!(
-                    "SELECT {quoted}::text, count(*) FROM {} GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT {}",
+                    "SELECT {}, count(*) FROM {} GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT {}",
+                    as_text(&quoted, dialect),
                     from(plan, dialect),
                     VALUES_SHOWN + 1
                 ),

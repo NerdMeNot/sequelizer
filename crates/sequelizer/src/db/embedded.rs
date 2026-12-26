@@ -13,7 +13,6 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::thread::Thread;
 use std::time::{Duration, Instant};
 
-use sequelizer_lake::Canceller;
 use tokio::sync::mpsc;
 
 /// How long closing the files may take as the app quits. What isn't in its
@@ -23,6 +22,22 @@ const CLOSING: Duration = Duration::from_secs(2);
 /// How often what runs is told to stop again: work of several statements
 /// may have been between two of them.
 const AGAIN: Duration = Duration::from_millis(50);
+
+/// Stops what an engine inside this program runs, from any thread.
+#[derive(Debug, Clone)]
+pub enum Canceller {
+    Lake(sequelizer_lake::Canceller),
+    Sqlite(sequelizer_sqlite::Canceller),
+}
+
+impl Canceller {
+    pub fn cancel(&self) {
+        match self {
+            Self::Lake(canceller) => canceller.cancel(),
+            Self::Sqlite(canceller) => canceller.cancel(),
+        }
+    }
+}
 
 static SESSIONS: Sessions = Sessions::new();
 

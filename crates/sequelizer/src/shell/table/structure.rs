@@ -368,23 +368,24 @@ fn line(
 /// checks. A column that may not be null has said so on its own line.
 fn constraints(details: &TableDetails, palette: &Palette) -> Option<AnyElement> {
     let ink = palette.work_text;
+    // Some engines leave a rule nobody named without one.
+    let is_named = details.constraints.iter().any(|c| !c.name.is_empty());
     let rows: Vec<Vec<AnyElement>> = details
         .constraints
         .iter()
         .filter(|c| c.kind != ConstraintKind::NotNull)
         .map(|c| {
-            vec![
-                code(c.name.to_string(), ink),
-                words(c.kind.label(), ink),
-                code(c.definition.to_string(), ink),
-            ]
+            let name = is_named.then(|| code(c.name.to_string(), ink));
+            let kind = words(c.kind.label(), ink);
+            let rule = code(c.definition.to_string(), ink);
+            name.into_iter().chain([kind, rule]).collect()
         })
         .collect();
-    let cols = [
-        fixed("constraint", 290.),
-        fixed("kind", 110.),
-        grow("every row must keep"),
-    ];
+    let cols: Vec<_> = is_named
+        .then(|| fixed("constraint", 290.))
+        .into_iter()
+        .chain([fixed("kind", 110.), grow("every row must keep")])
+        .collect();
     (!rows.is_empty()).then(|| flat_table(&cols, rows, None, palette))
 }
 

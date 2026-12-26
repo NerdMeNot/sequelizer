@@ -190,6 +190,8 @@ pub struct Explorer {
     kinds: Vec<ObjectKind>,
     /// The schema a new database starts with, in this engine.
     home: &'static str,
+    /// It has schemas to pick from; without, a file's tables are all there is.
+    has_schemas: bool,
     /// The Work kinds that belong to the database itself (event triggers).
     database_kinds: Vec<ObjectKind>,
     kind: ObjectKind,
@@ -273,6 +275,7 @@ impl Explorer {
             catalog: None,
             kinds: vec![ObjectKind::Table],
             home: Dialect::default().home_schema(),
+            has_schemas: true,
             database_kinds: Vec::new(),
             kind: ObjectKind::Table,
             schema: None,
@@ -298,6 +301,7 @@ impl Explorer {
     pub fn load(&mut self, connection: &Connection, label: &str, cx: &mut Context<Self>) {
         let capabilities = connection.capabilities();
         self.home = capabilities.dialect.home_schema();
+        self.has_schemas = capabilities.has_schemas();
         self.kinds = schema_kinds(capabilities);
         self.database_kinds = capabilities
             .work_kinds()
@@ -607,7 +611,12 @@ impl Explorer {
             .schema
             .and_then(|s| self.listing.schema_at(s))
             .map_or("", |s| &*s.name);
-        let placeholder = format!("Filter {schema_name}");
+        let among = if self.has_schemas {
+            schema_name
+        } else {
+            &self.database
+        };
+        let placeholder = format!("Filter {among}");
         self.lines = match (&self.state, self.schema) {
             (State::Ready, _) if self.kind.container() == Container::Database => {
                 database_lines(&self.listing, &self.database, self.kind, query)
@@ -1566,15 +1575,21 @@ impl Explorer {
                 Menu::Database,
                 Icon::Database,
                 self.database.to_string(),
-                units::count(schemas, "schema", "schemas"),
+                if self.has_schemas {
+                    units::count(schemas, "schema", "schemas")
+                } else {
+                    units::count(tables, "table", "tables")
+                },
             ))
-            .child(place(
-                "scope-schema",
-                Menu::Schema,
-                Icon::Folder,
-                schema.map_or_else(|| "No schema".to_owned(), |s| s.name.to_string()),
-                units::count(tables, "table", "tables"),
-            ))
+            .when(self.has_schemas, |d| {
+                d.child(place(
+                    "scope-schema",
+                    Menu::Schema,
+                    Icon::Folder,
+                    schema.map_or_else(|| "No schema".to_owned(), |s| s.name.to_string()),
+                    units::count(tables, "table", "tables"),
+                ))
+            })
     }
 
     /// More's menu: the schema's other kinds, then the database's own,

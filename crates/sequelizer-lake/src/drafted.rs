@@ -8,6 +8,7 @@
 //! transaction of its own, never inside one the person began, with a time
 //! limit; a trial is the same, rolled back.
 
+pub use sequelizer_engine::drafted::Finish;
 use sequelizer_engine::drafted::{Write, Wrote};
 use sequelizer_engine::plan::Explain;
 use sequelizer_engine::result::Limits;
@@ -17,17 +18,6 @@ use crate::ai::{may_read, refused, within_time};
 use crate::plan::{Node, nodes};
 use crate::sql::{body, first_word};
 use crate::{Lake, Result};
-
-/// What to do with a write once it is checked.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Finish {
-    PlanOnly,
-    Rollback,
-    /// With the rows its trial changed, if it was tried: a run that would
-    /// change another number is rolled back and refused, since the person
-    /// approved what the trial showed.
-    Commit(Option<u64>),
-}
 
 impl Lake {
     /// Checks a drafted write, and runs it as `finish` says.

@@ -99,6 +99,7 @@ const ENGINES: &[(&str, &str)] = &[
     icon!("engine-postgres.svg"),
     icon!("engine-ducklake.svg"),
     icon!("engine-duckdb.svg"),
+    icon!("engine-sqlite.svg"),
 ];
 
 /// The icons by name, so a missing one is a compile error, not a blank.

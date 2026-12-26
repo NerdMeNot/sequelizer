@@ -1710,7 +1710,8 @@ pub(super) fn behind(can: Capabilities) -> Behind {
     match can.dialect {
         Dialect::DuckDb if can.snapshots => Behind::Lake,
         Dialect::DuckDb => Behind::DuckDbFile,
-        Dialect::Postgres | Dialect::Sqlite => Behind::Server,
+        Dialect::Sqlite => Behind::SqliteFile,
+        Dialect::Postgres => Behind::Server,
     }
 }
 

@@ -509,7 +509,13 @@ impl<'a> Behind<'a> {
             }
             let rest = sql.get(before.len()..)?;
             let closes = closing(rest)? + 1;
-            let of = rest.get(..closes)?.strip_suffix(after)?.trim();
+            // Up to a comma of its own: what follows says how it is cut.
+            let of = rest.get(..first_part(rest).unwrap_or(closes - 1))?.trim();
+            let after = after.replace('\0', of);
+            let said = rest.get(..closes)?.trim_start().strip_prefix(of)?;
+            if !same_but_spaces(said, &after) {
+                return None;
+            }
             let cast = rest.get(closes..)?;
             let plain = cast.strip_prefix("::").is_some_and(|name| {
                 name.chars()
@@ -523,6 +529,32 @@ impl<'a> Behind<'a> {
             })
         })
     }
+}
+
+/// Where the first argument of `rest`, a call's insides, ends, if another
+/// follows it.
+fn first_part(rest: &str) -> Option<usize> {
+    let mut deep = 0_u32;
+    let mut quoted = None;
+    for (at, c) in rest.char_indices() {
+        match (quoted, c) {
+            (Some(quote), c) if c == quote => quoted = None,
+            (None, '\'' | '"') => quoted = Some(c),
+            (None, '(') => deep += 1,
+            (None, ')') => deep = deep.checked_sub(1)?,
+            (None, ',') if deep == 0 => return Some(at),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn same_but_spaces(a: &str, b: &str) -> bool {
+    let plain = |text: &str| -> String {
+        let kept = text.chars().filter(|c| !c.is_whitespace());
+        kept.map(|c| c.to_ascii_lowercase()).collect()
+    };
+    plain(a) == plain(b)
 }
 
 /// `make_date(year, month, 1)`, how a table that keeps a time in parts has
@@ -960,6 +992,17 @@ mod tests {
         // A part of a time, not its start.
         let hour = behind("SELECT extract(hour from at) AS h, count(*) FROM t GROUP BY 1");
         assert_eq!(hour.step(0), None);
+        // A cut in SQLite is a day and what is done to it.
+        for (month, step) in [
+            ("date(at,'start of month')", Some(Step::Month)),
+            ("DATE(max(at, b), 'start of year')", Some(Step::Year)),
+            ("date(at)", Some(Step::Day)),
+            ("date(at, '+1 day')", None),
+        ] {
+            let sql = format!("SELECT {month} AS m, count(*) FROM t GROUP BY 1");
+            let cut = Behind::of(Dialect::Sqlite, &sql).unwrap();
+            assert_eq!(cut.step(0), step, "{month}");
+        }
         let not_cut = behind("SELECT date_trunc('day', a) - b AS d, count(*) FROM t GROUP BY 1");
         assert_eq!(not_cut.step(0), None);
     }

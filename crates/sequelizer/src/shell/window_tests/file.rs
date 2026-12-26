@@ -73,6 +73,13 @@ const DUCKDB: [&str; 3] = [
      total DECIMAL(10,2), with_tax DECIMAL(10,2) GENERATED ALWAYS AS (total * 1.2))",
 ];
 
+const SQLITE: [&str; 3] = [
+    "CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT)",
+    "INSERT INTO customers VALUES (1, 'Ada'), (2, 'Grace')",
+    "CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER REFERENCES customers(id), \
+     total DECIMAL(10,2), with_tax DECIMAL(10,2) GENERATED ALWAYS AS (total * 1.2))",
+];
+
 fn a_file_is_worked_in(engine: Engine, tables: &[&str], cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let io = Io::start().unwrap();
@@ -186,6 +193,11 @@ fn a_file_is_worked_in(engine: Engine, tables: &[&str], cx: &mut TestAppContext)
     });
     close(shell, cx);
     std::fs::remove_dir_all(&folder).ok();
+}
+
+#[gpui::test]
+fn a_sqlite_file_is_worked_in(cx: &mut TestAppContext) {
+    a_file_is_worked_in(Engine::Sqlite, &SQLITE, cx);
 }
 
 #[gpui::test]

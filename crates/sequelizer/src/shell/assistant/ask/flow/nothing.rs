@@ -38,13 +38,13 @@ pub(super) async fn look(
     cx: &mut AsyncApp,
 ) -> Look {
     let why = "to check a value is there";
-    let probe = value_probe(at(place), value);
+    let probe = value_probe(at(place), value, session.dialect);
     match read_for(this, session, (&probe, 1, why), cx).await {
         Ok(rows) if !rows.rows.is_empty() => return Look::There(value.into()),
         Ok(_) => {}
         Err(_) => return Look::Unread,
     }
-    let probe = spelled_probe(at(place), &[value, bare(words)]);
+    let probe = spelled_probe(at(place), &[value, bare(words)], session.dialect);
     match read_for(this, session, (&probe, 1, why), cx).await {
         Ok(rows) => match first(&rows) {
             Some(spelled) => Look::There(spelled.into()),
@@ -122,7 +122,7 @@ pub(super) async fn spans(
     let mut lines = Vec::with_capacity(columns.len());
     let mut said = String::new();
     for column in columns {
-        let probe = span_probe(at((&table.name, column)), (&from, &until));
+        let probe = span_probe(at((&table.name, column)), (&from, &until), session.dialect);
         let asked = (&*probe, 1, "to see when its rows are from");
         let rows = match read_for(this, session, asked, cx).await {
             Ok(rows) if rows.withheld.is_empty() => rows,
@@ -164,7 +164,7 @@ pub(super) async fn held(
     place: (&Name, &str),
     cx: &mut AsyncApp,
 ) -> Vec<Box<str>> {
-    let probe = held_probe(at(place), BESIDE + 1);
+    let probe = held_probe(at(place), BESIDE + 1, session.dialect);
     let most = u32::try_from(BESIDE + 1).unwrap_or(u32::MAX);
     let read = read_for(this, session, (&probe, most, "to say what is there"), cx).await;
     read.map_or_else(
@@ -308,14 +308,18 @@ async fn span(
     let (from, until) = (period.from.iso(), period.until.iso());
     let (table, column) =
         sequelizer_sql::blanks::held_against(dialect, sql, &from, &session.catalog, &schemas)?;
-    let probe = span_probe(at((&table.name, &column.name)), (&from, &until));
+    let probe = span_probe(
+        at((&table.name, &column.name)),
+        (&from, &until),
+        session.dialect,
+    );
     let asked = (&*probe, 1, "to see when there are rows");
     let rows = read_for(this, session, asked, cx).await.ok()?;
     let [first, last, within] = &**rows.rows.first()? else {
         return None;
     };
-    // PostgreSQL's word for true, then a lake's.
-    if matches!(within.as_deref(), Some("t" | "true")) {
+    // PostgreSQL's word for true, then a lake's, then SQLite's.
+    if matches!(within.as_deref(), Some("t" | "true" | "1")) {
         return Some(Span::Within);
     }
     let day = |cell: &Option<Box<str>>| Day::said(cell.as_deref()?, today());

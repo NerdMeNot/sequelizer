@@ -152,6 +152,8 @@ pub enum Behind {
     Lake,
     /// A `DuckDB` file.
     DuckDbFile,
+    /// A `SQLite` file.
+    SqliteFile,
 }
 
 /// Everything the brief is written from.
@@ -191,6 +193,9 @@ const LAKE_RULE: &str = "- This is a DuckLake, read with DuckDB: write DuckDB's 
 /// The same, for a `DuckDB` file.
 const DUCKDB_RULE: &str = "- This is a DuckDB file: write DuckDB's SQL. It has no roles or logins. Read only its own tables, never files or other databases, unless the person asks for one.\n";
 
+/// The same, for a `SQLite` file.
+const SQLITE_RULE: &str = "- This is a SQLite file: write SQLite's SQL. It has no roles, no comments, no ILIKE (LIKE ignores case for a to z), no :: casts and no date_trunc. A date or time is text (2026-05-01 10:00:00) or a number of seconds: go by the column's type and known values, group by date(at), date(at, 'start of month') or date(at, 'start of year') (date(at, 'unixepoch', 'start of month') where it is seconds) and compare text with text. A division of whole numbers drops the rest: write 1.0 * a / b.\n";
+
 impl Behind {
     /// What is said of its SQL, where it isn't a server's own.
     pub(crate) const fn rule(self) -> &'static str {
@@ -198,6 +203,7 @@ impl Behind {
             Self::Server => "",
             Self::Lake => LAKE_RULE,
             Self::DuckDbFile => DUCKDB_RULE,
+            Self::SqliteFile => SQLITE_RULE,
         }
     }
 }

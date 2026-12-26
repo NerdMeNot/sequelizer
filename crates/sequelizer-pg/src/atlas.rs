@@ -8,7 +8,7 @@ use sequelizer_context::atlas::{Probe, Seen};
 
 use sequelizer_engine::Dialect;
 
-use crate::quote::{quote_ident, quote_literal};
+use crate::quote::{as_text, quote_ident, quote_literal};
 
 /// Rows a range or values probe looks at, at most.
 const LOOKED_AT: u32 = 10_000;
@@ -29,6 +29,14 @@ fn table_sql(name: &Name) -> String {
 pub fn probe_sql(table: &Name, probe: &Probe, dialect: Dialect) -> String {
     let from = table_sql(table);
     match probe {
+        // Text among the numbers is neither the least nor the most.
+        Probe::Range { column } if dialect == Dialect::Sqlite => format!(
+            "SELECT count(*) AS rows, count(*) FILTER (WHERE c <> CAST(c AS INTEGER)) AS fractional, \
+             CAST(min(c) AS REAL) AS least, CAST(max(c) AS REAL) AS most \
+             FROM (SELECT {} AS c FROM {from} LIMIT {LOOKED_AT}) s \
+             WHERE typeof(c) <> 'text'",
+            quote_ident(column)
+        ),
         Probe::Range { column } => format!(
             "SELECT count(*) AS rows, count(*) FILTER (WHERE c <> trunc(c)) AS fractional, \
              min(c)::float8 AS least, max(c)::float8 AS most \
@@ -36,9 +44,10 @@ pub fn probe_sql(table: &Name, probe: &Probe, dialect: Dialect) -> String {
             quote_ident(column)
         ),
         Probe::Values { column } => format!(
-            "SELECT c::text AS value, count(*) AS rows \
+            "SELECT {} AS value, count(*) AS rows \
              FROM (SELECT {} AS c FROM {from} WHERE {} IS NOT NULL LIMIT {LOOKED_AT}) s \
              GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT {VALUES}",
+            as_text("c", dialect),
             quote_ident(column),
             quote_ident(column)
         ),
@@ -76,9 +85,17 @@ pub fn probe_sql(table: &Name, probe: &Probe, dialect: Dialect) -> String {
         Probe::Repeats { columns } => {
             let columns: Vec<String> = columns.iter().map(|c| quote_ident(c)).collect();
             let columns = columns.join(", ");
+            let looked_at = format!("SELECT {columns} FROM {from} LIMIT {COUNTED}");
+            if dialect == Dialect::Sqlite {
+                // It counts the different values of one column only.
+                return format!(
+                    "SELECT (SELECT count(*) FROM ({looked_at})) AS rows, \
+                     (SELECT count(*) FROM (SELECT DISTINCT * FROM ({looked_at}))) AS different"
+                );
+            }
             format!(
                 "SELECT count(*) AS rows, count(DISTINCT ROW({columns})) AS different \
-                 FROM (SELECT {columns} FROM {from} LIMIT {COUNTED}) s"
+                 FROM ({looked_at}) s"
             )
         }
         Probe::Filled {

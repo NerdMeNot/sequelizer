@@ -9,39 +9,12 @@
 
 use duckdb::{appender_params_from_iter, types::ToSql};
 use sequelizer_engine::filter::Family;
-use sequelizer_engine::import::{Imported, Kind, Progress, Record, Rejected, Report, SHOWN};
+pub use sequelizer_engine::import::{Column, Plan, Source};
+use sequelizer_engine::import::{Imported, Kind, Progress, Rejected, Report, SHOWN};
 
 use crate::catalog::{number, text};
 use crate::sql::{literal, name};
 use crate::{Lake, Result};
-
-/// One file column and where it goes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Column<'a> {
-    /// Its place among the file's fields.
-    pub file: usize,
-    /// The table column it goes into.
-    pub name: &'a str,
-    /// That column's type (for a new table, the type to make it with).
-    pub type_name: &'a str,
-}
-
-/// What to import, and where.
-#[derive(Debug, Clone, Copy)]
-pub struct Plan<'a> {
-    pub schema: &'a str,
-    pub table: &'a str,
-    pub columns: &'a [Column<'a>],
-    /// Make the table first, from the columns' types.
-    pub create: bool,
-    /// The table's key, by column name: a record whose key is already
-    /// there updates that row. None in a lake, whose tables have none.
-    pub key: &'a [&'a str],
-}
-
-/// The next batch of records; `None` at the end; why not, when the rest
-/// can't be read.
-pub type Source<'a> = dyn FnMut() -> Option<std::result::Result<Vec<Record>, Box<str>>> + 'a;
 
 /// The type a new table's column is made with, for what its values look
 /// like.

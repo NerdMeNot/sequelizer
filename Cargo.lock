@@ -6954,6 +6954,7 @@ dependencies = [
  "sequelizer-lake",
  "sequelizer-pg",
  "sequelizer-sql",
+ "sequelizer-sqlite",
  "sequelizer-store",
  "tokio",
  "windows-native-keyring-store",
@@ -7019,6 +7020,17 @@ version = "0.1.0"
 dependencies = [
  "sequelizer-context",
  "sequelizer-engine",
+]
+
+[[package]]
+name = "sequelizer-sqlite"
+version = "0.1.0"
+dependencies = [
+ "rusqlite",
+ "sequelizer-context",
+ "sequelizer-engine",
+ "sequelizer-sql",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

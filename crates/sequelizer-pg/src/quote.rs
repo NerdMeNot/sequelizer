@@ -11,6 +11,15 @@ pub(crate) fn quote_literal(text: &str) -> String {
     format!("'{}'", text.replace('\'', "''"))
 }
 
+/// `sql`'s value as text.
+pub(crate) fn as_text(sql: &str, dialect: sequelizer_engine::Dialect) -> String {
+    use sequelizer_engine::Dialect;
+    match dialect {
+        Dialect::Postgres | Dialect::DuckDb => format!("{sql}::text"),
+        Dialect::Sqlite => format!("CAST({sql} AS TEXT)"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{quote_ident, quote_literal};

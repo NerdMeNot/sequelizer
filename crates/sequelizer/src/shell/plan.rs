@@ -392,6 +392,18 @@ fn found(plan: &Plan) -> String {
         ""
     };
     match plan.kind {
+        // Only the whole of it is known.
+        PlanKind::Analyzed if !plan.is_weighed() => {
+            let took = plan.execution_ms.map_or_else(|| "—".to_owned(), ms);
+            let rows = plan.steps.first().and_then(|top| top.actual);
+            let rows = rows.map_or(0, |top| whole(top.all_rows()));
+            let done = if plan.writes { "changed" } else { "found" };
+            let rows = units::count(rows, "row", "rows");
+            format!("Timed as a whole: {took}, {rows} {done}.{undone}")
+        }
+        PlanKind::Estimated if !plan.is_weighed() => {
+            "Planned, not run. The database doesn’t say what each step costs.".to_owned()
+        }
         PlanKind::Analyzed => {
             let took = plan.execution_ms.map_or_else(|| "—".to_owned(), ms);
             let read = plan.read_and_kept().map_or_else(String::new, |(read, _)| {
@@ -420,7 +432,7 @@ fn found(plan: &Plan) -> String {
 fn compared(before: &Plan, now: &Plan) -> Option<(String, String)> {
     let measure = |plan: &Plan| match plan.kind {
         PlanKind::Analyzed => plan.execution_ms.map(|t| (t, true)),
-        PlanKind::Estimated | PlanKind::Generic => plan.steps.first().map(|s| (s.cost, false)),
+        PlanKind::Estimated | PlanKind::Generic => plan.reach().map(|(_, cost)| (cost, false)),
     };
     let ((was, was_timed), (is, timed)) = (measure(before)?, measure(now)?);
     let say = |value: f64, timed: bool| {
@@ -476,6 +488,7 @@ fn step_row(shown: &Shown, at: usize, narrow: bool, palette: &Palette) -> Option
     let plan = &shown.plan;
     let step = plan.steps.get(at)?;
     let ran = plan.kind == PlanKind::Analyzed;
+    let weighed = plan.is_weighed();
     let share = shown.shares.get(at).copied().unwrap_or(0.0);
     let own = if ran {
         plan.self_ms(at).map_or_else(|| "—".to_owned(), ms)
@@ -493,6 +506,7 @@ fn step_row(shown: &Shown, at: usize, narrow: bool, palette: &Palette) -> Option
         ),
     };
     let how = match step.plain.how.as_deref() {
+        how if !weighed => how.unwrap_or_default().to_owned(),
         Some(how) => format!("{how}, {rows}"),
         None => rows,
     };
@@ -509,21 +523,23 @@ fn step_row(shown: &Shown, at: usize, narrow: bool, palette: &Palette) -> Option
         .pl(px(INDENT * units::px_of(step.depth.min(DEEPEST))))
         // Elements own their text: a step's words are copied to draw.
         .child(div().medium().truncate().child(step.plain.does.to_string()))
-        .child(
-            div()
-                .flex()
-                .gap(px(S2))
-                .small()
-                .tabular()
-                .text_color(rgb(palette.muted))
-                .child(div().min_w_0().truncate().child(how))
-                .children(expected.map(|words| {
-                    div()
-                        .flex_none()
-                        .text_color(rgb(palette.warning))
-                        .child(words)
-                })),
-        );
+        .when(!how.is_empty(), |d| {
+            d.child(
+                div()
+                    .flex()
+                    .gap(px(S2))
+                    .small()
+                    .tabular()
+                    .text_color(rgb(palette.muted))
+                    .child(div().min_w_0().truncate().child(how))
+                    .children(expected.map(|words| {
+                        div()
+                            .flex_none()
+                            .text_color(rgb(palette.warning))
+                            .child(words)
+                    })),
+            )
+        });
     let bar = div()
         .w(px(if narrow { BAR_NARROW } else { BAR }))
         .flex_none()
@@ -547,21 +563,23 @@ fn step_row(shown: &Shown, at: usize, narrow: bool, palette: &Palette) -> Option
             .py(px(S2))
             .when(at > 0, |d| d.border_t_1().border_color(rgb(palette.line)))
             .child(words)
-            .child(bar)
-            .child(
-                div()
-                    .w(px(OWN))
-                    .flex_none()
-                    .text_right()
-                    .tabular()
-                    .child(own),
-            ),
+            .when(weighed, |d| {
+                d.child(bar).child(
+                    div()
+                        .w(px(OWN))
+                        .flex_none()
+                        .text_right()
+                        .tabular()
+                        .child(own),
+                )
+            }),
     )
 }
 
 /// The plan in the server's own words, laid out as it lays out its text,
 /// with every figure there is.
 fn as_text(plan: &Plan) -> String {
+    let weighed = plan.is_weighed();
     let mut lines = Vec::with_capacity(plan.steps.len() * 2);
     for step in &plan.steps {
         let pad = " ".repeat(step.depth * 6);
@@ -583,12 +601,13 @@ fn as_text(plan: &Plan) -> String {
                 " (never executed)".to_owned()
             }
         });
-        lines.push(format!(
-            "{arrow}{}  (cost={:.2} rows={}){actual}",
-            step_name(&step.operation, step.target.as_deref()),
-            step.cost,
-            step.estimated_rows,
-        ));
+        let expected = if weighed {
+            format!("  (cost={:.2} rows={})", step.cost, step.estimated_rows)
+        } else {
+            String::new()
+        };
+        let name = step_name(&step.operation, step.target.as_deref());
+        lines.push(format!("{arrow}{name}{expected}{actual}"));
         lines.extend(step.details.iter().map(|detail| format!("{under}{detail}")));
     }
     lines.extend(

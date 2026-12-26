@@ -45,12 +45,14 @@ impl FileFields {
 const fn hint(engine: Engine) -> &'static str {
     match engine {
         Engine::DuckDb => "~/data/shop.duckdb",
+        Engine::Sqlite => "~/data/shop.sqlite",
         _ => "",
     }
 }
 
 /// The engine and the file an address names, where it says so itself:
-/// `duckdb:shop.duckdb`, or a file by its name's ending.
+/// `duckdb:shop.duckdb`, or a file by its name's ending (`.db` is most
+/// often SQLite's; one that isn't says so once it is opened).
 pub(super) fn file_address(text: &str) -> Option<(Engine, &str)> {
     let named = Engine::ALL
         .into_iter()
@@ -64,6 +66,7 @@ pub(super) fn file_address(text: &str) -> Option<(Engine, &str)> {
         let is_path = !text.contains("://") && !text.contains(['=', '@']);
         match ending.to_ascii_lowercase().as_str() {
             "duckdb" | "ddb" if is_path => Some((Engine::DuckDb, text)),
+            "sqlite" | "sqlite3" | "db" | "db3" if is_path => Some((Engine::Sqlite, text)),
             _ => None,
         }
     };
@@ -210,6 +213,13 @@ mod tests {
             file_address("~/data/Shop.DuckDB"),
             duck("~/data/Shop.DuckDB")
         );
+        let lite = |path| Some((Engine::Sqlite, path));
+        assert_eq!(file_address("sqlite:shop"), lite("shop"));
+        assert_eq!(file_address("sqlite:///data/shop"), lite("/data/shop"));
+        assert_eq!(file_address("./app.SQLite3"), lite("./app.SQLite3"));
+        assert_eq!(file_address("/var/app.db"), lite("/var/app.db"));
+        assert_eq!(file_address("host=x dbname=a.db"), None);
+        assert_eq!(file_address("postgres://a@b/shop.db"), None);
         assert_eq!(file_address("duckdb:"), None);
         assert_eq!(file_address("postgres://a@b/shop.duckdb"), None);
         assert_eq!(file_address("host=x dbname=a.duckdb"), None);

@@ -18,8 +18,9 @@ use gpui::{
 };
 use sequelizer_context::Name;
 use sequelizer_engine::{
-    Calls, FunctionDetails, MatviewDetails, ObjectDetails, ObjectKind, SequenceInfo,
-    TriggerDetails, TriggerState, TypeDetails, TypeShape, ViewColumn, ViewDetails, Volatility,
+    Calls, FunctionDetails, IndexDetails, IndexKind, MatviewDetails, ObjectDetails, ObjectKind,
+    SequenceInfo, TriggerDetails, TriggerState, TypeDetails, TypeShape, ViewColumn, ViewDetails,
+    Volatility,
 };
 
 use super::explorer::first_rows;
@@ -736,6 +737,7 @@ fn screen(object: &ObjectRead, asked: &Asked<'_>) -> Screen {
         ObjectDetails::Sequences(all) => sequences_screen(object, all, asked.name),
         ObjectDetails::Type(found) => type_screen(object, found, asked),
         ObjectDetails::Trigger(found) => trigger_screen(object, found, asked),
+        ObjectDetails::Index(found) => index_screen(object, found, asked),
     }
 }
 
@@ -749,6 +751,7 @@ fn source_text(object: &ObjectRead) -> Option<String> {
             function.source.as_deref().map(|s| s.trim_end().to_owned())
         }
         ObjectDetails::Trigger(found) => Some(object.replace_trigger(found).trim_end().to_owned()),
+        ObjectDetails::Index(found) => Some(index_sql(found)),
         ObjectDetails::Sequences(_) | ObjectDetails::Type(_) => None,
     }
 }
@@ -1499,19 +1502,89 @@ fn trigger_screen(object: &ObjectRead, found: &TriggerDetails, asked: &Asked<'_>
             .collect(),
         callout: None,
         actions: vec![
-            Action {
-                label: format!("Open {}", found.on),
-                icon: Icon::Table,
-                at: At::Head,
-                does: Does::Open {
-                    schema: asked.schema.into(),
-                    // The button's own copy.
-                    name: found.on.clone(),
-                    kind: found.on_kind,
-                },
-            },
+            open_table(asked, &found.on, found.on_kind),
             open_in_query(source, At::Head),
         ],
+    }
+}
+
+/// Opens the table something is on.
+fn open_table(asked: &Asked<'_>, on: &str, kind: ObjectKind) -> Action {
+    Action {
+        label: format!("Open {on}"),
+        icon: Icon::Table,
+        at: At::Head,
+        does: Does::Open {
+            schema: asked.schema.into(),
+            name: on.into(),
+            kind,
+        },
+    }
+}
+
+fn index_sql(found: &IndexDetails) -> String {
+    format!("{};", found.index.statement.trim_end())
+}
+
+fn index_screen(object: &ObjectRead, found: &IndexDetails, asked: &Asked<'_>) -> Screen {
+    let index = &found.index;
+    let source = index_sql(found);
+    let kind = match (index.kind, index.constraint) {
+        (IndexKind::Primary, _) => "the primary key",
+        (IndexKind::Unique, true) => "unique, behind a constraint",
+        (IndexKind::Unique, false) => "unique",
+        (IndexKind::Plain, true) => "behind a constraint",
+        (IndexKind::Plain, false) => "",
+    };
+    let on = format!("On {}, {}", found.on, index.definition);
+    let subtitle = if kind.is_empty() {
+        on
+    } else {
+        format!("{on} · {kind}")
+    };
+    let read = index.scans.map(|scans| match scans {
+        0 => "never, since statistics began".to_owned(),
+        scans => format!(
+            "{} since statistics began",
+            units::count(scans, "time", "times")
+        ),
+    });
+    let mut actions = vec![open_table(asked, &found.on, found.on_kind)];
+    if !index.valid {
+        actions.push(Action {
+            label: "Write the fix".to_owned(),
+            icon: Icon::Code,
+            at: At::Note,
+            does: Does::Sql(object.build_index_again()),
+        });
+    }
+    actions.push(open_in_query(source.clone(), At::Head));
+    Screen {
+        title: asked.name.to_owned(),
+        // The page's own copy.
+        comment: found.comment.clone(),
+        main: Main::Code {
+            lines: source.lines().count(),
+        },
+        // Beside a comment, what it is on goes with the facts.
+        facts: found
+            .comment
+            .is_some()
+            .then(|| fact("Is", subtitle.clone(), Tone::Plain))
+            .into_iter()
+            .chain((index.bytes > 0).then(|| fact("Size", units::bytes(index.bytes), Tone::Plain)))
+            .chain(read.map(|read| fact("Read", read, Tone::Plain)))
+            .collect(),
+        subtitle,
+        callout: (!index.valid).then(|| {
+            (
+                "It was never finished, so no query uses it".to_owned(),
+                "Building it failed or was stopped part way. It still slows every change to \
+                 the table. Build it again, or drop it."
+                    .to_owned(),
+            )
+        }),
+        actions,
     }
 }
 
@@ -1525,6 +1598,7 @@ const fn kind_word(kind: ObjectKind) -> &'static str {
         ObjectKind::Function | ObjectKind::Aggregate => "A function",
         ObjectKind::Sequence => "Sequences",
         ObjectKind::Trigger => "A trigger",
+        ObjectKind::Index => "An index",
         _ => "A type",
     }
 }

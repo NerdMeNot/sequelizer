@@ -1,7 +1,7 @@
 //! What the explorer lists, read into [`sequelizer_engine::Listing`]: every
 //! schema the login may use, and the tables, views, functions, triggers,
-//! sequences and types in them, with catalog estimates of rows and size, and the
-//! database's event triggers. Six queries go out together (one round
+//! indexes, sequences and types in them, with catalog estimates of rows and size, and the
+//! database's event triggers. Seven queries go out together (one round
 //! trip); nothing is counted or
 //! scanned, so a schema of 2,000 tables costs what one of 20 does.
 //!
@@ -169,6 +169,21 @@ const TRIGGERS: &str = concat!(
     visible!("n")
 );
 
+/// Indexes, with the table each is on; a partition's are its table's.
+const INDEXES: &str = concat!(
+    "SELECT n.nspname, i.relname,
+            CASE WHEN x.indisvalid OR i.relkind = 'I' THEN c.relname ELSE 'not finished' END,
+            ",
+    brought_by!("c.oid", "pg_catalog.pg_class"),
+    "
+     FROM pg_catalog.pg_index x
+     JOIN pg_catalog.pg_class i ON i.oid = x.indexrelid
+     JOIN pg_catalog.pg_class c ON c.oid = x.indrelid
+     JOIN pg_catalog.pg_namespace n ON n.oid = i.relnamespace
+     WHERE NOT i.relispartition AND ",
+    visible!("n")
+);
+
 /// Enums, domains, ranges, stand-alone composite types and those written
 /// in C (an extension's `geometry`): not the row type every table has,
 /// nor arrays.
@@ -327,11 +342,12 @@ impl Server {
 
     /// Every schema this login may use and the objects in them.
     pub async fn objects(&self) -> Result<Listing> {
-        let (schemas, relations, routines, triggers, types, in_database) = tokio::try_join!(
+        let (schemas, relations, routines, triggers, indexes, types, in_database) = tokio::try_join!(
             self.listing_query(SCHEMAS),
             self.listing_query(RELATIONS),
             self.listing_query(ROUTINES),
             self.listing_query(TRIGGERS),
+            self.listing_query(INDEXES),
             self.listing_query(TYPES),
             self.listing_query(IN_DATABASE),
         )?;
@@ -352,6 +368,7 @@ impl Server {
             .map(|row| relation(&schemas, row))
             .chain(routines.iter().map(|row| routine(&schemas, row)))
             .chain(triggers.iter().map(|row| trigger(&schemas, row)))
+            .chain(indexes.iter().map(|row| index(&schemas, row)))
             .chain(types.iter().map(|row| type_(&schemas, row)))
             .filter_map(Result::transpose)
             .collect::<Result<Vec<_>>>()?;
@@ -568,6 +585,17 @@ fn trigger(schemas: &[Schema], row: &Row) -> Result<Option<Object>> {
         detail: Some(detail.into()),
         extension: extension(row, 4)?,
         ..plain(schema, row.try_get(1)?, ObjectKind::Trigger)
+    }))
+}
+
+fn index(schemas: &[Schema], row: &Row) -> Result<Option<Object>> {
+    let Some(schema) = schema_of(schemas, row)? else {
+        return Ok(None);
+    };
+    Ok(Some(Object {
+        detail: Some(row.try_get::<_, &str>(2)?.into()),
+        extension: extension(row, 3)?,
+        ..plain(schema, row.try_get(1)?, ObjectKind::Index)
     }))
 }
 

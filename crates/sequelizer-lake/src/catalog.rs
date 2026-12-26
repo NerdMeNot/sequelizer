@@ -109,7 +109,7 @@ impl Lake {
         let objects = self
             .read(
                 &format!(
-                    "SELECT schema_name, table_name, 'table', estimated_size, table_oid \
+                    "SELECT schema_name, table_name, 'table', estimated_size, NULL \
                        FROM duckdb_tables() WHERE database_name = {lake} AND NOT internal \
                      UNION ALL SELECT schema_name, view_name, 'view', NULL, NULL \
                        FROM duckdb_views() WHERE database_name = {lake} AND NOT internal \
@@ -121,9 +121,11 @@ impl Lake {
                      UNION ALL SELECT schema_name, sequence_name, 'sequence', NULL, NULL \
                        FROM duckdb_sequences() WHERE database_name = {lake} \
                      UNION ALL SELECT schema_name, type_name, 'type', NULL, NULL \
-                       FROM duckdb_types() WHERE database_name = {lake} AND NOT internal"
+                       FROM duckdb_types() WHERE database_name = {lake} AND NOT internal \
+                     UNION ALL SELECT schema_name, index_name, 'index', NULL, table_name \
+                       FROM duckdb_indexes() WHERE database_name = {lake}"
                 ),
-                4,
+                5,
             )?
             .iter()
             .filter_map(|row| {
@@ -133,7 +135,7 @@ impl Lake {
                     schema: u32::try_from(at).ok()?,
                     name: text(row, 1).into(),
                     kind,
-                    detail: None,
+                    detail: owned(row, 4),
                     rows: number(row, 3),
                     bytes: sizes
                         .get(&(text(row, 0).into(), text(row, 1).into()))
@@ -490,6 +492,7 @@ impl Lake {
             }
             ObjectKind::Sequence => Ok(Some(self.sequences(schema)?)),
             ObjectKind::Type => self.made_type(schema, object),
+            ObjectKind::Index => self.index(schema, object),
             _ => Ok(None),
         }
     }

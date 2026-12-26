@@ -630,6 +630,11 @@ impl ObjectRead {
         }
     }
 
+    /// Builds an unfinished index again.
+    pub fn build_index_again(&self) -> String {
+        sequelizer_pg::ddl::build_index_again(&self.schema, &self.name)
+    }
+
     /// The statement that makes the materialized view.
     pub fn create_kept_view(&self, definition: &str) -> String {
         sequelizer_pg::ddl::create_materialized_view(&self.schema, &self.name, definition)

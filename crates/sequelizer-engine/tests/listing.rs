@@ -205,7 +205,7 @@ fn kinds_are_stored_by_a_word_and_read_back() {
     ] {
         assert_eq!(ObjectKind::from_key(kind.key()), Some(kind));
     }
-    assert_eq!(ObjectKind::from_key("index"), None);
+    assert_eq!(ObjectKind::from_key("tablespace"), None);
 }
 
 #[test]

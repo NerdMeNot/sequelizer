@@ -13,11 +13,12 @@ use sequelizer_engine::arrival::{Arrival, Held, Listed};
 use sequelizer_engine::filter::Family;
 use sequelizer_engine::profile::{ColumnProfile, Profile, Spread};
 use sequelizer_engine::{
-    About, ColumnDefault, ColumnDetail, Distinct, Listing, Object, ObjectDetails, ObjectKind,
-    Schema, Shape, TableDetails, Trigger, TriggerDetails, ViewColumn, ViewDetails, Writes,
+    About, ColumnDefault, ColumnDetail, Distinct, Index, IndexDetails, IndexKind, Listing, Object,
+    ObjectDetails, ObjectKind, Schema, Shape, TableDetails, Trigger, TriggerDetails, ViewColumn,
+    ViewDetails, Writes,
 };
 
-use crate::keys::{Keys, POINTS, fills_itself, points, triggers};
+use crate::keys::{Keys, POINTS, blank_index, fills_itself, listed, points, triggers};
 use crate::source::{Database, Named, Row, Source};
 use crate::sql::{ANY, literal, name};
 use crate::{MAIN, Result, parse};
@@ -71,6 +72,16 @@ fn trigger_sql(called: &str) -> String {
     )
 }
 
+/// The indexes people made, each with its table: not the ones behind a
+/// key, nor those of the tables a vector index is made of.
+const ALL_INDEXES: &str = "SELECT name, tbl_name FROM sqlite_schema \
+                           WHERE type = 'index' AND sql IS NOT NULL \
+                           AND name NOT LIKE 'libsql\\_%' ESCAPE '\\' \
+                           AND tbl_name NOT LIKE 'libsql\\_%' ESCAPE '\\' \
+                           AND tbl_name NOT IN (SELECT i.name || '_shadow' FROM sqlite_schema i \
+                           WHERE i.type = 'index' AND i.sql LIKE '%libsql\\_vector\\_idx%' ESCAPE '\\') \
+                           ORDER BY name";
+
 /// The database's tables and views, or the one called `only`.
 pub(crate) fn named_sql(only: Option<&str>) -> String {
     let only = only.map_or_else(String::new, |only| format!(" AND name = {}", literal(only)));
@@ -106,11 +117,16 @@ impl<S: Source> Database<S> {
         Ok(named(&self.source.read(&named_sql(None))?))
     }
 
-    /// Everything the explorer lists: the tables and views, and what runs
-    /// by itself when they change.
+    /// Everything the explorer lists: the tables and views, what runs by
+    /// itself when they change, and their indexes.
     pub fn objects(&self) -> Result<Listing> {
         let (schema, tables) = self.tables_and_views()?;
-        let triggers = self.source.read(ALL_TRIGGERS)?;
+        let read = self
+            .source
+            .read_together(&[ALL_TRIGGERS.to_owned(), ALL_INDEXES.to_owned()])?;
+        let [triggers, indexes] = read.as_slice() else {
+            return Ok(Listing::new(vec![schema], tables));
+        };
         let triggers = triggers.iter().map(|row| Object {
             schema: 0,
             name: text(row, 0).into(),
@@ -121,7 +137,17 @@ impl<S: Source> Database<S> {
             care: None,
             extension: None,
         });
-        let objects = tables.into_iter().chain(triggers).collect();
+        let indexes = indexes.iter().map(|row| Object {
+            schema: 0,
+            name: text(row, 0).into(),
+            kind: ObjectKind::Index,
+            detail: owned(row, 1),
+            rows: None,
+            bytes: None,
+            care: None,
+            extension: None,
+        });
+        let objects = tables.into_iter().chain(triggers).chain(indexes).collect();
         Ok(Listing::new(vec![schema], objects))
     }
 
@@ -367,7 +393,7 @@ impl<S: Source> Database<S> {
         })
     }
 
-    /// A view or a trigger. `None` when it is gone.
+    /// A view, a trigger or an index. `None` when it is gone.
     pub fn object(
         &self,
         schema: &str,
@@ -376,6 +402,9 @@ impl<S: Source> Database<S> {
     ) -> Result<Option<ObjectDetails>> {
         if kind == ObjectKind::Trigger {
             return self.trigger(object);
+        }
+        if kind == ObjectKind::Index {
+            return self.index(object);
         }
         if kind != ObjectKind::View {
             return Ok(None);
@@ -403,6 +432,51 @@ impl<S: Source> Database<S> {
             used_by: Vec::new(),
             runs_as_owner: None,
             exposes: Vec::new(),
+        })))
+    }
+
+    fn index(&self, called: &str) -> Result<Option<ObjectDetails>> {
+        let called = literal(called);
+        let read = self.source.read_together(&[
+            format!(
+                "SELECT i.name, i.sql, i.tbl_name, (SELECT l.\"unique\" \
+                   FROM pragma_index_list(i.tbl_name) l WHERE l.name = i.name) \
+                 FROM sqlite_schema i WHERE i.type = 'index' AND i.name = {called}"
+            ),
+            format!("SELECT name FROM pragma_index_info({called}) ORDER BY seqno"),
+        ])?;
+        let [found, columns] = read.as_slice() else {
+            return Ok(None);
+        };
+        let Some(row) = found.first() else {
+            return Ok(None);
+        };
+        let columns: Vec<Box<str>> = columns
+            .iter()
+            .map(|row| owned(row, 0).unwrap_or_else(|| "(expression)".into()))
+            .collect();
+        let on = text(row, 2);
+        Ok(Some(ObjectDetails::Index(IndexDetails {
+            index: Index {
+                name: text(row, 0).into(),
+                definition: listed(&columns).into(),
+                statement: text(row, 1).into(),
+                kind: if text(row, 3) == "1" {
+                    IndexKind::Unique
+                } else {
+                    IndexKind::Plain
+                },
+                bytes: self
+                    .source
+                    .sizes(on)
+                    .get(text(row, 0))
+                    .copied()
+                    .unwrap_or_default(),
+                ..blank_index()
+            },
+            on: on.into(),
+            on_kind: ObjectKind::Table,
+            comment: None,
         })))
     }
 

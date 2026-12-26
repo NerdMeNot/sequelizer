@@ -569,7 +569,7 @@ fn read_constraint(row: &Row) -> Result<Option<Constraint>> {
     }))
 }
 
-fn read_index(row: &Row) -> Result<Option<Index>> {
+pub(crate) fn read_index(row: &Row) -> Result<Option<Index>> {
     let Some(statement) = row.try_get::<_, Option<&str>>(1)? else {
         return Ok(None);
     };

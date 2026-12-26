@@ -41,7 +41,7 @@ pub struct Object {
     pub name: Box<str>,
     pub kind: ObjectKind,
     /// A short fact shown on the right instead of a size: a function's
-    /// result type, the changes a trigger runs on.
+    /// result type, the changes a trigger runs on, an index's table.
     pub detail: Option<Box<str>>,
     /// The catalog's estimate, for kinds that hold rows; never counted.
     pub rows: Option<u64>,
@@ -256,6 +256,7 @@ impl ObjectKind {
             Self::Subscription => 11,
             Self::ForeignServer => 12,
             Self::Trigger => 13,
+            Self::Index => 14,
         }
     }
 
@@ -287,6 +288,7 @@ impl ObjectKind {
             Self::Subscription => "subscription",
             Self::ForeignServer => "foreign_server",
             Self::Trigger => "trigger",
+            Self::Index => "index",
         }
     }
 
@@ -308,6 +310,7 @@ impl ObjectKind {
             Self::Subscription,
             Self::ForeignServer,
             Self::Trigger,
+            Self::Index,
         ]
         .into_iter()
         .find(|kind| kind.key() == key)
@@ -331,6 +334,7 @@ impl ObjectKind {
             Self::Subscription => "subscription",
             Self::ForeignServer => "foreign server",
             Self::Trigger => "trigger",
+            Self::Index => "index",
         }
     }
 }

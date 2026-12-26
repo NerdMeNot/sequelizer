@@ -56,7 +56,7 @@ struct Listed {
     columns: Vec<Option<Box<str>>>,
 }
 
-fn blank_index() -> Index {
+pub(crate) fn blank_index() -> Index {
     Index {
         name: "".into(),
         definition: "".into(),

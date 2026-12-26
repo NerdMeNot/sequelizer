@@ -155,6 +155,15 @@ fn keys_indexes_and_what_points_where_are_read() {
         matches!(&ids, Some(ObjectDetails::Sequences(all)) if all[0].column.as_deref() == Some("orders.id")),
         "{ids:?}"
     );
+    assert_eq!(kinds(ObjectKind::Index), 1);
+    let index = file
+        .object("sales", "orders_by_customer", ObjectKind::Index)
+        .unwrap();
+    assert!(
+        matches!(&index, Some(ObjectDetails::Index(i))
+            if &*i.on == "orders" && i.index.definition.contains("customer_id")),
+        "{index:?}"
+    );
     file.profile("sales", "orders").unwrap();
     assert!(file.arrival().unwrap().bytes > 0);
 }

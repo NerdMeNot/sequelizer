@@ -211,6 +211,17 @@ pub fn drop_type(schema: &str, type_name: &str) -> String {
     format!("DROP TYPE {}.{};\n", name(schema), name(type_name))
 }
 
+/// Builds an index again beside itself, without blocking writes: what an
+/// unfinished one needs.
+#[must_use]
+pub fn build_index_again(schema: &str, index: &str) -> String {
+    format!(
+        "REINDEX INDEX CONCURRENTLY {}.{};",
+        name(schema),
+        name(index)
+    )
+}
+
 /// The statement that drops index `schema.index` without blocking writes
 /// to its table while it goes.
 #[must_use]

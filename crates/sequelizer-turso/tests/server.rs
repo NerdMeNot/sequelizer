@@ -384,6 +384,8 @@ fn what_is_there_is_listed_and_known_in_results() {
             ("big_orders", None),
             ("broken", None),
             ("logged on orders", None),
+            ("alike", None),
+            ("orders_by_customer", None),
         ]
     );
     let Some(ObjectDetails::Trigger(logged)) = turso

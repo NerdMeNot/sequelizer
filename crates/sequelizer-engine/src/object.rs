@@ -4,7 +4,7 @@
 //! values. Facts only; what they mean is the screen's to say.
 
 use crate::ObjectKind;
-use crate::table::{Dependency, Trigger};
+use crate::table::{Dependency, Index, Trigger};
 
 /// One object's details, by kind.
 #[derive(Debug, Clone, PartialEq)]
@@ -17,6 +17,17 @@ pub enum ObjectDetails {
     Sequences(Vec<SequenceInfo>),
     Type(TypeDetails),
     Trigger(TriggerDetails),
+    Index(IndexDetails),
+}
+
+/// An index, on its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexDetails {
+    pub index: Index,
+    /// The table or kept view it is on, in the index's own schema.
+    pub on: Box<str>,
+    pub on_kind: ObjectKind,
+    pub comment: Option<Box<str>>,
 }
 
 /// A trigger, on its own: where it is, and what it does.

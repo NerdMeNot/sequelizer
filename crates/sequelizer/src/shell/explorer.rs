@@ -84,7 +84,12 @@ const ELSEWHERE: usize = 30;
 const TABBED: [ObjectKind; 3] = [ObjectKind::Table, ObjectKind::View, ObjectKind::Function];
 /// Kinds More always has, also with none of them: people look for these,
 /// and one left out would read as one Sequelizer doesn't know.
-const ALWAYS: [ObjectKind; 3] = [ObjectKind::Trigger, ObjectKind::Sequence, ObjectKind::Type];
+const ALWAYS: [ObjectKind; 4] = [
+    ObjectKind::Trigger,
+    ObjectKind::Index,
+    ObjectKind::Sequence,
+    ObjectKind::Type,
+];
 /// Columns a peek shows before "+ N more".
 const PEEK_COLUMNS: usize = 8;
 
@@ -1467,6 +1472,7 @@ fn peek_body(
                 ObjectKind::Table => "Columns are still being read.",
                 ObjectKind::Function => "Opening it shows its definition.",
                 ObjectKind::Sequence => "Opening it reads its current value.",
+                ObjectKind::Index => "Opening it shows what it is on and how much it is read.",
                 ObjectKind::Trigger => "Opening it shows when it runs and what it does.",
                 ObjectKind::Type => "Opening it shows what it holds and what uses it.",
                 k if k.has_rows() => "Its columns show when you open it.",

@@ -266,6 +266,28 @@ fn what_is_in_the_file_is_listed() {
         (&*touched.name, touched.detail.as_deref()),
         ("touched on orders", Some("update"))
     );
+    let by_customer = listing
+        .objects()
+        .iter()
+        .find(|object| object.kind == ObjectKind::Index)
+        .unwrap();
+    assert_eq!(
+        (&*by_customer.name, by_customer.detail.as_deref()),
+        ("orders_by_customer", Some("orders"))
+    );
+    let Some(ObjectDetails::Index(found)) = made
+        .file
+        .object("main", "orders_by_customer", ObjectKind::Index)
+        .unwrap()
+    else {
+        panic!("an index has a page");
+    };
+    assert_eq!(
+        (&*found.on, &*found.index.definition),
+        ("orders", "(customer_id, placed_at)")
+    );
+    assert!(found.index.statement.starts_with("CREATE INDEX"));
+    assert!(found.index.bytes >= 4096);
     let Some(ObjectDetails::Trigger(found)) = made
         .file
         .object("main", "touched on orders", ObjectKind::Trigger)

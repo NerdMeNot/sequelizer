@@ -4,9 +4,9 @@
 
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, prelude::*};
 use sequelizer_engine::{
-    Calls, Dependency, Exposure, Fires, FunctionDetails, MatviewDetails, ObjectDetails, ObjectKind,
-    SequenceInfo, Similar, Trigger, TriggerDetails, TriggerState, TypeDetails, TypeShape,
-    ViewColumn, ViewDetails, Volatility,
+    Calls, Dependency, Exposure, Fires, FunctionDetails, Index, IndexDetails, IndexKind,
+    MatviewDetails, ObjectDetails, ObjectKind, SequenceInfo, Similar, Trigger, TriggerDetails,
+    TriggerState, TypeDetails, TypeShape, ViewColumn, ViewDetails, Volatility,
 };
 
 use super::{
@@ -292,6 +292,45 @@ fn a_trigger_says_what_it_does_and_leads_to_its_table() {
     let shown = screen(&read(TriggerState::Disabled), &asked);
     assert_eq!(fact(&shown, "State").1, Tone::Warning);
     assert!(sql_of(&shown, "Open in Query").contains("DISABLE TRIGGER"));
+}
+
+#[test]
+fn an_index_says_how_much_it_is_read_and_an_unfinished_one_its_fix() {
+    let read = |valid, scans| {
+        ObjectRead::made(
+            "shop",
+            "orders_by_day",
+            ObjectDetails::Index(IndexDetails {
+                index: Index {
+                    name: "orders_by_day".into(),
+                    definition: "btree (placed_at)".into(),
+                    statement: "CREATE INDEX orders_by_day ON shop.orders".into(),
+                    kind: IndexKind::Plain,
+                    constraint: false,
+                    valid,
+                    bytes: 8192,
+                    scans,
+                    last_used: None,
+                },
+                on: "orders".into(),
+                on_kind: ObjectKind::Table,
+                comment: None,
+            }),
+        )
+    };
+    let shown = screen(&read(true, Some(0)), &ASKED);
+    assert_eq!(shown.subtitle, "On orders, btree (placed_at)");
+    assert_eq!(fact(&shown, "Read").0, "never, since statistics began");
+    assert_eq!(labels(&shown), ["Open orders", "Open in Query"]);
+    assert!(shown.callout.is_none());
+    let shown = screen(&read(false, None), &ASKED);
+    assert!(shown.callout.is_some());
+    assert_eq!(
+        sql_of(&shown, "Write the fix"),
+        "REINDEX INDEX CONCURRENTLY shop.orders_by_day;"
+    );
+    // Nothing counts them here: nothing is said of it.
+    assert!(shown.facts.iter().all(|fact| fact.label != "Read"));
 }
 
 #[test]

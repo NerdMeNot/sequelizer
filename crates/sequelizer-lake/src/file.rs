@@ -14,8 +14,8 @@ use std::path::Path;
 use sequelizer_context::{Name, Reference as Points};
 use sequelizer_engine::rows::{KeyColumn, RowKey};
 use sequelizer_engine::{
-    Constraint, ConstraintKind, Index, IndexKind, ObjectDetails, Reference, SequenceInfo,
-    TypeDetails, TypeShape,
+    Constraint, ConstraintKind, Index, IndexDetails, IndexKind, ObjectDetails, ObjectKind,
+    Reference, SequenceInfo, TypeDetails, TypeShape,
 };
 
 use crate::address::is_far;
@@ -296,6 +296,22 @@ impl Lake {
                 )
             })
             .collect())
+    }
+
+    /// One index people made, by its name.
+    pub(crate) fn index(&self, schema: &str, called: &str) -> Result<Option<ObjectDetails>> {
+        let made = self.indexes(schema)?;
+        Ok(made
+            .into_iter()
+            .find(|(_, index, _)| *index.name == *called)
+            .map(|(on, index, _)| {
+                ObjectDetails::Index(IndexDetails {
+                    index,
+                    on,
+                    on_kind: ObjectKind::Table,
+                    comment: None,
+                })
+            }))
     }
 
     /// The columns whose values are worked out from others.

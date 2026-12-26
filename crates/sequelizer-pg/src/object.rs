@@ -8,13 +8,14 @@
 //! shows only columns the login may read.
 
 use sequelizer_engine::{
-    Calls, Exposure, FunctionDetails, MatviewDetails, ObjectDetails, ObjectKind, SequenceInfo,
-    Similar, TriggerDetails, TypeDetails, TypeShape, ViewColumn, ViewDetails, Volatility,
+    Calls, Exposure, FunctionDetails, IndexDetails, MatviewDetails, ObjectDetails, ObjectKind,
+    SequenceInfo, Similar, TriggerDetails, TypeDetails, TypeShape, ViewColumn, ViewDetails,
+    Volatility,
 };
 use tokio_postgres::Row;
 use tokio_postgres::types::{ToSql, Type};
 
-use crate::table::{read_dependency, read_trigger, unsigned, used_by};
+use crate::table::{read_dependency, read_index, read_trigger, unsigned, used_by};
 use crate::{Error, Result, Server};
 
 /// The view or materialized view by schema ($1), name ($2) and kind ($3:
@@ -161,6 +162,22 @@ const TRIGGER: &str = "
     WHERE n.nspname = $1 AND g.tgname || ' on ' || c.relname = $2
       AND NOT g.tgisinternal AND NOT c.relispartition";
 
+/// The index by schema ($1) and name ($2), its first nine columns as a
+/// table's indexes are read; then what it is on, and its comment.
+const INDEX: &str = "
+    SELECT i.relname, pg_catalog.pg_get_indexdef(i.oid), x.indisunique, x.indisprimary,
+           EXISTS (SELECT 1 FROM pg_catalog.pg_constraint k
+                   WHERE k.conindid = i.oid AND k.conrelid = x.indrelid),
+           x.indisvalid OR i.relkind = 'I', pg_catalog.pg_relation_size(i.oid),
+           st.idx_scan, NULL::pg_catalog.timestamptz,
+           c.relname, c.relkind::text, pg_catalog.obj_description(i.oid, 'pg_class')
+    FROM pg_catalog.pg_index x
+    JOIN pg_catalog.pg_class i ON i.oid = x.indexrelid
+    JOIN pg_catalog.pg_class c ON c.oid = x.indrelid
+    JOIN pg_catalog.pg_namespace n ON n.oid = i.relnamespace
+    LEFT JOIN pg_catalog.pg_stat_all_indexes st ON st.indexrelid = i.oid
+    WHERE n.nspname = $1 AND i.relname = $2";
+
 /// Every sequence in the schema ($1), with the column it fills and the
 /// limit that column's type sets. `last_value` only where the login may
 /// read it, as `pg_sequences` does.
@@ -283,7 +300,7 @@ const SIMILAR: &str = concat!(
 
 impl Server {
     /// The details of `schema.name`, a view, materialized view, function,
-    /// sequence (the schema's sequences), type or trigger, in one round trip.
+    /// sequence (the schema's sequences), type, trigger or index, in one round trip.
     /// `None` when there is no such object, or for kinds with no screen.
     pub async fn object(
         &self,
@@ -298,6 +315,7 @@ impl Server {
             ObjectKind::Sequence => self.sequences(schema).await,
             ObjectKind::Type => self.of_type(schema, name).await,
             ObjectKind::Trigger => self.trigger(schema, name).await,
+            ObjectKind::Index => self.index(schema, name).await,
             _ => Ok(None),
         }
     }
@@ -426,6 +444,30 @@ impl Server {
             },
             comment: row.try_get::<_, Option<&str>>(8)?.map(Into::into),
             runs: row.try_get::<_, Option<&str>>(9)?.map(Into::into),
+        })))
+    }
+
+    async fn index(&self, schema: &str, name: &str) -> Result<Option<ObjectDetails>> {
+        let rows = self
+            .client
+            .query_typed(INDEX, &[(&schema, Type::TEXT), (&name, Type::TEXT)])
+            .await?;
+        let Some(row) = rows.first() else {
+            return Ok(None);
+        };
+        // Dropped since the query's snapshot: it has no statement.
+        let Some(index) = read_index(row)? else {
+            return Ok(None);
+        };
+        Ok(Some(ObjectDetails::Index(IndexDetails {
+            index,
+            on: row.try_get::<_, &str>(9)?.into(),
+            on_kind: if row.try_get::<_, &str>(10)? == "m" {
+                ObjectKind::MaterializedView
+            } else {
+                ObjectKind::Table
+            },
+            comment: row.try_get::<_, Option<&str>>(11)?.map(Into::into),
         })))
     }
 

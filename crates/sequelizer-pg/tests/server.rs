@@ -4670,6 +4670,7 @@ async fn triggers_are_listed_and_read_on_their_own() {
          CREATE TABLE lines (id int PRIMARY KEY, \"order\" int REFERENCES orders);
          CREATE TABLE events (id int, at date) PARTITION BY RANGE (at);
          CREATE TABLE events_25 PARTITION OF events FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');
+         CREATE INDEX events_by_day ON events (at);
          CREATE VIEW open_orders AS SELECT * FROM orders WHERE status = 'open';
          CREATE FUNCTION touch() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN new; END';
          CREATE TRIGGER touch BEFORE INSERT OR UPDATE ON orders FOR EACH ROW EXECUTE FUNCTION touch();
@@ -4703,6 +4704,31 @@ async fn triggers_are_listed_and_read_on_their_own() {
             ("touch on orders", "insert, update"),
         ]
     );
+    let indexes: Vec<_> = listing
+        .objects()
+        .iter()
+        .filter(|o| o.schema == schema && o.kind == ObjectKind::Index)
+        .map(|o| (&*o.name, o.detail.as_deref().unwrap()))
+        .collect();
+    // The partition's copy is its table's.
+    assert_eq!(
+        indexes,
+        [
+            ("events_by_day", "events"),
+            ("lines_pkey", "lines"),
+            ("orders_pkey", "orders"),
+        ]
+    );
+    let Some(ObjectDetails::Index(key)) = server
+        .object("sqz_trig", "orders_pkey", ObjectKind::Index)
+        .await
+        .unwrap()
+    else {
+        panic!("an index has a page");
+    };
+    assert_eq!((&*key.on, key.on_kind), ("orders", ObjectKind::Table));
+    assert_eq!(&*key.index.definition, "btree (id)");
+    assert!(key.index.constraint && key.index.valid && key.index.scans.is_some());
     for (name, _) in &listed {
         let read = || server.object("sqz_trig", name, ObjectKind::Trigger);
         let Some(ObjectDetails::Trigger(found)) = read().await.unwrap() else {

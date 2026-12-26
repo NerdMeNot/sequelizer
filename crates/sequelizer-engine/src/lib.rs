@@ -59,8 +59,8 @@ pub mod rows;
 pub mod rows_file;
 pub mod search;
 pub use object::{
-    Calls, Exposure, FunctionDetails, MatviewDetails, ObjectDetails, SequenceInfo, Similar,
-    TriggerDetails, TypeDetails, TypeShape, ViewColumn, ViewDetails, Volatility,
+    Calls, Exposure, FunctionDetails, IndexDetails, MatviewDetails, ObjectDetails, SequenceInfo,
+    Similar, TriggerDetails, TypeDetails, TypeShape, ViewColumn, ViewDetails, Volatility,
 };
 mod table;
 pub mod xlsx;
@@ -231,6 +231,7 @@ impl Engine {
                     ObjectKind::MaterializedView,
                     ObjectKind::Function,
                     ObjectKind::Trigger,
+                    ObjectKind::Index,
                     ObjectKind::Sequence,
                     ObjectKind::Type,
                     ObjectKind::ForeignTable,
@@ -290,7 +291,12 @@ impl Engine {
             Self::Sqlite | Self::Turso => Capabilities {
                 dialect: Dialect::Sqlite,
                 containers: &[Container::Database],
-                object_kinds: &[ObjectKind::Table, ObjectKind::View, ObjectKind::Trigger],
+                object_kinds: &[
+                    ObjectKind::Table,
+                    ObjectKind::View,
+                    ObjectKind::Trigger,
+                    ObjectKind::Index,
+                ],
                 cheap_row_estimates: false,
                 comments: false,
                 ..IN_A_FILE
@@ -307,6 +313,7 @@ const IN_A_FILE: Capabilities = Capabilities {
         ObjectKind::Table,
         ObjectKind::View,
         ObjectKind::Function,
+        ObjectKind::Index,
         ObjectKind::Sequence,
         ObjectKind::Type,
     ],
@@ -548,6 +555,7 @@ pub enum ObjectKind {
     /// What runs by itself when a table changes, called `stamp on orders`:
     /// two tables may each have a `stamp`.
     Trigger,
+    Index,
 }
 
 impl ObjectKind {
@@ -569,6 +577,7 @@ impl ObjectKind {
             Self::Subscription => "Subscriptions",
             Self::ForeignServer => "Foreign servers",
             Self::Trigger => "Triggers",
+            Self::Index => "Indexes",
         }
     }
 

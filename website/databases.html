@@ -52,18 +52,20 @@
 <div class="text">
 <h2 id="ways-h">The way in</h2>
 <p class="lead">Paste a URL, or fill it in.</p>
-<p>Nothing is saved until the server has accepted it. When it doesn’t, you see which step failed: the address, the bastion, the encryption, the password or the database.</p>
+<p>Nothing is saved until the server has accepted it. When it doesn’t, you see which step failed: the address, what is on the way, the encryption, the password or the database.</p>
 <p>Sequelizer reads only what you give it. It doesn’t scan ports, look through your Docker containers, or open your <code>.env</code> and <code>.pgpass</code> files.</p>
 </div>
 <figure class="shot ">
 <picture>
 <source media="(prefers-color-scheme: dark)" srcset="img/form-dark.webp">
-<img src="img/form.webp" width="1250" height="1700" loading="lazy" decoding="async" alt="The New connection form: seven databases to pick from, host, port, database and user, sign in with a password, AWS, Azure or Google, encryption set to Verify the server, and an SSH bastion with ssh-agent, a key file or a password.">
+<img src="img/form.webp" width="1250" height="1700" loading="lazy" decoding="async" alt="The New connection form: seven databases to pick from, host, port, database and user, sign in with a password, AWS, Azure or Google, encryption set to Verify the server, and Reach it with six ways: directly, an SSH bastion (picked), a proxy, Kubernetes, AWS SSM and Cloud SQL.">
 </picture>
 </figure>
 </div>
 <dl class="list">
 <div><dt>Through an SSH bastion</dt><dd>Signed in to with ssh-agent, a key file or a password, and through a second bastion where the first is behind one. You are shown each one’s host key before it is trusted. For PostgreSQL, MySQL and MariaDB.</dd></div>
+<div><dt>Through a proxy</dt><dd>SOCKS 5 or HTTP, with a user and password where it asks for them. For PostgreSQL, MySQL and MariaDB.</dd></div>
+<div><dt>In Kubernetes, or behind AWS SSM or Cloud SQL</dt><dd>Sequelizer runs the tool you already use, <code>kubectl</code>, <code>aws</code> or <code>cloud-sql-proxy</code>, while a connection needs it, and stops it after. For PostgreSQL, MySQL and MariaDB; Cloud SQL for the first two.</dd></div>
 <div><dt>By a socket</dt><dd>A socket’s path where the host goes, on this Mac or on the bastion. For PostgreSQL, MySQL and MariaDB.</dd></div>
 <div><dt>With a cloud login</dt><dd>AWS, Azure or Google vouches for you and no password is kept: one is made for each connection as it opens. All three for PostgreSQL and MySQL; AWS for MariaDB. It uses the AWS profile you name, or the <code>az</code> or <code>gcloud</code> command you have signed in with.</dd></div>
 <div><dt>Encrypted</dt><dd>Off, required, or with the server verified, against the system’s roots or a CA file you choose. Client certificates too.</dd></div>

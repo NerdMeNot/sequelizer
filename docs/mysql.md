@@ -21,7 +21,7 @@ driver crate would also have brought, and this one leaves out:
   with the server's RSA key, and no RSA is linked in. Connect with Encryption on, which every MySQL 8
   offers by itself. (One the server remembers signs in without.)
 - **MariaDB's `ed25519` logins.** The message says so and names the way in that works.
-- Compression, Unix sockets, and Kerberos, LDAP and PAM sign-ins.
+- Compression, and Kerberos, LDAP and PAM sign-ins.
 
 ## How it is asked
 

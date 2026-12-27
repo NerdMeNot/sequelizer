@@ -1,7 +1,7 @@
-//! Settings › General: whether AI is on, who answers and with which model,
+//! Settings › General: light or dark, then whether AI is on, who answers and with which model,
 //! what a month may cost, and the switch of every saved connection, each
-//! pressed for what the AI may do there. While the app's switch is off, it
-//! is all the page shows.
+//! pressed for what the AI may do there. While the app's switch is off,
+//! nothing else of AI is shown.
 
 use std::time::SystemTime;
 
@@ -21,9 +21,9 @@ use super::{
 use crate::ai_switch;
 use crate::assets::Icon;
 use crate::connect::engine_mark;
-use crate::theme::Palette;
 use crate::theme::size::{ICON, S1, S2, S3, S4};
 use crate::theme::ty::Type as _;
+use crate::theme::{self, Choice, Palette};
 use crate::ui::{Button, Kind, icon, segmented};
 
 /// On and off, as every switch says them.
@@ -85,6 +85,7 @@ impl Settings {
             .flex_col()
             .gap(px(S3))
             .child(title(palette, "General", ""))
+            .child(sheet(palette).child(look_row(palette, cx)))
             .child(
                 sheet(palette)
                     .child(app_row(palette, cx))
@@ -235,6 +236,46 @@ impl Settings {
             }));
         said_row(Icon::Gauge, "Monthly limit", said, edit, palette)
     }
+}
+
+/// Light, dark, or as the computer is.
+fn look_row(palette: &Palette, cx: &Context<Settings>) -> Div {
+    let picked = theme::choice(cx);
+    let said = match picked {
+        Choice::System => "As your computer is, and it changes when that does",
+        Choice::Light | Choice::Dark => "Every window at once",
+    };
+    div()
+        .p(px(S4))
+        .flex()
+        .items_center()
+        .gap(px(S4))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(S1))
+                .child(div().semibold().child("Light or dark"))
+                .child(note(palette, said))
+                .children(
+                    theme::trouble(cx)
+                        .map(|why| div().small().text_color(rgb(palette.danger)).child(why)),
+                ),
+        )
+        .child(segmented(
+            palette,
+            "look",
+            [
+                (Choice::Light, "Light", None),
+                (Choice::Dark, "Dark", None),
+                (Choice::System, "System", None),
+            ],
+            picked,
+            cx,
+            |_, choice, _, cx| theme::choose(choice, cx),
+        ))
 }
 
 /// The switch over everything.

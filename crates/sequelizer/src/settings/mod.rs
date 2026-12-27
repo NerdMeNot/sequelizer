@@ -1699,6 +1699,23 @@ mod tests {
         });
     }
 
+    /// Light, dark or the computer's, from Settings: at once, and kept.
+    #[gpui::test]
+    fn the_look_is_picked_here(cx: &mut gpui::TestAppContext) {
+        use crate::theme::{self, Appearance, Choice};
+
+        let (_, cx) = opened(Page::General, cx);
+        until(cx, "the choices", |cx| cx.debug_bounds("look-2").is_some());
+        press("look-1", cx);
+        assert_eq!(cx.read(theme::look), Appearance::Dark, "at once");
+        press("look-2", cx);
+        assert_eq!(cx.read(theme::choice), Choice::System);
+        let kept = cx.read(|cx| cx.global::<Local>().ask(|store| store.setting("look")));
+        let kept = cx.foreground_executor().block_on(kept).unwrap().unwrap();
+        assert_eq!(kept.as_deref(), Some("system"));
+        assert!(cx.read(theme::trouble).is_none());
+    }
+
     /// The app's switch, from Settings: off, the section shows it alone
     /// and nothing is looked for; on again, everything is back.
     #[gpui::test]

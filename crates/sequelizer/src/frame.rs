@@ -87,6 +87,7 @@ pub struct Frame {
     focus: FocusHandle,
     /// The Window menu ticks the window in front: made again as it changes.
     _activation: Subscription,
+    _look: Subscription,
 }
 
 impl Frame {
@@ -101,6 +102,9 @@ impl Frame {
         let activation = cx.observe_window_activation(window, |_, _, cx| {
             cx.defer(crate::windows::refresh_menus);
         });
+        let look = cx.observe_window_appearance(window, |_, window, cx| {
+            theme::follow(window.appearance(), cx);
+        });
         Self {
             page: Page::Home,
             back: Page::Home,
@@ -109,6 +113,7 @@ impl Frame {
             settings: None,
             focus: cx.focus_handle(),
             _activation: activation,
+            _look: look,
         }
     }
 

@@ -113,6 +113,7 @@ fn start(cx: &mut App, launched: std::time::Instant) -> anyhow::Result<()> {
     ai_switch::start(cx);
     end_well(cx);
     assets::load_fonts(cx)?;
+    theme::start(cx);
     windows::start(cx);
     editor::bind_keys(cx);
     field::bind_keys(cx);

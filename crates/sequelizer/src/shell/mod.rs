@@ -4909,7 +4909,7 @@ impl Render for Shell {
                 shell.show_tab(previous, window, cx);
             }))
             .on_action(cx.listener(|shell, _: &ToggleList, _, cx| shell.toggle_list(cx)))
-            .on_action(|_: &ToggleAppearance, _, cx| theme::toggle_look(cx))
+            .on_action(|_: &ToggleAppearance, _, cx| theme::toggle(cx))
             .on_action(cx.listener(|shell, _: &GoToObject, window, cx| {
                 shell.go_to_object("", window, cx);
             }))

@@ -6,7 +6,6 @@
 pub mod size;
 pub mod ty;
 
-use gpui::{App, Global};
 use sequelizer_engine::Hue;
 
 /// Which of the two palettes is showing.
@@ -18,15 +17,6 @@ pub enum Appearance {
 }
 
 impl Appearance {
-    /// The other half of the pair.
-    #[must_use]
-    pub const fn toggled(self) -> Self {
-        match self {
-            Self::Light => Self::Dark,
-            Self::Dark => Self::Light,
-        }
-    }
-
     /// This appearance's colours. The palettes are constants, so this hands
     /// out a reference and never copies one.
     pub const fn palette(self) -> &'static Palette {
@@ -37,33 +27,9 @@ impl Appearance {
     }
 }
 
-/// The app's one look. Every view reads it as it draws ([`palette`]); no
-/// view keeps its own, so two windows can't disagree.
-struct Look(Appearance);
+mod look;
 
-impl Global for Look {}
-
-/// The look now: light until one is set.
-pub fn look(cx: &App) -> Appearance {
-    cx.try_global::<Look>()
-        .map_or_else(Appearance::default, |look| look.0)
-}
-
-/// The colours to draw with now.
-pub fn palette(cx: &App) -> &'static Palette {
-    look(cx).palette()
-}
-
-/// Sets the look, and draws every window again in it.
-pub fn set_look(appearance: Appearance, cx: &mut App) {
-    cx.set_global(Look(appearance));
-    cx.refresh_windows();
-}
-
-/// Light to dark, or back.
-pub fn toggle_look(cx: &mut App) {
-    set_look(look(cx).toggled(), cx);
-}
+pub use look::{Choice, choice, choose, follow, look, palette, start, toggle, trouble};
 
 /// One theme's surfaces and inks, named by region.
 #[derive(Debug, PartialEq, Eq)]
@@ -423,38 +389,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn light_is_the_default_and_toggling_twice_returns() {
+    fn light_is_the_default() {
         assert_eq!(Appearance::default(), Appearance::Light);
-        assert_eq!(Appearance::Light.toggled().toggled(), Appearance::Light);
-    }
-
-    /// Draws nothing but notes the page colour it was drawn with.
-    struct Page(u32);
-
-    impl gpui::Render for Page {
-        fn render(
-            &mut self,
-            _: &mut gpui::Window,
-            cx: &mut gpui::Context<Self>,
-        ) -> impl gpui::IntoElement {
-            self.0 = palette(cx).page;
-            gpui::Empty
-        }
-    }
-
-    #[gpui::test]
-    fn every_window_follows_the_look(cx: &mut gpui::TestAppContext) {
-        let windows = [(); 2].map(|()| cx.add_window(|_, _| Page(0)));
-        for (appearance, page) in [
-            (Appearance::Dark, DARK.page),
-            (Appearance::Light, LIGHT.page),
-        ] {
-            cx.update(|cx| set_look(appearance, cx));
-            cx.run_until_parked();
-            for window in windows {
-                assert_eq!(window.read_with(cx, |view, _| view.0).unwrap(), page);
-            }
-        }
     }
 
     /// How far apart two colours are in lightness, as WCAG counts it.

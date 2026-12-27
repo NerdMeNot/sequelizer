@@ -538,7 +538,7 @@ impl Connections {
                 div().flex_1().flex().justify_end().child(
                     icon_button("look", look, palette.muted, palette)
                         .tooltip(tip(look_label, None))
-                        .on_click(|_, _, cx| theme::toggle_look(cx)),
+                        .on_click(|_, _, cx| theme::toggle(cx)),
                 ),
             )
     }

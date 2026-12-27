@@ -25,7 +25,6 @@ use crate::io::Io;
 use crate::local::Local;
 use crate::settings::{Page, Settings};
 use crate::shell::{Pending, Shell};
-use crate::theme;
 
 /// How a work window gets its connection.
 pub enum Opening {
@@ -161,10 +160,6 @@ pub fn in_background() -> bool {
 /// Starts keeping track of the windows. The app quits when the last one
 /// closes.
 pub fn start(cx: &mut App) {
-    // SEQUELIZER_DEV_DARK, for screenshots.
-    if std::env::var_os("SEQUELIZER_DEV_DARK").is_some() {
-        theme::set_look(theme::Appearance::Dark, cx);
-    }
     cx.set_global(Windows { frames: Vec::new() });
     cx.on_window_closed(|cx, _| {
         let open = cx.windows();

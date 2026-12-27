@@ -13,7 +13,7 @@ use sequelizer_net::tls::{ClientConfig, shake_hands};
 use sequelizer_net::{Report, finish};
 use tokio::time::timeout;
 
-use crate::sign::{caching_sha2, native};
+use crate::sign::{caching_sha2, ed25519, native, parsec, sealed};
 use crate::socket::Socket;
 use crate::wire::{Hello, Reader, UTF8, can, failure, put_text};
 use crate::{Error, Result};
@@ -243,18 +243,32 @@ impl Door {
                 Some((0xfe, rest)) if !rest.is_empty() => {
                     let mut rest = Reader(rest);
                     way = String::from_utf8_lossy(rest.until_zero()).into();
-                    challenge = rest.0.strip_suffix(&[0]).unwrap_or(rest.0).into();
+                    challenge = match &*way {
+                        // Any bytes, a nought at the end among them.
+                        "client_ed25519" | "parsec" => rest.0.get(..32).unwrap_or(rest.0),
+                        _ => rest.0.strip_suffix(&[0]).unwrap_or(rest.0),
+                    }
+                    .into();
                     if matches!(&*way, "mysql_clear_password" | "sha256_password") {
-                        self.tell_password(socket, &way, password).await?;
+                        self.tell_password(socket, &way, password, &challenge)
+                            .await?;
                     } else {
                         socket
                             .send(&self::proof(&way, password, &challenge)?)
                             .await?;
                     }
                 }
+                // How its key is made of the password, once asked.
+                Some((0x01, salt @ [b'P', ..])) if &*way == "parsec" => {
+                    let signed = parsec(password, &challenge, salt);
+                    socket.send(&signed.ok_or_else(cant_answer)?).await?;
+                }
                 // The password was checked against what the server kept.
                 Some((0x01, [3])) => {}
-                Some((0x01, [4])) => self.tell_password(socket, &way, password).await?,
+                Some((0x01, [4])) => {
+                    self.tell_password(socket, &way, password, &challenge)
+                        .await?;
+                }
                 _ => {
                     return Err(Error::SignIn {
                         why: format!("the server asked for something {way} never does").into(),
@@ -265,30 +279,50 @@ impl Door {
         }
     }
 
-    /// Sends the password itself, where nobody else can read it.
-    async fn tell_password(&self, socket: &mut Socket, way: &str, password: &str) -> Result<()> {
-        // What it checks others by, it keeps in the clear, or it asks
-        // another server: only the real one may have it.
-        let needs_sure = way == "mysql_clear_password";
-        let told = async |socket: &mut Socket| {
-            let told = [password.as_bytes(), &[0]].concat();
-            socket.send(&told).await
+    /// Sends the password itself: as it is where nobody else can read it,
+    /// sealed for the server's own key anywhere else. Over a connection
+    /// that isn't encrypted that key is the server's word alone, as its
+    /// certificate is with Encryption set to Required.
+    async fn tell_password(
+        &self,
+        socket: &mut Socket,
+        way: &str,
+        password: &str,
+        challenge: &[u8],
+    ) -> Result<()> {
+        let here = is_socket(&self.host);
+        let asks = match way {
+            // What it checks others by, it keeps in the clear, or it asks
+            // another server: only the real one may have it.
+            "mysql_clear_password" if here || (self.tls.is_some() && self.is_sure) => None,
+            "mysql_clear_password" => {
+                return Err(Error::SignIn {
+                    why: "This login's password goes to the server as it is (it is checked \
+                          somewhere else), so the server's certificate has to be checked first: \
+                          set Encryption to Verify the server"
+                        .into(),
+                    problem: ConnectProblem::Tls,
+                });
+            }
+            _ if self.tls.is_some() || password.is_empty() => None,
+            // The older one doesn't count a socket as private.
+            "sha256_password" => Some(1),
+            _ if here => None,
+            _ => Some(2),
         };
-        let why = if is_socket(&self.host) {
-            return told(socket).await;
-        } else if self.tls.is_none() {
-            "The server has to be sent the password once to check it, which needs an encrypted \
-             connection: set Encryption to Required, which MySQL offers by itself"
-        } else if needs_sure && !self.is_sure {
-            "This login's password goes to the server as it is (it is checked somewhere else), so \
-             the server's certificate has to be checked first: set Encryption to Verify the server"
-        } else {
-            return told(socket).await;
+        let Some(asks) = asks else {
+            return socket.send(&[password.as_bytes(), &[0]].concat()).await;
         };
-        Err(Error::SignIn {
-            why: why.into(),
-            problem: ConnectProblem::Tls,
-        })
+        socket.send(&[asks]).await?;
+        let packet = socket.packet().await?;
+        match packet.split_first() {
+            Some((0xff, _)) => Err(self.refused(failure(&packet))),
+            Some((0x01, key)) => {
+                let sealed = sealed(password, challenge, key);
+                socket.send(&sealed.ok_or_else(cant_answer)?).await
+            }
+            _ => Err(cant_answer()),
+        }
     }
 
     /// A password that was never given isn't one that was wrong.
@@ -316,11 +350,17 @@ fn opening(flags: u32, hello: &Hello) -> Vec<u8> {
     out
 }
 
+fn cant_answer() -> Error {
+    Error::Unexpected("a challenge this build can't answer".into())
+}
+
 fn proof(way: &str, password: &str, challenge: &[u8]) -> Result<Vec<u8>> {
     match way {
         "mysql_native_password" => Ok(native(password, challenge)),
-        "caching_sha2_password" => caching_sha2(password, challenge)
-            .ok_or_else(|| Error::Unexpected("a challenge this build can't answer".into())),
+        "caching_sha2_password" => caching_sha2(password, challenge).ok_or_else(cant_answer),
+        "client_ed25519" => Ok(ed25519(password, challenge)),
+        // Nothing yet: that asks how the key is made.
+        "parsec" => Ok(Vec::new()),
         other => Err(Error::SignIn {
             why: format!(
                 "This login signs in with {other}, which Sequelizer doesn't know yet: give it \

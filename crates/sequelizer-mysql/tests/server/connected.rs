@@ -20,7 +20,7 @@ fn it_signs_in_each_way_and_says_why_not() {
     assert!(port() < 5600 || is_maria);
     let of = |options: ConnectOptions<'_>| connected(&shop.io, &options).map(|s| s.version());
     let base = options(&shop.name);
-    // The password is checked in full the first time, and only over TLS.
+    // The password is checked in full the first time.
     let native = ConnectOptions {
         user: "sqz_native",
         password: Some("p'w"),
@@ -93,6 +93,63 @@ fn it_signs_in_each_way_and_says_why_not() {
         problem(ConnectOptions { port: 1, ..base }),
         ConnectProblem::Unreachable
     );
+}
+
+/// Each way a server may ask for a password, without encryption, which is
+/// where the password has to be proved or sealed: never remembered from a
+/// time before, wrong once, and right.
+#[test]
+fn it_signs_in_without_encryption_too() {
+    let shop = Shop::with("CREATE TABLE t (id INT PRIMARY KEY)");
+    let rows = |sql: &str| shop.server.run(sql).map(drop);
+    let is_maria = shop.server.engine() == Engine::MariaDb;
+    let ways: &[&str] = if is_maria {
+        // The older server has no `parsec`.
+        &["ed25519", "parsec"]
+    } else {
+        &["caching_sha2_password", "sha256_password"]
+    };
+    let long = "a passw\u{f6}rd longer than the challenge, for it to go round";
+    let mut tried = 0;
+    for (way, password) in ways.iter().flat_map(|way| [(way, "p"), (way, long)]) {
+        let user = format!("sqz_{way}");
+        if is_maria {
+            // There already, once a run before put it in.
+            rows(&format!("INSTALL SONAME 'auth_{way}'")).ok();
+        }
+        rows(&format!("DROP USER IF EXISTS '{user}'@'%'")).unwrap();
+        let made = rows(&if is_maria {
+            format!("CREATE USER '{user}'@'%' IDENTIFIED VIA {way} USING PASSWORD('{password}')")
+        } else {
+            format!("CREATE USER '{user}'@'%' IDENTIFIED WITH {way} BY '{password}'")
+        });
+        if let Err(error) = made {
+            assert_eq!(*way, "parsec", "{error}");
+            continue;
+        }
+        rows(&format!("GRANT ALL ON *.* TO '{user}'@'%'")).unwrap();
+        for tls in [Tls::Off, Tls::Require] {
+            // What it remembers of who signed in is let go.
+            rows("FLUSH PRIVILEGES").unwrap();
+            let with = |password| ConnectOptions {
+                user: &user,
+                password: Some(password),
+                tls,
+                ..options(&shop.name)
+            };
+            let wrong = connected(&shop.io, &with("no")).unwrap_err();
+            assert_eq!(
+                wrong.connect_problem(),
+                ConnectProblem::PasswordRefused,
+                "{way}: {wrong}"
+            );
+            let right = connected(&shop.io, &with(password));
+            right.unwrap_or_else(|why| panic!("{way}, {tls:?}: {why}"));
+            tried += 1;
+        }
+        rows(&format!("DROP USER '{user}'@'%'")).unwrap();
+    }
+    assert!(tried >= 4, "{tried}");
 }
 
 /// Where a password is good for a while only, each connection after the

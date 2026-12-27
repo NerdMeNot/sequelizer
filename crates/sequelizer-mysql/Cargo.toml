@@ -15,6 +15,9 @@ sequelizer-context.workspace = true
 sequelizer-engine.workspace = true
 sequelizer-net.workspace = true
 sequelizer-sql.workspace = true
+# What a password is proved with, or sealed for the server's key.
+aws-lc-rs.workspace = true
+ed25519-dalek.workspace = true
 thiserror.workspace = true
 # `io-util` reads and writes the socket; `rt` runs each connection on a task
 # of its own, asked over `sync`'s channels; `macros` and `time` wait for

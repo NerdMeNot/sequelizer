@@ -59,6 +59,12 @@ futures-sink = { version = "0.3.34", default-features = false }
 # post-quantum key exchange). The platform verifier checks server certificates
 # against the macOS Keychain, so company CAs work without exporting files.
 rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+# Already built by rustls and russh. MySQL's own way to send a password without TLS (RSA), and
+# the key derivation and signature of MariaDB's `parsec` logins (asked for 2026-12-27).
+aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys"] }
+# Already built by russh. MariaDB's `ed25519` logins sign with the password itself, hashed, where
+# the standard has a seed: `hazmat` is that signature, `digest` the hash it is made with.
+ed25519-dalek = { version = "3.0.0", default-features = false, features = ["digest", "hazmat"] }
 tokio-rustls = { version = "0.26.6", default-features = false }
 rustls-platform-verifier = { version = "0.7.1", default-features = false }
 # The AWS profile a person names for a lake's or a DuckDB database's files (approved

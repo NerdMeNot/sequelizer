@@ -1,10 +1,18 @@
 //! Proving a password without sending it: what each way of signing in
-//! answers to the server's challenge.
+//! answers to the server's challenge; and sealing one that has to be sent
+//! where others can read, so that only the server's key opens it.
 //!
 //! SHA-1 is here because `mysql_native_password`, `MariaDB`'s own way in,
 //! is made of it. It is used for nothing else.
 
-use sequelizer_net::tls::sha256;
+use std::num::NonZeroU32;
+
+use aws_lc_rs::rsa::{OAEP_SHA1_MGF1SHA1, OaepPublicEncryptingKey, PublicEncryptingKey};
+use aws_lc_rs::signature::Ed25519KeyPair;
+use aws_lc_rs::{pbkdf2, rand};
+use ed25519_dalek::hazmat::{ExpandedSecretKey, raw_sign};
+use ed25519_dalek::{Digest as _, Sha512, VerifyingKey};
+use sequelizer_net::tls::{public_key, sha256};
 
 /// `mysql_native_password`: `SHA1(p) ^ SHA1(challenge + SHA1(SHA1(p)))`.
 pub fn native(password: &str, challenge: &[u8]) -> Vec<u8> {
@@ -25,6 +33,58 @@ pub fn caching_sha2(password: &str, challenge: &[u8]) -> Option<Vec<u8>> {
     let once = sha256(password.as_bytes())?;
     let twice = sha256(&once)?;
     Some(either(&once, &sha256(&[&twice, challenge].concat())?))
+}
+
+/// `ed25519`, `MariaDB`'s: the challenge signed by a key made of the
+/// password's SHA-512, where the standard hashes a seed.
+pub fn ed25519(password: &str, challenge: &[u8]) -> Vec<u8> {
+    let hash: [u8; 64] = Sha512::digest(password.as_bytes()).into();
+    let key = ExpandedSecretKey::from_bytes(&hash);
+    let whose = VerifyingKey::from(&key);
+    raw_sign::<Sha512>(&key, challenge, &whose)
+        .to_bytes()
+        .to_vec()
+}
+
+/// `parsec`, `MariaDB`'s newer one: both sides' challenges signed by a key
+/// derived from the password, slowly. `salt`: what the server says of how
+/// (`P`, how slowly, the salt). `None`: not a way this knows.
+pub fn parsec(password: &str, challenge: &[u8], salt: &[u8]) -> Option<Vec<u8>> {
+    let [b'P', slowly @ 0..=3, salt @ ..] = salt else {
+        return None;
+    };
+    let mut seed = [0; 32];
+    pbkdf2::derive(
+        pbkdf2::PBKDF2_HMAC_SHA512,
+        NonZeroU32::new(1024 << slowly)?,
+        salt,
+        password.as_bytes(),
+        &mut seed,
+    );
+    let key = Ed25519KeyPair::from_seed_unchecked(&seed).ok()?;
+    let mut ours = [0; 32];
+    rand::fill(&mut ours).ok()?;
+    let signed = key.sign(&[challenge, &ours].concat());
+    Some([&ours, signed.as_ref()].concat())
+}
+
+/// `password` for the holder of the server's key alone (`pem`), mixed with
+/// the challenge so that it is good for this once.
+pub fn sealed(password: &str, challenge: &[u8], pem: &[u8]) -> Option<Vec<u8>> {
+    let told = password.as_bytes().iter().chain(&[0]);
+    let mixed: Vec<u8> = told
+        .zip(challenge.iter().cycle())
+        .map(|(a, b)| a ^ b)
+        .collect();
+    let key = PublicEncryptingKey::from_der(&public_key(pem)?).ok()?;
+    let key = OaepPublicEncryptingKey::new(key).ok()?;
+    let mut sealed = vec![0; key.ciphertext_size()];
+    let length = key
+        .encrypt(&OAEP_SHA1_MGF1SHA1, &mixed, &mut sealed, None)
+        .ok()?
+        .len();
+    sealed.truncate(length);
+    Some(sealed)
 }
 
 fn either(a: &[u8], b: &[u8]) -> Vec<u8> {
@@ -148,6 +208,30 @@ mod tests {
         ] {
             assert_eq!(hex(&sha1("a".repeat(length).as_bytes())), hash, "{length}");
         }
+    }
+
+    #[test]
+    fn a_mariadb_key_is_the_one_the_server_keeps() {
+        // From MariaDB's documentation: what it keeps for "secret",
+        // ZIgUREUg5PVgQ6LskhXmO+eZLS0nC8be6HPjYWR4YJY, in hexadecimal.
+        let kept = "648814444520e4f56043a2ec9215e63be7992d2d270bc6dee873e36164786096";
+        let kept: Vec<u8> = (0..32)
+            .map(|at| u8::from_str_radix(&kept[at * 2..at * 2 + 2], 16).unwrap())
+            .collect();
+        let whose = VerifyingKey::from_bytes(&kept.try_into().unwrap()).unwrap();
+        let signed = ed25519("secret", b"a challenge").try_into().unwrap();
+        let signed = ed25519_dalek::Signature::from_bytes(&signed);
+        assert!(whose.verify_strict(b"a challenge", &signed).is_ok());
+    }
+
+    #[test]
+    fn what_a_server_says_wrong_is_no_answer() {
+        assert_eq!(parsec("p", b"c", b""), None);
+        assert_eq!(parsec("p", b"c", b"X\0salt"), None);
+        // Asking for a derivation that would take for ever.
+        assert_eq!(parsec("p", b"c", b"P\x1fsalt"), None);
+        assert_eq!(parsec("p", b"c", b"P\0salt").map(|a| a.len()), Some(96));
+        assert_eq!(sealed("p", b"c", b"not a key"), None);
     }
 
     #[test]

@@ -17,11 +17,18 @@ SQL is written without it (`sequelizer_sql::path_in`).
 Written here rather than added as a crate, since a new dependency is the person's to decide. What a
 driver crate would also have brought, and this one leaves out:
 
-- **A password without TLS on MySQL 8 and later.** `caching_sha2_password` then wants it encrypted
-  with the server's RSA key, and no RSA is linked in. Connect with Encryption on, which every MySQL 8
-  offers by itself. (One the server remembers signs in without.)
-- **MariaDB's `ed25519` logins.** The message says so and names the way in that works.
 - Compression, and Kerberos, LDAP and PAM sign-ins.
+
+## Signing in
+
+`mysql_native_password`, `caching_sha2_password`, `sha256_password`, and MariaDB's `ed25519` and
+`parsec`: each with encryption on or off. The last two, and `mysql_native_password`, prove the
+password without sending it. MySQL 8's own way has to be sent it whenever the server doesn't
+remember the login: with Encryption off it is sealed for the server's RSA key (`sign.rs`'s `sealed`),
+so nobody listening can read it. That key is the server's word alone, so somebody able to stand in
+for the server could still be given the password, as with Encryption set to Required, which takes any
+certificate; Verify the server is what rules that out. `mysql_clear_password` is only ever answered
+on a verified connection or a socket.
 
 ## How it is asked
 

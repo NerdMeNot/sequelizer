@@ -8,7 +8,9 @@ use std::time::{Duration, Instant};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{CryptoProvider, aws_lc_rs, verify_tls12_signature, verify_tls13_signature};
 use rustls::pki_types::pem::PemObject as _;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
+use rustls::pki_types::{
+    CertificateDer, PrivateKeyDer, ServerName, SubjectPublicKeyInfoDer, UnixTime,
+};
 use rustls::{
     ClientConnection, DigitallySignedStruct, RootCertStore, SignatureScheme, SupportedCipherSuite,
 };
@@ -200,6 +202,14 @@ pub fn sha256(data: &[u8]) -> Option<Box<[u8]>> {
         return None;
     };
     Some(suite.common.hash_provider.hash(data).as_ref().into())
+}
+
+/// A public key as servers send theirs (PEM, `BEGIN PUBLIC KEY`), in its
+/// binary form.
+#[must_use]
+pub fn public_key(pem: &[u8]) -> Option<Box<[u8]>> {
+    let key = SubjectPublicKeyInfoDer::from_pem_slice(pem).ok()?;
+    Some(key.as_ref().into())
 }
 
 /// `Tls::Require`: accept any certificate, as libpq's `sslmode=require`

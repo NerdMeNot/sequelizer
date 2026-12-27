@@ -7089,6 +7089,8 @@ dependencies = [
 name = "sequelizer-mysql"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
+ "ed25519-dalek",
  "sequelizer-context",
  "sequelizer-engine",
  "sequelizer-net",

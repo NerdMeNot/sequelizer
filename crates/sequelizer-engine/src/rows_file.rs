@@ -2,7 +2,7 @@
 //! offers. Rows are given a part at a time and come back as the bytes to
 //! write, so however many there are, only a part is held. No IO.
 
-use crate::export::{Format, Kind, Writer};
+use crate::export::{Format, Kind, Writer, names_apart};
 use crate::xlsx::{End, Full, Workbook};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,6 +73,15 @@ impl RowsFile {
                 let to = To::Sheet(book);
                 return Ok((Self { to, columns }, start));
             }
+        };
+        let columns = if format == Format::JsonLines {
+            let apart = names_apart(columns.iter().map(|(name, _)| &**name));
+            let kinds = columns.iter().map(|(_, kind)| *kind);
+            // The file's own names.
+            let apart = apart.into_iter().map(|name| name.into_owned().into());
+            apart.zip(kinds).collect()
+        } else {
+            columns
         };
         let file = Self {
             to: To::Text(format),
@@ -162,6 +171,16 @@ mod tests {
         assert_eq!(made(Form::Pasted, true), "n\twho\n1\ta, b\n2\t\n");
         let json = "{\"n\": 1, \"who\": \"a, b\"}\n{\"n\": 2, \"who\": null}\n";
         assert_eq!(made(Form::Json, true), json);
+    }
+
+    // `SELECT a.id, b.id`: a reader of JSON keeps one value a name.
+    #[test]
+    fn two_columns_of_one_name_are_told_apart_in_json() {
+        let columns = ["id", "id", "id_2", "id"].map(|name| (name.into(), Kind::Number));
+        let row = || [vec![Some("1"), Some("2"), Some("3"), Some("4")]].into_iter();
+        let (mut file, _) = RowsFile::new(Form::Json, Box::new(columns), true).unwrap();
+        let json = String::from_utf8(file.rows(row()).unwrap()).unwrap();
+        assert_eq!(json, "{\"id\": 1, \"id_3\": 2, \"id_2\": 3, \"id_4\": 4}\n");
     }
 
     #[test]

@@ -2,12 +2,14 @@
 //! as CSV, tab-separated, JSON lines, a Markdown table, or (for a table's
 //! rows) one SQL INSERT.
 
+use std::borrow::Cow;
+
 use gpui::{
     AnyElement, ClipboardItem, Context, InteractiveElement as _, IntoElement, MouseDownEvent,
     ParentElement as _, Pixels, Point, StatefulInteractiveElement as _, Window, anchored, deferred,
     prelude::FluentBuilder as _,
 };
-use sequelizer_engine::export::{Format, Writer};
+use sequelizer_engine::export::{Format, Writer, names_apart};
 use sequelizer_engine::result::Cell;
 
 use super::selection::{self, Selection};
@@ -72,9 +74,16 @@ fn written(rows: &Rows, selection: Selection, how: CopyAs) -> Result<(String, u6
         .collect();
     let text = match how {
         CopyAs::Text(format) => {
-            let kinds: Vec<_> = columns
+            let names = columns.iter().map(|c| &*c.name);
+            let names = if format == Format::JsonLines {
+                names_apart(names)
+            } else {
+                names.map(Cow::Borrowed).collect()
+            };
+            let kinds: Vec<_> = names
                 .iter()
-                .map(|c| (&*c.name, sequelizer_engine::result::kind(c)))
+                .zip(&columns)
+                .map(|(name, c)| (&**name, sequelizer_engine::result::kind(c)))
                 .collect();
             let writer = Writer {
                 format,

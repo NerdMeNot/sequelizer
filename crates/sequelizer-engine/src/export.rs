@@ -6,6 +6,9 @@
 //! A writer appends to a `String` row by row, so an export of many pages
 //! never holds more than the page being written.
 
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
+
 /// What a column's values are, for formats that tell them apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -94,6 +97,34 @@ fn tsv_field(value: Option<&str>, out: &mut String) {
     } else {
         out.push_str(value);
     }
+}
+
+/// `names` with no two alike, for JSON, where of two values under one name
+/// only the last is read: a second `id` is `id_2`.
+#[must_use]
+pub fn names_apart<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<Cow<'a, str>> {
+    let names: Vec<&str> = names.into_iter().collect();
+    let theirs: HashSet<&str> = names.iter().copied().collect();
+    let mut seen: HashMap<&str, usize> = HashMap::with_capacity(names.len());
+    let mut made: HashSet<String> = HashSet::new();
+    names
+        .into_iter()
+        .map(|name| {
+            let nth = seen.entry(name).or_insert(0);
+            *nth += 1;
+            if *nth == 1 {
+                return Cow::Borrowed(name);
+            }
+            loop {
+                let apart = format!("{name}_{nth}");
+                // Both the caller and the names given out keep it.
+                if !theirs.contains(&*apart) && made.insert(apart.clone()) {
+                    return Cow::Owned(apart);
+                }
+                *nth += 1;
+            }
+        })
+        .collect()
 }
 
 /// A JSON string literal.

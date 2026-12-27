@@ -193,7 +193,11 @@ impl Line {
     /// connections a server has, and any transaction it was in, for
     /// seconds more.
     fn close(&self, own: &Baton) {
-        let request = self.client.post(self.at(Some(own), "v3/pipeline"));
+        // Nowhere safe to say so: the server ends it by itself.
+        let Ok(url) = self.at(Some(own), "v3/pipeline") else {
+            return;
+        };
+        let request = self.client.post(url);
         let request = request.body(with(Some(own), r#"{"type":"close"}"#));
         // Nobody waits for it, and the server ends it by itself if it fails.
         drop(tokio::spawn(request.send()));
@@ -284,16 +288,15 @@ impl Line {
         Ok(answer)
     }
 
-    fn at(&self, stream: Option<&Baton>, path: &str) -> String {
+    fn at(&self, stream: Option<&Baton>, path: &str) -> Result<String> {
         let base = stream.and_then(|stream| stream.base.as_deref());
-        let base = base.unwrap_or(&self.address.url);
-        format!("{}/{path}", base.trim_end_matches('/'))
+        goes_on_at(&self.address.url, base, path)
     }
 
     async fn post(&self, stream: Option<&Baton>, path: &str, body: &str) -> Result<Response> {
         let answer = self
             .client
-            .post(self.at(stream, path))
+            .post(self.at(stream, path)?)
             // The request keeps its body until it is sent.
             .body(body.to_owned())
             .send()
@@ -307,6 +310,19 @@ impl Line {
         let words = answer.text().await.unwrap_or_default();
         Err(refused(&self.address.host, self.has_token, status, &words))
     }
+}
+
+/// Where a stream goes on: at `base`, where the server named another place
+/// for it, else at the database's own `address`. The auth token goes there
+/// too, so never without encryption where the address has it.
+fn goes_on_at(address: &str, base: Option<&str>, path: &str) -> Result<String> {
+    let base = base.unwrap_or(address);
+    if address.starts_with("https://") && !base.starts_with("https://") {
+        return Err(Error::Unexpected(
+            "the server asked to go on without encryption, which would show your auth token".into(),
+        ));
+    }
+    Ok(format!("{}/{path}", base.trim_end_matches('/')))
 }
 
 /// Why `host` turned a request down.
@@ -453,6 +469,21 @@ mod tests {
         assert!(!told(false).contains("transaction"));
         assert!(told(true).contains("ended with it"));
         assert!(told(true).contains("nobody else write"));
+    }
+
+    #[test]
+    fn a_stream_never_goes_on_without_the_encryption_it_began_with() {
+        let shop = "https://shop.turso.io/";
+        let at = |address, base| goes_on_at(address, base, "v3/pipeline").ok();
+        assert_eq!(at(shop, None).unwrap(), "https://shop.turso.io/v3/pipeline");
+        assert_eq!(
+            at(shop, Some("https://one.turso.io")).unwrap(),
+            "https://one.turso.io/v3/pipeline"
+        );
+        assert_eq!(at(shop, Some("http://one.turso.io")), None);
+        assert_eq!(at(shop, Some("one.turso.io")), None);
+        // One that never had it, on this Mac.
+        assert!(at("http://127.0.0.1:8080/", Some("http://127.0.0.1:8081")).is_some());
     }
 
     #[test]

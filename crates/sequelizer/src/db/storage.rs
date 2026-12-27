@@ -4,7 +4,7 @@
 //! person's AWS or Azure is read unless they picked it.
 
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use aws_config::meta::region::ProvideRegion as _;
 use aws_config::profile::{ProfileFileCredentialsProvider, ProfileFileRegionProvider};
@@ -275,14 +275,45 @@ fn refused(name: &str, role: Option<&str>, error: &CredentialsError) -> String {
 /// app opened from the Finder isn't told.
 const THEY_ARE_IN: &str = "/opt/homebrew/bin:/usr/local/bin:/opt/homebrew/share/google-cloud-sdk/bin:/usr/local/share/google-cloud-sdk/bin";
 
+/// How long a cloud's command line is given: it asks a server, and one
+/// that waits for something else would wait for ever.
+const COMMAND_LINE: Duration = Duration::from_secs(45);
+
 /// What a cloud's command line, `program`, says. Waits for it.
 pub(super) fn told(program: &str, asked: &[&str]) -> std::io::Result<std::process::Output> {
     let path = std::env::var("PATH").unwrap_or_default();
-    std::process::Command::new(program)
+    let mut command = std::process::Command::new(program);
+    command
         .env("PATH", format!("{path}:{THEY_ARE_IN}"))
-        .args(asked)
-        .stdin(std::process::Stdio::null())
-        .output()
+        .args(asked);
+    output_within(command, COMMAND_LINE)
+}
+
+/// What `command` says, or that it took longer than `limit`, once ended.
+fn output_within(
+    mut command: std::process::Command,
+    limit: Duration,
+) -> std::io::Result<std::process::Output> {
+    use std::process::Stdio;
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let started = Instant::now();
+    // What it says is a token or a line or two, which a pipe holds.
+    while child.try_wait()?.is_none() {
+        if started.elapsed() > limit {
+            child.kill()?;
+            child.wait()?;
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!("it said nothing for {} seconds", limit.as_secs()),
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    child.wait_with_output()
 }
 
 /// A token for Azure's `resource` from `az login`, and when it runs out.
@@ -449,6 +480,18 @@ mod tests {
         let config = "[profile sso]\nsso_session = made-up-for-a-test\nsso_account_id = 1\nsso_role_name = r\nregion = eu-west-1\n[sso-session made-up-for-a-test]\nsso_region = eu-west-1\nsso_start_url = https://made-up.invalid/start\n";
         let ran_out = signs_in(&profile("sso"), config).err().unwrap();
         assert!(ran_out.contains("aws sso login --profile sso"), "{ran_out}");
+    }
+
+    #[test]
+    fn a_command_line_that_never_ends_is_not_waited_for() {
+        let mut quick = std::process::Command::new("/bin/echo");
+        quick.arg("abc");
+        let said = output_within(quick, Duration::from_secs(20)).unwrap();
+        assert_eq!(said.stdout, b"abc\n");
+        let mut stuck = std::process::Command::new("/bin/sleep");
+        stuck.arg("30");
+        let error = output_within(stuck, Duration::from_millis(100)).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
     }
 
     #[test]

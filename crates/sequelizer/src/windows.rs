@@ -470,6 +470,16 @@ pub fn saved_changed(cx: &mut App) {
     }
 }
 
+/// A dashboard was kept in window `own`: the others read theirs again.
+pub fn dashboards_kept(own: gpui::WindowId, cx: &mut App) {
+    for handle in frames(cx).into_iter().filter(|h| h.window_id() != own) {
+        handle
+            .update(cx, |frame, _, cx| frame.read_dashboards(cx))
+            // Closing meanwhile: nothing to read for.
+            .ok();
+    }
+}
+
 /// When the app started, kept while the start-up baseline times the first
 /// window (`SEQUELIZER_BENCH_START`).
 pub struct Bench(pub std::time::Instant);

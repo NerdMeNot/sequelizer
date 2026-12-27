@@ -184,6 +184,9 @@ impl Frame {
             // Entity handles are cheap references.
             let shell = open.shell.clone();
             self.go(Page::Work, window, cx);
+            if let Opening::Open { saved, .. } = &opening {
+                shell.update(cx, |shell, cx| shell.edited(saved, window, cx));
+            }
             return shell;
         }
         let shell = cx.new(|cx| Shell::new(opening, window, cx));
@@ -329,6 +332,13 @@ impl Frame {
         }
         self.home
             .update(cx, |_, cx| Connections::reread(window, cx));
+    }
+
+    /// Another window kept a dashboard.
+    pub fn read_dashboards(&self, cx: &mut Context<Self>) {
+        if let Some(shell) = self.shell() {
+            shell.update(cx, |shell, cx| shell.read_dashboards(cx));
+        }
     }
 
     /// Asks before quitting loses anything in this window; `None` where

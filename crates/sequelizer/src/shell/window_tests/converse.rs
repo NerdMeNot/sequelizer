@@ -500,6 +500,75 @@ fn a_model_without_tools_writes_without_them(cx: &mut TestAppContext) {
     until(cx, "the query", |cx| cx.debug_bounds("ask-run").is_some());
 }
 
+/// An answer stopped halfway is paid for all the same, so it counts; and
+/// one asked by rules that are tightened meanwhile doesn't go on by them.
+#[gpui::test]
+fn a_stopped_answer_counts_and_tighter_rules_stop_one(cx: &mut TestAppContext) {
+    const NAME: &str = "sqz_window_converse_stopped";
+    fn slowly(asked: &str) -> String {
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        describes_the_shop(asked)
+    }
+    fn counted(cx: &VisualTestContext) -> u64 {
+        let asking = cx.read(|cx| {
+            cx.global::<Local>().ask(|store| {
+                let spend = store.ai_spend_since(std::time::UNIX_EPOCH).unwrap();
+                spend.by_job.iter().map(|job| job.requests).sum()
+            })
+        });
+        wait(asking).unwrap()
+    }
+    /// Asks, and gives the request the time to leave.
+    fn begin(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+        asks(shell, SALES, cx);
+        for _ in 0..15 {
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+    let window = shop_answered(NAME, AiAccess::Read, slowly, cx);
+    let (shell, _sent, cx) = in_converse(window);
+    let assistant = shell.read_with(cx, |s, _| Entity::clone(&s.assistant));
+    let before = counted(cx);
+    begin(&shell, cx);
+    assistant.update(cx, crate::shell::assistant::Assistant::stop);
+    assert!(!assistant.read_with(cx, |a, _| a.busy()));
+    until(cx, "it to be counted", |cx| counted(cx) == before + 1);
+
+    begin(&shell, cx);
+    assert!(assistant.read_with(cx, |a, _| a.busy()));
+    let id = shell.read_with(cx, |s, _| s.saved.as_ref().unwrap().id);
+    let tightening = cx.read(|cx| {
+        cx.global::<Local>().ask(move |store| {
+            let audit = sequelizer_store::Audit {
+                scope: Scope {
+                    connection: NAME,
+                    database: NAME,
+                },
+                actor: Actor::Person,
+                surface: sequelizer_engine::Surface::Work,
+                sql: "AI privacy",
+                question: None,
+                approved_by: None,
+                outcome: "ok",
+            };
+            let none = sequelizer_engine::AiPrivacy {
+                query_text: false,
+                sample_rows: 0,
+                personal: sequelizer_engine::Personal::Never,
+            };
+            store.set_ai_privacy(id, none, &audit).unwrap();
+        })
+    });
+    wait(tightening).unwrap();
+    let asked = counted(cx);
+    shell.update(cx, |s, cx| s.saved_again(cx));
+    until(cx, "it to stop", |cx| {
+        assistant.read_with(cx, |a, _| !a.busy())
+    });
+    until(cx, "that one to be counted", |cx| counted(cx) > asked);
+}
+
 /// A bar of an answer pressed: the card shows only that instead, with no
 /// model asked, and Undo brings the answer back as it was read.
 #[gpui::test]

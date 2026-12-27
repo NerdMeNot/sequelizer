@@ -710,7 +710,7 @@ impl Shell {
             Link::Open { connection, .. } => {
                 // The new connection's own copy of the name.
                 let database: Box<str> = connection.database().into();
-                self.change_database(&database, window, cx);
+                self.change_database(&database, super::Login::AsOpen, window, cx);
             }
             Link::Offline { .. } => self.reconnect(cx),
             Link::Connecting { .. } => {}

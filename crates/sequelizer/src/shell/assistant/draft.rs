@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use gpui::{AsyncApp, WeakEntity};
-use sequelizer_ai::{Conversation, Spend, Tool, Trouble};
+use sequelizer_ai::{Conversation, Tool, Trouble};
 use sequelizer_context::atlas::{Probe, Seen};
 use sequelizer_context::facts::{self, Facts};
 use sequelizer_context::knowledge::{self, DraftFrom};
@@ -17,7 +17,7 @@ use sequelizer_engine::{AiAccess, Personal};
 use sequelizer_pg::atlas::{probe_sql, seen};
 use sequelizer_store::{Actor, Audit, Scope};
 
-use super::{Assistant, Place, Rules, read_rules, record_spend};
+use super::{Assistant, Place, Rules, read_rules};
 use crate::ai::{self, Key};
 use crate::io::Io;
 use crate::local::Local;
@@ -328,9 +328,9 @@ pub(super) async fn written(
     let tools: Arc<[Tool]> = Arc::from(Vec::new());
     let stepping = cx.update(|cx| {
         ai::step_within(
-            cx.global::<Io>(),
+            cx,
             &gateway,
-            vendor,
+            (vendor, &model),
             conversation,
             (preamble.into(), tools),
             None,
@@ -338,19 +338,12 @@ pub(super) async fn written(
         )
     });
     let (_, stepped) = stepping.await;
-    let stepped = match stepped {
-        Ok(stepped) => stepped,
-        Err(trouble) => {
-            record_spend(model, Spend::default(), cx).await;
-            return Err(trouble);
-        }
-    };
+    let stepped = stepped?;
     let tokens = stepped
         .spend
         .input_tokens
         .unwrap_or_default()
         .saturating_add(stepped.spend.output_tokens.unwrap_or_default());
-    record_spend(model, stepped.spend, cx).await;
     let text = knowledge::unfenced(&stepped.text);
     if text.is_empty() {
         return Err(refused(

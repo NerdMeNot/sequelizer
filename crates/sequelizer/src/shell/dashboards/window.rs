@@ -154,6 +154,10 @@ impl Shell {
                     self.finder.update(cx, Finder::refresh);
                 }
             }
+            DashboardsEvent::Kept => {
+                let own = window.window_handle().window_id();
+                cx.defer(move |cx| crate::windows::dashboards_kept(own, cx));
+            }
             DashboardsEvent::Write(made_for) => self.write_for(*made_for, window, cx),
             DashboardsEvent::AskFor(made_for) => self.ask_for(*made_for, window, cx),
             DashboardsEvent::NewOneIs(kept) => self.new_one_is(*kept, cx),

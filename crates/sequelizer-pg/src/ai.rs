@@ -90,6 +90,10 @@ pub enum Refused {
     )]
     NotAWrite,
     #[error(
+        "the statement holds more than one write, and an approval is for one: draft them one at a time"
+    )]
+    SeveralWrites,
+    #[error(
         "the write calls {0}(), a function defined in this database whose body could change more than rows; run it yourself if you mean to"
     )]
     WriteFunction(Box<str>),

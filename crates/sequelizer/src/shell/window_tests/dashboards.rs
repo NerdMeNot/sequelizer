@@ -641,6 +641,45 @@ fn a_late_answer_is_never_shown_under_another_filter(cx: &mut TestAppContext) {
     }
 }
 
+/// Changed in another window while it is being edited here: Done says so
+/// before it writes over it, and Discard shows the other one's.
+#[gpui::test]
+fn done_never_writes_over_another_windows_dashboard_unsaid(cx: &mut TestAppContext) {
+    let (shell, _sent, cx) = shop_converse("sqz_window_dash_two", cx);
+    let (questions, view) = views(&shell, cx);
+    click("rail-questions", cx);
+    keep(&questions, ALL, "All of them", cx);
+    click("rail-dashboards", cx);
+    new_blank(cx);
+    cx.simulate_input("Mine");
+    click("put-1", cx);
+    click("dashboard-done", cx);
+    until(cx, "it to be kept", |cx| {
+        view.read_with(cx, |view, _| view.all().len() == 1 && !view.editing())
+    });
+    view.update_in(cx, |view, window, cx| view.dev_take("edit", "", window, cx));
+    cx.run_until_parked();
+    let (id, mut theirs) = view.read_with(cx, |view, _| {
+        let kept = &view.all()[0];
+        (kept.id, kept.board.clone())
+    });
+    theirs.name = "Theirs".into();
+    let saving = cx.update(|_, cx| {
+        cx.global::<crate::local::Local>()
+            .ask(move |store| store.save_dashboard(id, &theirs).unwrap())
+    });
+    assert_eq!(wait(saving), Some(true));
+    click("dashboard-done", cx);
+    let name =
+        |cx: &VisualTestContext| view.read_with(cx, |view, _| view.all()[0].board.name.to_string());
+    until(cx, "theirs to be read", |cx| name(cx) == "Theirs");
+    assert!(view.read_with(cx, |view, _| view.editing()), "still here");
+    click("dashboard-done", cx);
+    until(cx, "mine to be kept, now it is asked for", |cx| {
+        name(cx) == "Mine" && view.read_with(cx, |view, _| !view.editing())
+    });
+}
+
 /// A filter on a column reaches the questions whose rows have it, though
 /// none has a filter of its own, and the picked tile can be left out.
 #[gpui::test]

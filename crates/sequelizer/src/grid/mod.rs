@@ -432,6 +432,8 @@ pub enum Released {
     Switched,
     /// The connection dropped: what was read is kept, the rest is gone.
     Lost,
+    /// Further rows couldn't be read; the header says why.
+    Unread,
 }
 
 /// How long the rows in view must stay put before a page far from any
@@ -1230,15 +1232,12 @@ impl ResultGrid {
                             }
                             rows.pages.insert(index, page, &rows.visible);
                         }
+                        // Those read before stay, and what was typed in them.
                         Err(error) => {
                             rows.pages.failed(index);
-                            grid.state = State::Failed {
-                                failure: Box::new(Failure::new(&error, None, None)),
-                                took: Duration::ZERO,
-                            };
-                            cx.emit(ResultEvent::Changed);
-                            cx.notify();
-                            return;
+                            rows.pages.stop();
+                            rows.released = Some(Released::Unread);
+                            rows.note = Some(format!("Not read further: {error}").into());
                         }
                     }
                 }
@@ -1702,6 +1701,9 @@ impl ResultGrid {
                     ),
                     Some(Released::Switched) => {
                         format!("{text} · released when the database changed")
+                    }
+                    Some(Released::Unread) => {
+                        format!("{text} · the rest couldn\u{2019}t be read: run again to try")
                     }
                     Some(Released::Lost) => format!(
                         "{text} · kept from before the connection dropped: run again to read further"

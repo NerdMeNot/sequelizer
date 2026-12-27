@@ -2619,6 +2619,23 @@ fn tell<T, E: Into<Error>>(reply: oneshot::Sender<Result<T, Error>>, read: Resul
     reply.send(read.map_err(Into::into)).ok();
 }
 
+/// Runs what the person wrote. With all its rows here at once there is
+/// nothing more to read: a function that wrote is committed now, and no
+/// lock waits for the next statement.
+async fn run(
+    server: &mut Server,
+    (sql, first_page): (&str, u32),
+    reply: oneshot::Sender<Result<Outcome, Error>>,
+) {
+    let ran = server.run(sql, first_page).await;
+    let whole = matches!(&ran, Ok(Outcome::Rows(rows)) if rows.len.is_some());
+    tell(reply, ran);
+    if whole {
+        // Failing to close is reported by the next statement.
+        server.close_rows().await.ok();
+    }
+}
+
 async fn answer(server: &mut Server, request: Request) {
     match request {
         Request::Run {
@@ -2626,7 +2643,7 @@ async fn answer(server: &mut Server, request: Request) {
             first_page,
             reply,
         } => {
-            tell(reply, server.run(&sql, first_page).await);
+            run(server, (&sql, first_page), reply).await;
         }
         Request::Fetch {
             start,

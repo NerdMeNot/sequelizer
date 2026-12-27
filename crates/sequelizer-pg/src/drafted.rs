@@ -170,6 +170,19 @@ fn written(plan: &[Box<str>]) -> std::result::Result<Write, Refused> {
                 .map(|rest| (operation, rest))
         })
         .ok_or(Refused::NotAWrite)?;
+    // One write can carry others (`WITH gone AS (DELETE …) INSERT …`), and
+    // what the person approves names only the top one.
+    let inner = |line: &str| {
+        let node = line.trim_start().strip_prefix("->  ");
+        node.is_some_and(|node| {
+            ["Insert on ", "Update on ", "Delete on ", "Merge on "]
+                .iter()
+                .any(|write| node.starts_with(write))
+        })
+    };
+    if plan.iter().skip(1).any(|line| inner(line)) {
+        return Err(Refused::SeveralWrites);
+    }
     let table = rest.split_whitespace().next().unwrap_or_default();
     let estimate = top
         .split_once(" rows=")
@@ -211,6 +224,24 @@ mod tests {
             .as_ref(),
             "\"Odd\".\"T\""
         );
+    }
+
+    #[test]
+    fn a_write_that_carries_another_is_refused() {
+        let hidden = plan(&[
+            "Insert on public.log  (cost=1.00..2.00 rows=0 width=0)",
+            "  CTE gone",
+            "    ->  Delete on public.orders  (cost=0.00..1.00 rows=9 width=6)",
+            "          ->  Seq Scan on public.orders  (cost=0.00..1.00 rows=9 width=6)",
+        ]);
+        assert_eq!(written(&hidden), Err(Refused::SeveralWrites));
+        // A partitioned table's parts are its own.
+        let parts = plan(&[
+            "Update on public.sales  (cost=0.00..1.00 rows=0 width=0)",
+            "  Update on public.sales_2026 sales_1",
+            "  ->  Seq Scan on public.sales_2026 sales_1  (cost=0.00..1.00 rows=1 width=10)",
+        ]);
+        assert!(written(&parts).is_ok());
     }
 
     #[test]

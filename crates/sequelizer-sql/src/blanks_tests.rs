@@ -280,6 +280,34 @@ fn a_stretch_of_days_holds_both_its_ends() {
     }
 }
 
+/// Only the end of a longer expression is beside the blank: written over by
+/// itself, the filter would quietly ask for something else.
+#[test]
+fn a_range_never_takes_the_end_of_an_expression_for_a_column() {
+    let two: [Box<str>; 2] = ["1".into(), "2".into()];
+    let within = Given::Within(Some("2013-01-01"), "2014-01-01");
+    let between = Given::Between(Some(("1", true)), Some(("9", true)));
+    for value in [within, between, Given::Holds("x"), Given::AllBut(&two)] {
+        for sql in [
+            "SELECT 1 FROM r WHERE a - b = :x",
+            "SELECT 1 FROM r WHERE a || b = :x",
+            "SELECT 1 FROM r WHERE b = :x + 1",
+        ] {
+            assert!(fill(PG, sql, |_| Some(value)).is_err(), "{sql} {value:?}");
+        }
+        for sql in [
+            "SELECT 1 FROM r WHERE b = :x",
+            "SELECT 1 FROM r WHERE (r.b = :x) AND NOT c = 1",
+            "SELECT b = :x, 1 FROM r",
+        ] {
+            assert!(fill(PG, sql, |_| Some(value)).is_ok(), "{sql} {value:?}");
+        }
+    }
+    // Picked ones go in the place of the operator alone.
+    let picked = fill(PG, "SELECT 1 WHERE a - b = :x", |_| Some(Given::Each(&two)));
+    assert!(picked.unwrap().contains("a - b IN ("));
+}
+
 #[test]
 fn blanks_go_back_where_they_were_in_sql_changed_since() {
     let sql = "SELECT count(*) FROM r WHERE at >= :since AND shop = :shop AND kind = :kind \

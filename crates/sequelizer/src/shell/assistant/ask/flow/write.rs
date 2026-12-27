@@ -426,7 +426,7 @@ async fn work(
         conversation = back.unwrap_or_default();
         if !stepped.calls.is_empty() {
             let what = looked_at(&stepped.calls);
-            record(this, session, &what, started, stepped.spend, cx).await;
+            record(this, &what, started, stepped.spend, cx);
             let mut answers = Vec::with_capacity(stepped.calls.len());
             for call in stepped.calls {
                 let outcome = look(this, session, sent, &call, cx).await;
@@ -443,7 +443,7 @@ async fn work(
             (0, None) => "Read your question and wrote the query",
             _ => "Wrote it again",
         };
-        record(this, session, what, started, stepped.spend, cx).await;
+        record(this, what, started, stepped.spend, cx);
         match draft(this, session, sent, &stepped.text, &mut so_far, cx).await {
             Ok(Came::Query(written)) => {
                 let doubts = repeated(session, &written.sql);

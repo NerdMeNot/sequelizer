@@ -35,6 +35,7 @@ fn window_with<'a>(
         cx.set_global(local);
         crate::ai_switch::start(cx);
         crate::shell::bind_keys(cx);
+        crate::shell::bind_finder_keys(cx);
     });
     reopen(&saved, cx)
 }
@@ -155,7 +156,7 @@ fn whatever_leaves_asks_first(cx: &mut TestAppContext) {
         cx.simulate_prompt_answer("Cancel");
     }
     shell.update_in(cx, |s, window, cx| {
-        s.change_database("postgres", window, cx);
+        s.change_database("postgres", crate::shell::Login::AsOpen, window, cx);
     });
     cx.simulate_prompt_answer("Cancel");
     cx.run_until_parked();
@@ -167,7 +168,7 @@ fn whatever_leaves_asks_first(cx: &mut TestAppContext) {
         assert!(s.txn.state().is_open());
     });
     shell.update_in(cx, |s, window, cx| {
-        s.change_database("postgres", window, cx);
+        s.change_database("postgres", crate::shell::Login::AsOpen, window, cx);
     });
     cx.simulate_prompt_answer("Go On Anyway");
     until(cx, "the other database", |cx| {
@@ -211,4 +212,38 @@ fn a_closed_query_comes_back_and_staying_keeps_the_tabs(cx: &mut TestAppContext)
     cx.simulate_prompt_answer("Cancel");
     cx.run_until_parked();
     shell.update(cx, |s, _| assert!(!s.was_emptied()));
+}
+
+/// ⌘K closed again leaves the page it was opened over, and gives it the
+/// keyboard back.
+#[gpui::test]
+fn escaping_the_finder_stays_on_the_page(cx: &mut TestAppContext) {
+    let (shell, cx) = window_with("sqz_window_closing_finder", cx);
+    click("rail-dashboards", cx);
+    assert!(shell.read_with(cx, |s, _| s.dashboards_shown()));
+    let before = cx.update(|window, cx| window.focused(cx));
+    shell.update_in(cx, |s, window, cx| {
+        s.find("", crate::shell::finder::Mode::Commands, window, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("escape");
+    assert!(shell.read_with(cx, |s, _| s.dashboards_shown() && !s.finding));
+    assert_eq!(cx.update(|window, cx| window.focused(cx)), before);
+}
+
+/// Renamed in Connections while its window is open: what is kept from then
+/// on is kept under the new name, where the rest was moved.
+#[gpui::test]
+fn a_renamed_connection_keeps_under_its_new_name(cx: &mut TestAppContext) {
+    let (shell, cx) = window_with("sqz_window_closing_renamed", cx);
+    let mut saved = shell.read_with(cx, |s, _| s.saved.clone().unwrap());
+    saved.name = "another name".into();
+    shell.update(cx, |s, cx| s.moved_to(saved, cx));
+    cx.run_until_parked();
+    let (connection, database) = shell.read_with(cx, |s, _| {
+        let scope = s.link.scope();
+        (scope.connection.to_owned(), scope.database.to_owned())
+    });
+    assert_eq!(connection, "another name");
+    assert_eq!(database, "sqz_window_closing_renamed");
 }

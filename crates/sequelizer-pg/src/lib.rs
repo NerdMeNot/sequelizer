@@ -94,6 +94,11 @@ pub enum Error {
     Refused(#[from] Refused),
     #[error("the server sent {0}, which this build cannot read")]
     Unexpected(Box<str>),
+    /// COMMIT, of a transaction in which a statement had failed.
+    #[error(
+        "nothing was committed: a statement had failed in this transaction, so the server rolled all of it back"
+    )]
+    RolledBack,
     /// The password couldn't be had where the connection says it is: none
     /// typed, nothing in libpq's files, or its command failed.
     #[error("{0}")]

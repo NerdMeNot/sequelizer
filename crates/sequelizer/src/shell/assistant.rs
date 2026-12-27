@@ -42,7 +42,7 @@ pub(in crate::shell) mod writes;
 use std::future::Future;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use crate::settings::Page;
 use gpui::{
@@ -59,10 +59,10 @@ use sequelizer_engine::{
 };
 use sequelizer_sql::blanks;
 use sequelizer_store::{
-    Actor, AiUse, Audit, ConnectionAi, Environment, KeyFrom, SavedConnection, Scope, Written,
+    Actor, Audit, ConnectionAi, Environment, KeyFrom, SavedConnection, Scope, Written,
 };
 
-use crate::ai::{self, Answers, Key};
+use crate::ai::{self, Answers, Key, MonthLimit};
 use crate::ai_reader::AiReader;
 use crate::ai_switch;
 use crate::db::{Connection, Credentials, Target};
@@ -89,9 +89,6 @@ const SENT_QUESTIONS: usize = 12;
 /// The longest question sent: past it, long SQL belongs in a query tab,
 /// which the assistant sees (cut to `LOOKING_AT_CHARS`) in Looking at.
 const QUESTION_CHARS: usize = 8_000;
-
-/// The job whose model answers.
-const JOB: &str = sequelizer_ai::ANSWERS;
 
 /// What a conversation tells the shell.
 pub enum AssistantEvent {
@@ -232,32 +229,34 @@ pub(super) struct Rules {
     wanted: Option<fit::Asked>,
 }
 
-/// The month's AI limit and what is spent of it.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct MonthLimit {
-    pub(super) limit: f64,
-    pub(super) spent: f64,
-}
-
-impl MonthLimit {
-    /// Spent most of it: Converse says so before it runs out.
-    const NEAR: f64 = 0.8;
-
-    /// Whether `more` on top of what is spent reaches the limit.
-    pub(super) fn reached(self, more: f64) -> bool {
-        self.spent + more >= self.limit
-    }
-
-    /// Spent at least most of it but not all.
-    pub(super) fn near(self) -> bool {
-        !self.reached(0.) && self.spent >= self.limit * Self::NEAR
-    }
-}
-
 impl Rules {
     /// Who starts the queries it writes.
     const fn running(&self) -> Running {
         Running::of(self.access, self.unasked)
+    }
+
+    /// Whether these let the AI do or read less than `before` did.
+    fn tighter_than(&self, before: &Self) -> bool {
+        self.access < before.access
+            || (before.unasked && !self.unasked)
+            || self.scope != before.scope
+            || self.tells_less_than(before)
+    }
+
+    fn tells_less_than(&self, before: &Self) -> bool {
+        self.privacy.sample_rows < before.privacy.sample_rows
+            || self.privacy.personal < before.privacy.personal
+            || (before.privacy.query_text && !self.privacy.query_text)
+    }
+
+    /// Whether what was read under `before` may be more than the one who
+    /// answers now may be told: less is sent, or somebody else gets it.
+    fn may_not_be_told(&self, before: &Self) -> bool {
+        let who = |rules: &Self| rules.model.as_deref().and_then(ai::vendor_of);
+        self.tells_less_than(before)
+            || self.scope != before.scope
+            || who(self) != who(before)
+            || self.address != before.address
     }
 
     /// The AI's session may run reads here. Their rows go to the model
@@ -1082,6 +1081,36 @@ impl Assistant {
         self.refresh(cx);
     }
 
+    /// The rules as they are now. What they don't let a provider see
+    /// doesn't stay in the conversation. Returns whether they are tighter
+    /// than those before.
+    fn take_rules(&mut self, rules: Option<Rules>) -> bool {
+        // A quiet one never runs anything, whatever is allowed here.
+        let rules = match &self.quiet {
+            Some(_) => rules.map(Rules::only_suggest),
+            None => rules,
+        };
+        let before = std::mem::replace(&mut self.rules, rules);
+        let (Some(before), Some(now)) = (&before, &self.rules) else {
+            return false;
+        };
+        let (tighter, unseen) = (now.tighter_than(before), now.may_not_be_told(before));
+        if unseen && self.conversation.is_some() {
+            self.retell();
+        }
+        tighter
+    }
+
+    /// The conversation again from its words alone, as one opened later has
+    /// it: no rows that were read for it.
+    fn retell(&mut self) {
+        let mut conversation = Conversation::new();
+        for turn in self.turns.iter().filter(|turn| turn.again.told) {
+            conversation.answered(turn.asks(), &turn.kept_answer());
+        }
+        self.conversation = Some(conversation);
+    }
+
     /// Reads this connection's rules and model, for the footer.
     pub fn refresh(&mut self, cx: &Context<Self>) {
         let Some(place) = &self.place else {
@@ -1091,7 +1120,10 @@ impl Assistant {
         self.loading = Some(cx.spawn(async move |this, cx| {
             let rules = reading.await;
             this.update(cx, |assistant, cx| {
-                assistant.rules = rules;
+                // An answer under way was asked by the looser ones.
+                if assistant.take_rules(rules) && assistant.busy() {
+                    assistant.stop(cx);
+                }
                 // What waits for Run follows the change too: its own copy.
                 if let (Some(session), Some(rules)) = (&mut assistant.session, &assistant.rules) {
                     session.rules = rules.clone();
@@ -1716,11 +1748,7 @@ fn read_rules(
             // Unreadable: nobody is asked.
             Ok(Answers::Nobody) | Err(_) => (None, None, None),
         };
-        let (since, ..) = crate::settings::month(SystemTime::now());
-        let limit = store.ai_limit_usd().ok().flatten();
-        let spent = store
-            .ai_spend_since(since)
-            .map_or(0., |spend| spend.total_usd());
+        let budget = ai::month_limit(store);
         let (access, ai) = match saved {
             // As it is kept now: it may have changed since the window opened.
             Some((id, access)) => (
@@ -1751,7 +1779,7 @@ fn read_rules(
             privacy: ai.privacy,
             unasked: ai.unasked,
             scope: ai.scope,
-            budget: limit.map(|limit| MonthLimit { limit, spent }),
+            budget,
             knowledge: knowledge.into(),
             differs: differs.into(),
             wanted,
@@ -1831,6 +1859,7 @@ pub(super) fn settings_for(trouble: &Trouble, model: &str) -> Option<Page> {
     match trouble.cause {
         Cause::Key | Cause::Credit => Some(vendor.map_or(Page::General, Page::Provider)),
         Cause::Model | Cause::Slow | Cause::TooLong => Some(Page::Pick),
+        Cause::Limit => Some(Page::General),
         // A server's address is set on its provider's page.
         Cause::Unreachable => vendor
             .filter(|vendor| {
@@ -1855,7 +1884,7 @@ pub(super) const fn headline(cause: Cause) -> Option<&'static str> {
         Cause::TooLong => Some("This conversation is too long for the model"),
         Cause::Slow => Some("The model took too long"),
         Cause::Answer => Some("The model answered with an error"),
-        Cause::Other => None,
+        Cause::Other | Cause::Limit => None,
     }
 }
 
@@ -1879,7 +1908,8 @@ async fn answer(
     cx: &mut AsyncApp,
 ) {
     let prepared = this.update(cx, |assistant, cx| {
-        assistant.rules.clone_from(&rules);
+        // The question's own copy goes on with it.
+        assistant.take_rules(rules.clone());
         assistant.narrow();
         let prepared = prepare(assistant, rules, question);
         if let Err(state) = &prepared {
@@ -1950,27 +1980,6 @@ async fn answer(
         assistant.refresh(cx);
     })
     .ok();
-}
-
-/// What one step cost, against the month's limit: recorded once, as the
-/// step ends. Unrecorded, the limit
-/// would undercount; the answer stands either way.
-async fn record_spend(model: Box<str>, spend: Spend, cx: &AsyncApp) {
-    cx.update(|cx| {
-        cx.global::<Local>().ask(move |store| {
-            store
-                .ai_used(&AiUse {
-                    at: SystemTime::now(),
-                    job: JOB,
-                    model: &model,
-                    tokens_in: spend.input_tokens,
-                    tokens_out: spend.output_tokens,
-                    cost_usd: spend.cost_usd,
-                })
-                .ok()
-        })
-    })
-    .await;
 }
 
 /// Why there are no rules to ask by, and what to do.
@@ -2109,7 +2118,6 @@ async fn steps(
             }
         };
         let (calls, text, spend) = (stepped.calls, stepped.text, stepped.spend);
-        record_spend(asked.model.clone(), spend, cx).await;
         let kept = this.update(cx, |assistant, cx| {
             assistant.conversation = conversation;
             assistant.update_turn(cx, |turn| {
@@ -2242,9 +2250,9 @@ async fn send_step(
     let listening = thinking::listen(this, hearing, thinking::Words::Answer, cx);
     let stepping = cx.update(|cx| {
         ai::step(
-            cx.global::<Io>(),
+            cx,
             gateway,
-            asked.vendor,
+            (asked.vendor, &asked.model),
             conversation,
             (Arc::clone(&asked.preamble), Arc::clone(&asked.tools)),
             Some(heard),

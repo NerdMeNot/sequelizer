@@ -558,6 +558,7 @@ impl Server {
     /// A statement that is not a query: run as written. Rows it returns
     /// (EXPLAIN, SHOW, RETURNING) are read whole into one page.
     async fn run_plain(&mut self, sql: &str) -> Result<Outcome> {
+        let had_failed = self.in_transaction && self.failed;
         // Sent after the statement, as its own message: whether the
         // session is now inside a transaction block (BEGIN, COMMIT and
         // their kind change it). It fails only in an aborted one.
@@ -577,6 +578,13 @@ impl Server {
             }
         }
         let messages = messages?;
+        // The server takes COMMIT of a failed one without a word.
+        if had_failed
+            && !self.in_transaction
+            && matches!(first_word(sql).as_str(), "COMMIT" | "END")
+        {
+            return Err(Error::RolledBack);
+        }
         let described = messages.iter().find_map(|m| match m {
             SimpleQueryMessage::RowDescription(columns) => Some(columns),
             _ => None,

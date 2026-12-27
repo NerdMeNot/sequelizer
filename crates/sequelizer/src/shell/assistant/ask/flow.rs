@@ -18,13 +18,10 @@ use sequelizer_store::{Actor, Audit, Scope};
 use super::{Asking, Grounds, Looked, Phase, Ran, Session, Step, environment_of, taken_as};
 use crate::ai;
 use crate::charts::events;
-use crate::io::Io;
 use crate::local::Local;
 use crate::shell::assistant::own::{CHANGES, Own, too_soon};
 use crate::shell::assistant::thinking::{Words, listen};
-use crate::shell::assistant::{
-    Asked, Assistant, State, Tables, Trace, open_reader, record_spend, withheld,
-};
+use crate::shell::assistant::{Asked, Assistant, State, Tables, Trace, open_reader, withheld};
 use crate::shell::questions::answer_of;
 use crate::shell::questions::reader::MOST;
 use crate::units;
@@ -561,7 +558,7 @@ async fn sum_up(
     } else {
         "Answered from the rows"
     };
-    record(this, session, what, started, stepped.spend, cx).await;
+    record(this, what, started, stepped.spend, cx);
     if wrong.is_some() {
         this.update(cx, |assistant, _| {
             if let Some(asking) = assistant.asking_mut() {
@@ -803,9 +800,9 @@ async fn one_step(
     let listening = listen(this, hearing, words, cx);
     let stepping = cx.update(|cx| {
         ai::step(
-            cx.global::<Io>(),
+            cx,
             &session.gateway,
-            session.vendor,
+            (session.vendor, &session.model),
             conversation,
             told,
             Some(heard),
@@ -817,10 +814,9 @@ async fn one_step(
     stepped
 }
 
-/// A step done: on the trail, its cost on the turn and in the month's spend.
-async fn record(
+/// A step done: on the trail, its cost on the turn.
+fn record(
     this: &WeakEntity<Assistant>,
-    session: &Session,
     what: &str,
     started: Instant,
     spend: Spend,
@@ -838,7 +834,6 @@ async fn record(
         }
     })
     .ok();
-    record_spend(session.model.clone(), spend, cx).await;
 }
 
 /// The planner's check: through the AI's session where it may read (which

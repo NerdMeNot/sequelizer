@@ -100,6 +100,8 @@ pub fn bind_keys(cx: &mut App) {
 pub(super) enum DashboardsEvent {
     /// The dashboards were read again.
     Listed,
+    /// Something was kept or deleted: the other windows read it again.
+    Kept,
     /// This SQL in a query tab, called so.
     OpenQuery {
         sql: String,
@@ -376,7 +378,7 @@ impl Dashboards {
         self.place = Some(place);
         self.open = None;
         self.seen.clear();
-        self.keep(|_, _| Ok(()), |_, _, _| {}, cx);
+        self.ask_store(|_, _| Ok(()), |_, _, _| {}, cx);
     }
 
     /// The window connected, having opened without: the tiles that
@@ -411,7 +413,7 @@ impl Dashboards {
     /// The questions were read again: one deleted took its tiles along,
     /// and one changed is drawn, and asks, as it does now.
     pub(super) fn questions_listed(&self, cx: &Context<Self>) {
-        self.keep(
+        self.ask_store(
             |_, _| Ok(()),
             |view, _, cx| {
                 view.redraw(cx);
@@ -460,10 +462,44 @@ impl Dashboards {
         })
     }
 
+    /// Another window kept a dashboard, or deleted one.
+    pub(super) fn read_again(&self, cx: &Context<Self>) {
+        self.ask_store(
+            |_, _| Ok(()),
+            |view, _, cx| {
+                view.redraw(cx);
+                view.read_new(cx);
+            },
+            cx,
+        );
+    }
+
+    /// [`Self::ask_store`] with a job that changes something, which the
+    /// other windows are told of.
+    fn keep<T: Send + 'static>(
+        &self,
+        job: impl FnOnce(&mut sequelizer_store::Store, Scope<'_>) -> sequelizer_store::Result<T>
+        + Send
+        + 'static,
+        then: impl FnOnce(&mut Self, Result<T, SharedString>, &mut Context<Self>) + 'static,
+        cx: &Context<Self>,
+    ) {
+        self.ask_store(
+            job,
+            |view, done, cx| {
+                if done.is_ok() {
+                    cx.emit(DashboardsEvent::Kept);
+                }
+                then(view, done, cx);
+            },
+            cx,
+        );
+    }
+
     /// Runs `job` on the store with this database's dashboards in scope,
     /// then reads them and what their questions ask again, and hands on
     /// what the job gave.
-    fn keep<T: Send + 'static>(
+    fn ask_store<T: Send + 'static>(
         &self,
         job: impl FnOnce(&mut sequelizer_store::Store, Scope<'_>) -> sequelizer_store::Result<T>
         + Send

@@ -5429,6 +5429,12 @@ async fn knows_when_the_persons_transaction_is_open_or_failed() {
     assert_eq!(server.transaction(), Transaction::Failed);
     server.run("ROLLBACK", 10).await.unwrap();
     assert_eq!(server.transaction(), Transaction::Idle);
+    // COMMIT of a failed one is taken by the server, which rolls it back.
+    server.run("BEGIN", 10).await.unwrap();
+    assert!(server.run("LOCK TABLE no_such_table", 10).await.is_err());
+    let committed = server.run("COMMIT", 10).await;
+    assert!(matches!(committed, Err(Error::RolledBack)), "{committed:?}");
+    assert_eq!(server.transaction(), Transaction::Idle);
     // Outside a transaction, a failure leaves nothing open.
     assert!(server.run("LOCK TABLE no_such_table", 10).await.is_err());
     assert_eq!(server.transaction(), Transaction::Idle);

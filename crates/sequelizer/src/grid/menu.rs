@@ -138,6 +138,11 @@ impl ResultGrid {
             CopyAs::Insert => "SQL INSERT",
         };
         let note = match written(rows, selection, how) {
+            // Run elsewhere, it would put in less than is here.
+            Ok((_, cut)) if cut > 0 && how == CopyAs::Insert => format!(
+                "Not copied: {} too long to be here whole. Export the rows as INSERT instead",
+                units::count(cut, "value is", "values are")
+            ),
             Ok((text, cut)) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
                 let what = format!(

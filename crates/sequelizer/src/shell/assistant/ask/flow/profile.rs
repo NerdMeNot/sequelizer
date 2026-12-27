@@ -112,15 +112,7 @@ pub(in crate::shell::assistant) async fn overview(
     .await;
     match stepped {
         Ok(stepped) => {
-            record(
-                this,
-                session,
-                "Said what stands out",
-                started,
-                stepped.spend,
-                cx,
-            )
-            .await;
+            record(this, "Said what stands out", started, stepped.spend, cx);
             said(this, &told, stepped.text.trim(), cx);
         }
         // The overview stands without sentences.

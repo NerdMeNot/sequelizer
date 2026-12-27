@@ -88,6 +88,15 @@ pub(super) struct Edit {
     made: Vec<i64>,
 }
 
+/// How Done went.
+enum Done {
+    Kept(i64),
+    /// Another window kept it meanwhile, like this.
+    Changed(Board),
+}
+
+const CHANGED: &str = "This dashboard was changed in another window since you began. Done keeps yours over it; Discard shows theirs.";
+
 impl Edit {
     /// Whether `board` isn't as it was kept.
     pub fn differs(&self, board: &Board) -> bool {
@@ -141,7 +150,7 @@ impl Dashboards {
         };
         open.edit = Some(Box::new(edit));
         // What they ask is read with the dashboards'.
-        self.keep(
+        self.ask_store(
             |_, _| Ok(()),
             |view, _, cx| {
                 view.redraw(cx);
@@ -225,14 +234,36 @@ impl Dashboards {
             return;
         };
         let board = open.board.clone(); // the store's own copy
+        let was = open.edit.as_ref().map(|edit| edit.was.clone()); // the same
         let id = open.id;
         self.keep(
-            move |store, scope| match id {
-                Some(id) => store.save_dashboard(id, &board).map(|_| id),
-                None => store.add_dashboard(scope, &board),
+            move |store, scope| {
+                let Some(id) = id else {
+                    return Ok(Done::Kept(store.add_dashboard(scope, &board)?));
+                };
+                // The store does one thing at a time: nothing comes between
+                // this look and what is kept over it.
+                let kept = store.dashboards(scope)?.into_iter().find(|d| d.id == id);
+                if let (Some(kept), Some(was)) = (kept, was)
+                    && kept.board != was
+                    && kept.board != board
+                {
+                    return Ok(Done::Changed(kept.board));
+                }
+                store.save_dashboard(id, &board)?;
+                Ok(Done::Kept(id))
             },
             move |view, done, cx| match done {
-                Ok(kept) => {
+                Ok(Done::Changed(theirs)) => {
+                    // Asked for again, it is kept over theirs; Discard goes
+                    // back to theirs.
+                    let open = view.open.as_mut().filter(|open| open.id == id);
+                    if let Some(edit) = open.and_then(|open| open.edit.as_mut()) {
+                        edit.was = theirs;
+                        view.trouble(CHANGED.into());
+                    }
+                }
+                Ok(Done::Kept(kept)) => {
                     if let Some(open) = view.open.as_mut().filter(|open| open.id == id) {
                         open.id = Some(kept);
                         let made = open.edit.take().map_or_default(|edit| edit.made);

@@ -233,11 +233,12 @@ impl Shell {
     pub(super) fn change_database(
         &self,
         database: &str,
+        login: super::Login,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(agrees) = self.ask_before(Closing::Database, window, cx) else {
-            self.switch_database(database, cx);
+            self.switch_database(database, login, cx);
             return;
         };
         // The answer comes after this borrow.
@@ -252,7 +253,7 @@ impl Shell {
                     for tab in &shell.tabs {
                         tab.results.update(cx, ResultGrid::discard_edits);
                     }
-                    shell.switch_database(&database, cx);
+                    shell.switch_database(&database, login, cx);
                 })
                 // The window closed meanwhile.
                 .ok();

@@ -13,11 +13,11 @@ use gpui::{
     ParentElement, Render, SharedString, Styled, Subscription, Task, Window, div, prelude::*, px,
     rgb,
 };
-use sequelizer_ai::{Group, Lists, lists};
+use sequelizer_ai::{ANSWERS, Group, Lists, lists};
 use sequelizer_engine::{AiAccess, AiPrivacy, Personal, Protection, Running, SAMPLE_ROWS, Surface};
 use sequelizer_store::{Actor, AiProvider, Audit, ConnectionAi, Scope};
 
-use super::{JOB, Place};
+use super::Place;
 use crate::ai;
 use crate::assets::Icon;
 use crate::field::{FieldEvent, TextField};
@@ -259,7 +259,7 @@ impl Controls {
                 ai: saved
                     .and_then(|id| store.connection_ai(id, protection).ok())
                     .unwrap_or_else(|| ConnectionAi::default_for(protection)),
-                model: store.ai_job_model(JOB).ok().flatten(),
+                model: store.ai_job_model(ANSWERS).ok().flatten(),
                 providers: store.ai_providers().unwrap_or_default(),
                 limit: store.ai_limit_usd().ok().flatten(),
                 spent: store
@@ -488,7 +488,7 @@ impl Controls {
         self.shown = Shown::Panel;
         let saving = cx
             .global::<Local>()
-            .ask(move |store| store.set_ai_job_model(JOB, &model));
+            .ask(move |store| store.set_ai_job_model(ANSWERS, &model));
         Self::keeping(saving, cx);
         cx.notify();
     }

@@ -44,6 +44,8 @@ pub enum Cause {
     Slow,
     /// The model answered, with an error of its own.
     Answer,
+    /// The month's limit the person set is reached: nothing was asked.
+    Limit,
 }
 
 impl Cause {

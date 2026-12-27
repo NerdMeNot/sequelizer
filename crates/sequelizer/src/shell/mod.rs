@@ -355,6 +355,11 @@ pub struct Shell {
     /// The hold on the connection: getting it back once it drops, and its
     /// card over the status bar.
     moving: moving::Moving,
+    /// What had the keyboard as ⌘P or ⌘K opened: closed, it goes back.
+    found_from: Option<FocusHandle>,
+    /// When the tables shown were asked for: an older read never replaces
+    /// a newer one.
+    catalogs: crate::local::Newest,
     /// What another window asked to see here, opened once connected.
     pending: Option<Pending>,
     /// `SEQUELIZER_DEV_COMPARE`'s table, compared at the next frame.
@@ -791,7 +796,25 @@ enum Link {
     },
 }
 
+/// Whose password a new connection is opened with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Login {
+    /// The open connection's, not read again.
+    AsOpen,
+    /// The saved one's: it was changed.
+    Afresh,
+}
+
 impl Link {
+    /// The saved connection goes by another name now: what is kept from
+    /// here on is kept under that one, where the rest was moved.
+    fn call(&mut self, name: &str) {
+        let (Self::Open { label, .. }
+        | Self::Connecting { label, .. }
+        | Self::Offline { label, .. }) = self;
+        *label = name.into();
+    }
+
     fn connection(&self) -> Option<&Connection> {
         match self {
             Self::Open { connection, .. } => Some(connection),
@@ -935,6 +958,8 @@ impl Shell {
             converse,
             questions,
             dashboards,
+            found_from: None,
+            catalogs: crate::local::Newest::default(),
             optimise,
             monitor,
             lake: lake::window::LakeHold::new(window, cx),
@@ -1528,6 +1553,7 @@ impl Shell {
         let dialect = connection.capabilities().dialect;
         let home = dialect.home_schema();
         let reading = connection.catalog();
+        let asked = std::time::Instant::now();
         // The store job's own copies: it runs on the store's thread.
         let (label, database): (Box<str>, Box<str>) = (label.into(), connection.database().into());
         cx.spawn(async move |shell, cx| {
@@ -1549,6 +1575,16 @@ impl Shell {
             };
             let catalog = Arc::new(catalog);
             let kept = Arc::clone(&catalog);
+            // One asked for later, or of the database gone to since, stands.
+            let is_newest = shell
+                .update(cx, |shell, _| {
+                    let here = shell.link.connection().map(Connection::database);
+                    here == Some(&*database) && shell.catalogs.takes(asked)
+                })
+                .unwrap_or(false);
+            if !is_newest {
+                return;
+            }
             shell
                 .update(cx, |shell, _| {
                     shell.look.read(&fingerprint);
@@ -1639,7 +1675,9 @@ impl Shell {
             ExplorerEvent::Refresh => self.read_structure(cx),
             ExplorerEvent::Changed => self.open_changed(window, cx),
             ExplorerEvent::Kept(what) => self.open_kept(*what, window, cx),
-            ExplorerEvent::Database(database) => self.change_database(database, window, cx),
+            ExplorerEvent::Database(database) => {
+                self.change_database(database, Login::AsOpen, window, cx);
+            }
             ExplorerEvent::Environments => self.open_database(window, cx),
             ExplorerEvent::Known => self.show_page(window, cx),
             ExplorerEvent::About(schema) => self.open_schema(schema, window, cx),
@@ -2110,7 +2148,9 @@ impl Shell {
             ArrivedEvent::Imported { schema, name } => self.imported(schema, name, window, cx),
             ArrivedEvent::Refresh => self.reload_page(cx),
             ArrivedEvent::Diagram => self.show_diagram(window, cx),
-            ArrivedEvent::Switch(database) => self.change_database(database, window, cx),
+            ArrivedEvent::Switch(database) => {
+                self.change_database(database, Login::AsOpen, window, cx);
+            }
             ArrivedEvent::Changed(saved) => {
                 // The window's own copy of the settings.
                 let saved = SavedConnection::clone(saved);
@@ -2139,7 +2179,8 @@ impl Shell {
             shell
                 .update(cx, |shell, cx| {
                     let Some(own) = &shell.saved else { return };
-                    let same = own.ai_access == now.ai_access
+                    let same = own.name == now.name
+                        && own.ai_access == now.ai_access
                         && (&own.environment, &own.group) == (&now.environment, &now.group);
                     if same {
                         // Its name or place among the others may differ.
@@ -2148,6 +2189,7 @@ impl Shell {
                         return;
                     }
                     let now = SavedConnection {
+                        name: now.name,
                         environment: now.environment,
                         group: now.group,
                         ai_access: now.ai_access,
@@ -2163,6 +2205,14 @@ impl Shell {
         .detach();
     }
 
+    /// Another window kept a dashboard of its own database: this one's may
+    /// be the same.
+    pub fn read_dashboards(&self, cx: &mut Context<Self>) {
+        self.dashboards
+            .view
+            .update(cx, |view, cx| view.read_again(cx));
+    }
+
     /// Who answers may have changed in Settings, or in another window.
     fn answers_again(&self, cx: &mut Context<Self>) {
         self.assistant
@@ -2175,6 +2225,22 @@ impl Shell {
     /// The window's saved connection is in another environment or another
     /// database now: all that is kept by either follows it.
     fn moved_to(&mut self, saved: SavedConnection, cx: &mut Context<Self>) {
+        if *self.link.scope().connection != *saved.name {
+            self.link.call(&saved.name);
+            let Scope {
+                connection,
+                database,
+            } = self.link.scope();
+            self.saved_sql
+                .update(cx, |list, cx| list.load(connection, database, cx));
+            self.history
+                .update(cx, |list, cx| list.load(connection, database, cx));
+            if let Some(open) = self.link.connection() {
+                self.explorer
+                    .update(cx, |explorer, cx| explorer.load(open, connection, cx));
+                Self::load_catalog(open, connection, cx);
+            }
+        }
         self.saved = Some(saved);
         if let Some(place) = self.place_here() {
             self.assistant.update(cx, |assistant, cx| {
@@ -2200,6 +2266,20 @@ impl Shell {
         self.place_meaning(cx);
         self.load_siblings(cx);
         cx.notify();
+    }
+
+    /// The saved connection was changed and connected to while this window
+    /// is open on it: the window goes where it points now, once nothing is
+    /// lost by that.
+    pub fn edited(&mut self, saved: &SavedConnection, window: &mut Window, cx: &mut Context<Self>) {
+        let elsewhere = self
+            .saved
+            .as_ref()
+            .is_none_or(|own| windows::target_of(own) != windows::target_of(saved));
+        self.moved_to(saved.clone(), cx); // the window's own
+        if elsewhere {
+            self.change_database(&saved.database, Login::Afresh, window, cx);
+        }
     }
 
     /// Shows the database's own screen (its environments): its tab if
@@ -2729,10 +2809,11 @@ impl Shell {
             FinderEvent::NewQuery => {
                 self.new_tab("", window, cx);
             }
-            FinderEvent::Closed => {
-                let active = self.active;
-                self.show_tab(active, window, cx);
-            }
+            // The page it was opened over stays.
+            FinderEvent::Closed => match self.found_from.take() {
+                Some(focus) => focus.focus(window, cx),
+                None => self.focus_here(window, cx),
+            },
         }
     }
 
@@ -3379,9 +3460,9 @@ impl Shell {
                 filters,
             } => {
                 self.open_object(schema, name, ObjectKind::Table, true, true, window, cx);
+                // Shown now, wherever it was among the tabs.
                 let opened = self
-                    .tabs
-                    .last()
+                    .active_tab()
                     .and_then(|tab| tab.object.as_ref())
                     .and_then(ObjectTab::table);
                 if let Some(view) = opened {
@@ -3401,6 +3482,9 @@ impl Shell {
     /// Shows ⌘P or ⌘K with `text` typed. ⌘K starts with the statements run
     /// lately. Offline, what is saved is found.
     fn find(&mut self, text: &str, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.finding {
+            self.found_from = window.focused(cx);
+        }
         self.finding = true;
         let ai = self.ai_on(cx);
         let scope = self.link.scope();
@@ -3632,12 +3716,13 @@ impl Shell {
     /// the saved connection's settings and Keychain secrets. A connection
     /// that isn't saved has none to reconnect with, except the development
     /// one from the environment.
-    fn switch_database(&self, database: &str, cx: &Context<Self>) {
+    fn switch_database(&self, database: &str, login: Login, cx: &Context<Self>) {
         // Like the open connection when there is one: the Keychain isn't
         // read again for another database on the same server.
         let like = self
             .link
             .connection()
+            .filter(|_| login == Login::AsOpen)
             .map(|c| Credentials::like(&c.spare()));
         let (target, credentials, label, id) = if let Some(saved) = &self.saved {
             (
@@ -3701,6 +3786,13 @@ impl Shell {
         how: Explain,
         cx: &mut Context<Self>,
     ) {
+        // Timing it runs it.
+        if how == Explain::Run
+            && let Some(index) = self.tab_index(number)
+            && self.hold_carried(index, std::slice::from_ref(&range), cx)
+        {
+            return;
+        }
         // A statement running now would lose its cursor to the plan.
         if self.link.connection().is_none() || self.tabs.iter().any(|t| t.running.is_some()) {
             return;

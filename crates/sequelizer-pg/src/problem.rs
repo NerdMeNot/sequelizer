@@ -36,6 +36,7 @@ impl Error {
             | Self::Unexpected(_)
             | Self::Parameters(_)
             | Self::Password(_)
+            | Self::RolledBack
             | Self::CantTry(_) => ConnectProblem::Other,
         }
     }

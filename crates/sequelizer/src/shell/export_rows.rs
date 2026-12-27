@@ -135,8 +135,11 @@ pub(super) fn form_card(
 /// Where the file is written until it is complete: beside its place, so
 /// moving it there is one step on the same disk.
 fn unfinished(path: &Path) -> PathBuf {
+    static MADE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    path.with_file_name(format!(".{name}.unfinished"))
+    // Two written to one place at once each have their own.
+    let nth = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    path.with_file_name(format!(".{name}.{}-{nth}.unfinished", std::process::id()))
 }
 
 /// A file being written, gone again unless it is finished.
@@ -170,6 +173,9 @@ impl Written {
             self.file.seek(SeekFrom::Start(end.patch_at))?;
             self.file.write_all(&end.patch)?;
         }
+        // On the disk before it takes the other's place: a power cut
+        // leaves the old one or the new, never an empty one.
+        self.file.sync_all()?;
         std::fs::rename(&self.at, &self.place)?;
         self.done = true;
         Ok(())

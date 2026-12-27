@@ -18,7 +18,7 @@ use sequelizer_context::{Brief, Budget, Catalog, Part};
 use sequelizer_engine::plan::{Effect, Explain};
 use sequelizer_sql::{changes_rows, changes_structure, without_home};
 
-use super::{MAX_STEPS, Place, Rules, look_up, read_rules, record_spend, trouble};
+use super::{MAX_STEPS, Place, Rules, look_up, read_rules, trouble};
 use crate::ai::{self, Key};
 use crate::assets::Icon;
 use crate::db::Connection;
@@ -380,8 +380,7 @@ fn setup(job: &Job, rules: Option<Rules>) -> Result<Setup, (Trouble, Option<Page
             Some(super::unset::Unset::new(rules.keyless).page()),
         ));
     };
-    if let Some(super::MonthLimit { limit, .. }) = rules.budget.filter(|budget| budget.reached(0.))
-    {
+    if let Some(ai::MonthLimit { limit, .. }) = rules.budget.filter(|budget| budget.reached(0.)) {
         return Err(refusal(
             &format!("This month's limit of ${limit:.2} is reached"),
             "Raise or remove the limit in Settings › General to ask more this month.",
@@ -472,9 +471,9 @@ async fn rewrite(job: &Job, rules: Option<Rules>, cx: &AsyncApp) -> Stage {
     for _ in 0..MAX_STEPS {
         let stepping = cx.update(|cx| {
             ai::step(
-                cx.global::<Io>(),
+                cx,
                 &gateway,
-                vendor,
+                (vendor, &model),
                 conversation,
                 (Arc::clone(&preamble), Arc::clone(&tools)),
                 None,
@@ -485,7 +484,6 @@ async fn rewrite(job: &Job, rules: Option<Rules>, cx: &AsyncApp) -> Stage {
             Ok(stepped) => stepped,
             Err(trouble) => {
                 let settings = super::settings_for(&trouble, &model);
-                record_spend(model, spend, cx).await;
                 return Stage::Failed { trouble, settings };
             }
         };
@@ -494,7 +492,6 @@ async fn rewrite(job: &Job, rules: Option<Rules>, cx: &AsyncApp) -> Stage {
             .budget
             .filter(|budget| budget.reached(spend.cost_usd.unwrap_or(0.)));
         if let (Some(over), false) = (over, stepped.calls.is_empty()) {
-            record_spend(model, spend, cx).await;
             return failed(
                 &format!(
                     "This month's limit of ${:.2} was reached during this change",
@@ -525,7 +522,6 @@ async fn rewrite(job: &Job, rules: Option<Rules>, cx: &AsyncApp) -> Stage {
             .collect();
         conversation.answer(answers);
     }
-    record_spend(model.clone(), spend, cx).await;
     let Some(text) = text else {
         return failed(
             &format!("No answer after {MAX_STEPS} steps"),

@@ -890,7 +890,7 @@ impl SqlEditor {
             cx.write_to_clipboard(clipboard(text, whole));
         }))
         .on_action(cx.listener(|v, _: &Cut, _, cx| {
-            if v.read_only {
+            if v.locked() {
                 return;
             }
             v.menu = None;
@@ -1077,7 +1077,7 @@ impl EntityInputHandler for SqlEditor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.read_only {
+        if self.locked() {
             return;
         }
         self.editor

@@ -186,6 +186,19 @@ fn column_ending(sigs: &[Sig<'_>], end: usize) -> Option<usize> {
     Some(from)
 }
 
+/// Whether the comparison is all of what it compares: in `a - b = :x` the
+/// column is only the end of a longer expression, and written over by
+/// itself the rest would bind to something else.
+fn is_whole(sigs: &[Sig<'_>], c: &Compared) -> bool {
+    let ends = |sig: Option<&Sig<'_>>, marks: [&str; 3]| {
+        sig.is_none_or(|s| s.kind == TokenKind::Keyword || marks.iter().any(|m| s.is(m)))
+    };
+    ends(
+        c.from.checked_sub(1).and_then(|i| sigs.get(i)),
+        ["(", ",", ";"],
+    ) && ends(sigs.get(c.until), [")", ",", ";"])
+}
+
 /// Whether tokens `from..until` are a whole condition that may become
 /// true: nothing binds to them more tightly than AND and OR do, and no
 /// NOT around them turns "everything" into "nothing".
@@ -492,7 +505,7 @@ fn written<'g>(
                     format!("{word} ({})", listed.join(", ")),
                 )
             }
-            (Given::AllBut(values), Some(c)) if c.picks => {
+            (Given::AllBut(values), Some(c)) if c.picks && is_whole(&sigs, &c) => {
                 let listed: Vec<String> = values.iter().map(|v| (rules.writes.text)(v)).collect();
                 let listed = listed.join(", ");
                 let column = span(c.from, c.operator.start);
@@ -514,14 +527,14 @@ fn written<'g>(
             {
                 (sig.range.clone(), one(Given::Number(edge))?)
             }
-            (Given::Holds(_) | Given::Between(..), Some(c)) if c.picks => {
+            (Given::Holds(_) | Given::Between(..), Some(c)) if c.picks && is_whole(&sigs, &c) => {
                 let column = span(c.from, c.operator.start);
                 let column = sql.get(column).unwrap_or_default().trim_end();
                 let held = held_so(rules, name, column, value)?;
                 let not = if c.not { "NOT " } else { "" };
                 (span(c.from, c.until), format!("{not}({held})"))
             }
-            (Given::Within(from, until), Some(c)) => {
+            (Given::Within(from, until), Some(c)) if is_whole(&sigs, &c) => {
                 let column = span(c.from, c.operator.start);
                 let column = sql.get(column).unwrap_or_default();
                 let operator = sigs.get(c.operator.start).map_or("", |s| s.text);

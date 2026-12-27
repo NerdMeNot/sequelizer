@@ -9,10 +9,11 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
 
+use gpui::App;
 use sequelizer_ai::{ANSWERS, Group, Lists, LocalModel, lists};
 use sequelizer_ai::{
-    Cause, Checked, Conversation, Credential, Gateway, ModelRef, Route, Stepped, Tool, Trouble,
-    Turn,
+    Cause, Checked, Conversation, Credential, Gateway, ModelRef, Route, Spend, Stepped, Tool,
+    Trouble, Turn,
 };
 use sequelizer_store::{AiProvider, Check, KeyFrom, Store};
 use std::time::SystemTime;
@@ -235,22 +236,24 @@ pub fn connect(
     }
 }
 
-/// Sends `conversation` once and hands it back with what the model said.
-/// The conversation travels to the IO thread and back: no copy of it is
+/// Sends `conversation` once and hands it back with what the model said,
+/// unless the month's limit is reached. What it cost is recorded even where
+/// nobody waits for the answer any more: a step stopped halfway is paid for
+/// all the same. The conversation travels to the IO thread and back: no copy of it is
 /// kept while the step runs. With `heard`, the reply streams: the
 /// model's thinking and its words are sent there as they arrive.
 pub fn step(
-    io: &Io,
+    cx: &App,
     gateway: &Arc<Gateway>,
-    vendor: &'static str,
+    (vendor, model): (&'static str, &str),
     conversation: Conversation,
     (preamble, tools): (Arc<str>, Arc<[Tool]>),
     heard: Option<UnboundedSender<Heard>>,
 ) -> impl Future<Output = (Option<Conversation>, Result<Stepped, Trouble>)> + use<> {
     step_within(
-        io,
+        cx,
         gateway,
-        vendor,
+        (vendor, model),
         conversation,
         (preamble, tools),
         heard,
@@ -261,17 +264,131 @@ pub fn step(
 /// [`step`], writing at most `max_tokens`: a description of a wide table
 /// is longer than an answer.
 pub fn step_within(
-    io: &Io,
+    cx: &App,
     gateway: &Arc<Gateway>,
-    vendor: &'static str,
+    (vendor, model): (&'static str, &str),
     conversation: Conversation,
     (preamble, tools): (Arc<str>, Arc<[Tool]>),
     heard: Option<UnboundedSender<Heard>>,
     max_tokens: u64,
 ) -> impl Future<Output = (Option<Conversation>, Result<Stepped, Trouble>)> + use<> {
     let gateway = Arc::clone(gateway);
-    let task = io.spawn(async move {
-        let mut conversation = conversation;
+    let model: Box<str> = model.into(); // recorded once the step has ended
+    let limit = cx.global::<Local>().ask(month_limit);
+    let (tell, told) = tokio::sync::oneshot::channel();
+    cx.spawn(async move |cx| {
+        if let Some(over) = limit.await.flatten().filter(|limit| limit.reached(0.)) {
+            // Nobody may be waiting any more.
+            tell.send((Some(conversation), Err(over_limit(over)))).ok();
+            return;
+        }
+        if tell.is_closed() {
+            return; // stopped before anything was sent
+        }
+        let sending = cx.update(|cx| {
+            let work = send(
+                gateway,
+                vendor,
+                conversation,
+                (preamble, tools),
+                heard,
+                max_tokens,
+            );
+            cx.global::<Io>().spawn(work)
+        });
+        let (conversation, stepped) = match sending.await {
+            Ok((conversation, stepped)) => (Some(conversation), stepped),
+            Err(_) => (None, Err(trouble("The answer was stopped", ""))),
+        };
+        if let Some(spend) = paid(&stepped) {
+            cx.update(|cx| {
+                cx.global::<Local>()
+                    .ask(move |store| used(store, &model, spend))
+            })
+            .await;
+        }
+        tell.send((conversation, stepped)).ok();
+    })
+    .detach();
+    async move {
+        told.await
+            .unwrap_or_else(|_| (None, Err(trouble("The answer was stopped", ""))))
+    }
+}
+
+/// What a step is counted as. One that ran out of time, or came back
+/// broken, was asked all the same: it counts, at a cost nobody told.
+fn paid(stepped: &Result<Stepped, Trouble>) -> Option<Spend> {
+    match stepped {
+        Ok(stepped) => Some(stepped.spend),
+        Err(trouble) => matches!(trouble.cause, Cause::Slow | Cause::Answer).then(Spend::default),
+    }
+}
+
+/// Unrecorded, the limit would undercount; the answer stands either way.
+fn used(store: &Store, model: &str, spend: Spend) -> Option<()> {
+    store
+        .ai_used(&sequelizer_store::AiUse {
+            at: SystemTime::now(),
+            job: ANSWERS,
+            model,
+            tokens_in: spend.input_tokens,
+            tokens_out: spend.output_tokens,
+            cost_usd: spend.cost_usd,
+        })
+        .ok()
+}
+
+/// The month's AI limit and what is spent of it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MonthLimit {
+    pub limit: f64,
+    pub spent: f64,
+}
+
+impl MonthLimit {
+    /// Spent most of it: Converse says so before it runs out.
+    const NEAR: f64 = 0.8;
+
+    /// Whether `more` on top of what is spent reaches the limit.
+    pub fn reached(self, more: f64) -> bool {
+        self.spent + more >= self.limit
+    }
+
+    /// Spent at least most of it but not all.
+    pub fn near(self) -> bool {
+        !self.reached(0.) && self.spent >= self.limit * Self::NEAR
+    }
+}
+
+/// The limit set in Settings, if there is one, and the month's spend.
+pub fn month_limit(store: &mut Store) -> Option<MonthLimit> {
+    let limit = store.ai_limit_usd().ok().flatten()?;
+    let (since, ..) = crate::settings::month(SystemTime::now());
+    let spent = store
+        .ai_spend_since(since)
+        .map_or(0., |spend| spend.total_usd());
+    Some(MonthLimit { limit, spent })
+}
+
+fn over_limit(over: MonthLimit) -> Trouble {
+    trouble(
+        format!("This month's limit of ${:.2} is reached", over.limit),
+        "Raise or remove the limit in Settings › General to ask more this month.",
+    )
+    .because(Cause::Limit)
+}
+
+/// One step, on the IO thread: it ends by itself, waited for or not.
+async fn send(
+    gateway: Arc<Gateway>,
+    vendor: &'static str,
+    mut conversation: Conversation,
+    (preamble, tools): (Arc<str>, Arc<[Tool]>),
+    heard: Option<UnboundedSender<Heard>>,
+    max_tokens: u64,
+) -> (Conversation, Result<Stepped, Trouble>) {
+    {
         let turn = Turn {
             preamble: &preamble,
             tools: &tools,
@@ -307,12 +424,6 @@ pub fn step_within(
             .because(Cause::Slow)),
         };
         (conversation, stepped)
-    });
-    async move {
-        match task.await {
-            Ok((conversation, stepped)) => (Some(conversation), stepped),
-            Err(_) => (None, Err(trouble("The answer was stopped", ""))),
-        }
     }
 }
 

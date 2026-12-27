@@ -3,10 +3,12 @@
 #![expect(
     clippy::unwrap_used,
     clippy::expect_used,
+    clippy::indexing_slicing,
     clippy::panic,
     reason = "a test helper that fails is a failed test"
 )]
 
+use sequelizer_engine::edit::Statement;
 use sequelizer_engine::result::Limits;
 use sequelizer_engine::storage::{SignIn, StoreKeys, StoreOptions};
 use sequelizer_engine::{AiAccess, AiScope, ConnectProblem, Marked, Personal};
@@ -343,4 +345,92 @@ fn keys_that_ran_out_are_put_right_while_it_is_open() {
     ai.read(sql, &reading).unwrap_err();
     ai.renew(&servers.keys("sqzlakesecret")).unwrap();
     ai.read(sql, &reading).unwrap();
+}
+
+/// When the line to the catalog goes, as a commit crosses it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Cut {
+    /// The server never gets it.
+    Before,
+    /// The server keeps it, and its answer is lost.
+    After,
+}
+
+/// A way to the catalog's server that `cut` closes at the next commit, and
+/// that then lets nothing through until it is opened again.
+fn cut_line(to: u16, cut: std::sync::Arc<std::sync::Mutex<Option<Cut>>>) -> u16 {
+    use std::io::{Read as _, Write as _};
+    use std::net::{Shutdown, TcpListener, TcpStream};
+    use std::sync::Arc;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for client in listener.incoming() {
+            let mut client = client.unwrap();
+            let mut server = TcpStream::connect(("127.0.0.1", to)).unwrap();
+            let (mut back_from, mut back_to) =
+                (server.try_clone().unwrap(), client.try_clone().unwrap());
+            let cut = Arc::clone(&cut);
+            std::thread::spawn(move || {
+                let mut bytes = vec![0; 1 << 16];
+                let mut wrote = false;
+                while let Ok(n @ 1..) = client.read(&mut bytes) {
+                    let sent = &bytes[..n];
+                    let says = |what: &[u8]| sent.windows(what.len()).any(|w| w == what);
+                    // One that only read commits as well.
+                    wrote |= says(b"INSERT INTO");
+                    if wrote
+                        && says(b"COMMIT")
+                        && let Some(cut) = cut.lock().unwrap().take()
+                    {
+                        if cut == Cut::After {
+                            // Nothing more comes back; it gets there.
+                            client.shutdown(Shutdown::Both).ok();
+                            server.write_all(sent).unwrap();
+                            std::thread::sleep(std::time::Duration::from_millis(300));
+                        }
+                        break;
+                    }
+                    if server.write_all(sent).is_err() {
+                        break;
+                    }
+                }
+                client.shutdown(Shutdown::Both).ok();
+                server.shutdown(Shutdown::Both).ok();
+            });
+            std::thread::spawn(move || std::io::copy(&mut back_from, &mut back_to));
+        }
+    });
+    port
+}
+
+/// `DuckDB` says "failed to commit" whether the catalog's server kept it or
+/// not: both are said to be unknown, never that nothing was changed.
+#[test]
+fn a_commit_whose_answer_is_lost_is_not_called_failed() {
+    for (cut, kept) in [(Cut::Before, 100), (Cut::After, 99)] {
+        let servers = Servers::new();
+        servers.make("t_cut");
+        let next = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let far = Servers {
+            port: cut_line(servers.port, std::sync::Arc::clone(&next)),
+            ..Servers::new()
+        };
+        let lake = Lake::open(&far.address("t_cut", Some("sqz")), Opening::default()).unwrap();
+        assert_eq!(count(&lake, "FROM orders WHERE id < 100"), 100);
+        *next.lock().unwrap() = Some(cut);
+        let edit = Statement {
+            sql: "DELETE FROM orders WHERE id = 7".into(),
+            note: None,
+            seen: None,
+        };
+        let said = lake.apply_edits(&[edit]).unwrap_err();
+        assert!(said.lost(), "{said:?}");
+        assert_eq!(*next.lock().unwrap(), None, "it was cut");
+        // It reaches the server again by itself, and what is there is told.
+        assert_eq!(count(&lake, "FROM orders WHERE id < 100"), kept, "{cut:?}");
+        // One refused for a reason of its own isn't lost.
+        let wrong = lake.run("INSERT INTO orders VALUES ('x', 0)").map(drop);
+        assert!(!wrong.unwrap_err().lost());
+    }
 }

@@ -8,7 +8,8 @@
     reason = "a test helper that fails is a failed test"
 )]
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use sequelizer_engine::edit::{Applied, Refusal, Statement};
@@ -819,4 +820,95 @@ fn a_json_member_is_read_as_a_column() {
         Some(Cell::Text { cut: true, .. })
     ));
     assert_eq!(page.cell(1, 2), Some(Cell::Null));
+}
+
+/// What becomes of the answer to the next commit that crosses [`relay`].
+#[derive(Clone, Copy, PartialEq)]
+enum Lose {
+    /// The line goes.
+    Line,
+    /// It never comes, and the line stays.
+    Answer,
+}
+
+/// A way to the server that loses the answer to a commit once `lose` says.
+fn relay(lose: Arc<Mutex<Option<Lose>>>) -> u16 {
+    use std::io::{Read as _, Write as _};
+    use std::net::{Shutdown, TcpListener, TcpStream};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for client in listener.incoming() {
+            let mut client = client.unwrap();
+            let mut server = TcpStream::connect(AT.trim_start_matches("http://")).unwrap();
+            let (mut answers, mut back) =
+                (server.try_clone().unwrap(), client.try_clone().unwrap());
+            let lose = Arc::clone(&lose);
+            let muted = Arc::new(AtomicBool::new(false));
+            let hushed = Arc::clone(&muted);
+            std::thread::spawn(move || {
+                let mut bytes = vec![0; 1 << 16];
+                while let Ok(n @ 1..) = client.read(&mut bytes) {
+                    let commits = bytes[..n].windows(6).any(|w| w == b"COMMIT");
+                    let way = if commits {
+                        lose.lock().unwrap().take()
+                    } else {
+                        None
+                    };
+                    muted.fetch_or(way.is_some(), Ordering::SeqCst);
+                    server.write_all(&bytes[..n]).unwrap();
+                    if way == Some(Lose::Line) {
+                        std::thread::sleep(Duration::from_millis(300));
+                        break;
+                    }
+                }
+                client.shutdown(Shutdown::Both).ok();
+            });
+            std::thread::spawn(move || {
+                let mut bytes = vec![0; 1 << 16];
+                while let Ok(n @ 1..) = answers.read(&mut bytes) {
+                    if !hushed.load(Ordering::SeqCst) && back.write_all(&bytes[..n]).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    port
+}
+
+/// The server kept it, and nobody was told: that is what is said, never
+/// that nothing was changed.
+#[test]
+fn a_commit_whose_answer_is_lost_is_not_called_failed() {
+    let shop = shop();
+    // The relay is to the script's server.
+    if std::env::var_os("SEQUELIZER_TURSO_URL").is_some() {
+        return;
+    }
+    let lose = Arc::new(Mutex::new(None));
+    let near = format!("http://127.0.0.1:{}", relay(Arc::clone(&lose)));
+    let address = Address::read(&near).unwrap();
+    let far = Turso::open(&shop.io.handle, address, Some(&full())).unwrap();
+    far.catalog().unwrap();
+    let unknown = |error: Error| assert!(matches!(error, Error::Unanswered(_)), "{error:?}");
+    let left = || one(&shop.turso, "SELECT count(*) FROM orders");
+
+    *lose.lock().unwrap() = Some(Lose::Line);
+    let edit = statement("DELETE FROM orders WHERE id = 5");
+    unknown(far.apply_edits(&[edit]).unwrap_err());
+    assert_eq!(left(), "2999");
+
+    let write = |sql: &str| {
+        let limits = Limits {
+            statement_timeout: Duration::from_secs(1),
+            ..Limits::default()
+        };
+        far.drafted_write(sql, AiAccess::DraftWrites, limits, Finish::Commit(None))
+    };
+    for (at, lost) in [Lose::Line, Lose::Answer].into_iter().enumerate() {
+        *lose.lock().unwrap() = Some(lost);
+        unknown(write(&format!("DELETE FROM orders WHERE id = {}", at + 6)).unwrap_err());
+    }
+    assert_eq!(left(), "2997");
 }

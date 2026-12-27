@@ -26,6 +26,11 @@ So Relations, Indexes, Grants, Optimise and Monitor aren't drawn for one
 PostgreSQL is a server all the same, which everyone waits on: Lake › Catalog
 says how it is doing, and opens it in Monitor on a connection of its own.
 
+A commit crosses to the catalog's server last. Where the line goes just then,
+DuckDB says "failed to commit" whether the server kept it or not, so
+`Error::lost` is true and the app says it doesn't know. Turso's is
+`Error::Unanswered`, also for a write not waited for any longer.
+
 `DuckDB` writes a type in capitals (`BIGINT`) where PostgreSQL doesn't: compare
 one with `Family::of` or in any case, never as PostgreSQL spells it.
 

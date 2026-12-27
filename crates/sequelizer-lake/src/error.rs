@@ -78,6 +78,31 @@ impl Error {
         })
     }
 
+    /// The line to the catalog's server went as a commit crossed it. The
+    /// server may have kept the changes: `DuckDB` says it failed either way.
+    #[must_use]
+    pub fn lost(&self) -> bool {
+        self.failure().is_some_and(|failure| {
+            let hint = failure.hint.as_deref().unwrap_or_default();
+            // libpq's words, for each way a line goes.
+            let gone = |said: &str| {
+                [
+                    "server closed the connection",
+                    "connection has been closed",
+                    "connection to server was lost",
+                    "no connection to the server",
+                    "could not receive data from server",
+                    "could not send data to server",
+                    "SSL SYSCALL error",
+                    "terminating connection",
+                ]
+                .iter()
+                .any(|words| said.contains(words))
+            };
+            failure.message.contains("ailed to commit") && (gone(&failure.message) || gone(hint))
+        })
+    }
+
     /// Why opening the lake failed, for the connection screens.
     #[must_use]
     pub fn connect_problem(&self) -> ConnectProblem {

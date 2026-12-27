@@ -354,13 +354,13 @@ const LET_GO: [&str; 3] = ["stream not found", "STREAM_EXPIRED", "invalid baton"
 /// What came of a transaction the server no longer knows, or can't be
 /// asked about.
 fn ended(error: Error, was_open: bool) -> Error {
+    let look =
+        |why| format!("{why}. Your transaction was open: look whether its changes were kept");
     match error {
         error if !was_open => error,
         Error::Unexpected(why) if &*why == EXPIRED => is_over(),
-        Error::Server { why, problem } => server(
-            problem,
-            format!("{why}. Your transaction was open: look whether its changes were kept"),
-        ),
+        Error::Server { why, problem } => server(problem, look(why)),
+        Error::Unanswered(why) => Error::Unanswered(look(why).into()),
         error => error,
     }
 }
@@ -408,12 +408,12 @@ fn lost(error: &reqwest::Error, address: &Address) -> Error {
         why = format!("{why} {cause}").to_lowercase();
         from = cause.source();
     }
-    let (problem, words) = if !error.is_connect() {
-        (
-            ConnectProblem::Other,
-            format!("{host} stopped answering before it said how that went"),
-        )
-    } else if why.contains("dns") || why.contains("lookup") {
+    if !error.is_connect() {
+        return Error::Unanswered(
+            format!("{host} stopped answering before it said how that went").into(),
+        );
+    }
+    let (problem, words) = if why.contains("dns") || why.contains("lookup") {
         (
             ConnectProblem::UnknownHost,
             format!("there is no server called {host}"),

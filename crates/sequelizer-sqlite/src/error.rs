@@ -29,6 +29,10 @@ pub enum Error {
         why: Box<str>,
         problem: ConnectProblem,
     },
+    /// The server was sent something and never said how it went: it may
+    /// have done it.
+    #[error("{0}")]
+    Unanswered(Box<str>),
     #[error("{0}")]
     Unexpected(Box<str>),
     #[error(transparent)]

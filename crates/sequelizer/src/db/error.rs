@@ -72,13 +72,16 @@ impl Error {
     }
 
     /// The connection was lost, rather than the statement refused or
-    /// failed. A lake or a file has none to lose: its engine is in this
-    /// program, and reaches what it needs again by itself.
+    /// failed: what was being committed may have been kept. A file has none
+    /// to lose; a lake's engine is in this program too, but its catalog may
+    /// be on a server, and a database of `SQLite`'s on Turso's.
     pub fn lost(&self) -> bool {
         match self {
             Self::Pg(error) => error.lost(),
             Self::MySql(error) => error.lost(),
-            Self::Lake(_) | Self::Sqlite(_) | Self::Login(..) | Self::Here(_) => false,
+            Self::Lake(error) => error.lost(),
+            Self::Sqlite(error) => matches!(error, sequelizer_sqlite::Error::Unanswered(_)),
+            Self::Login(..) | Self::Here(_) => false,
         }
     }
 
@@ -223,5 +226,7 @@ mod tests {
         assert_eq!(failed(0).hint(), Some("try"));
         assert!(!failed(0).lost() && !failed(0).cancelled());
         assert_eq!(Error::here("gone").to_string(), "gone");
+        let unanswered = sequelizer_sqlite::Error::Unanswered("no word".into());
+        assert!(Error::Sqlite(unanswered).lost());
     }
 }

@@ -555,11 +555,14 @@ impl Lake {
             Ok(()) => Ok(Applied::Done {
                 rows: u64::try_from(statements.len()).unwrap_or(u64::MAX),
             }),
-            // Someone else changed the same rows meanwhile; nothing was kept.
-            Err(error) => Ok(Applied::Refused(said(
-                statements.len().saturating_sub(1),
-                error.into(),
-            ))),
+            Err(error) => match Error::from(error) {
+                error if error.lost() => Err(error),
+                // Someone else changed the same rows meanwhile; nothing was kept.
+                error => Ok(Applied::Refused(said(
+                    statements.len().saturating_sub(1),
+                    error,
+                ))),
+            },
         }
     }
 

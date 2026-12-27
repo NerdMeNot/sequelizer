@@ -57,7 +57,20 @@ impl Turso {
         let did = self
             .server()
             .together(&steps, Whose::Own, Some(within))?
-            .ok_or_else(|| too_long(within))?;
+            .ok_or_else(|| {
+                if commits {
+                    // Not waited for any longer, but it may go on there.
+                    crate::Error::Unanswered(
+                        format!(
+                            "the server hadn't said how that went after {} seconds",
+                            within.as_secs()
+                        )
+                        .into(),
+                    )
+                } else {
+                    too_long(within)
+                }
+            })?;
         let mut did = did.into_iter();
         step(&mut did)?;
         step(&mut did).map_err(|_| {

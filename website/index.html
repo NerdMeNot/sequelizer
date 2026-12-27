@@ -3,281 +3,127 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Sequelizer, a native database client for macOS</title>
-<meta name="description" content="A native database client for macOS. PostgreSQL, MySQL, MariaDB, SQLite, Turso, DuckDB and DuckLake in one app: browse, query, chart, and ask in plain words.">
+<title>Sequelizer: get to know your database</title>
+<meta name="description" content="A native Mac app for looking around a database, querying it, charting it and asking it things in your own words. PostgreSQL, MySQL, MariaDB, SQLite, Turso, DuckDB and DuckLake.">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Sequelizer">
-<meta property="og:title" content="Sequelizer, a native database client for macOS">
-<meta property="og:description" content="A native database client for macOS. PostgreSQL, MySQL, MariaDB, SQLite, Turso, DuckDB and DuckLake in one app: browse, query, chart, and ask in plain words.">
+<meta property="og:title" content="Get to know your database">
+<meta property="og:description" content="A native Mac app for looking around a database, querying it, charting it and asking it things in your own words.">
 <link rel="canonical" href="https://sequelizer.in/">
 <meta property="og:url" content="https://sequelizer.in/">
 <meta property="og:image" content="https://sequelizer.in/img/og.png">
-<meta name="color-scheme" content="light dark">
-<meta name="theme-color" content="#f4f4f6" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#202424" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#143f35">
 <link rel="icon" href="img/icon.svg" type="image/svg+xml">
-<link rel="preload" href="fonts/inter-600.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="preload" href="fonts/inter-400.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="site.css">
+<link rel="preload" href="fonts/archivo.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="home.css">
 </head>
 <body>
 <a class="skip" href="#main">Skip to the content</a>
-<header class="bar">
-<a class="brand" href="index.html"><img src="img/mark.svg" width="19" height="22" alt="">Sequelizer</a>
-<nav aria-label="Pages"><a href="databases.html">Databases</a><a href="ai.html">AI</a><a class="soon" href="index.html#release">Not released yet</a></nav>
-</header>
-<nav class="rail" aria-label="The app’s sections">
-<a href="#explorer"><svg class="i" viewBox="0 0 256 256" aria-hidden="true"><path d="M224,48H32a8,8,0,0,0-8,8V192a16,16,0,0,0,16,16H216a16,16,0,0,0,16-16V56A8,8,0,0,0,224,48ZM40,112H80v32H40Zm56,0H216v32H96ZM216,64V96H40V64ZM40,160H80v32H40Zm176,32H96V160H216v32Z"/></svg><span>Explorer</span></a>
-<a href="#query"><svg class="i" viewBox="0 0 256 256" aria-hidden="true"><path d="M69.12,94.15,28.5,128l40.62,33.85a8,8,0,1,1-10.24,12.29l-48-40a8,8,0,0,1,0-12.29l48-40a8,8,0,0,1,10.24,12.3Zm176,27.7-48-40a8,8,0,1,0-10.24,12.3L227.5,128l-40.62,33.85a8,8,0,1,0,10.24,12.29l48-40a8,8,0,0,0,0-12.29ZM162.73,32.48a8,8,0,0,0-10.25,4.79l-64,176a8,8,0,0,0,4.79,10.26A8.14,8.14,0,0,0,96,224a8,8,0,0,0,7.52-5.27l64-176A8,8,0,0,0,162.73,32.48Z"/></svg><span>Query</span></a>
-<a href="#converse"><svg class="i" viewBox="0 0 256 256" aria-hidden="true"><path d="M168,112a8,8,0,0,1-8,8H96a8,8,0,0,1,0-16h64A8,8,0,0,1,168,112Zm-8,24H96a8,8,0,0,0,0,16h64a8,8,0,0,0,0-16Zm72-8A104,104,0,0,1,79.12,219.82L45.07,231.17a16,16,0,0,1-20.24-20.24l11.35-34.05A104,104,0,1,1,232,128Zm-16,0A88,88,0,1,0,51.81,172.06a8,8,0,0,1,.66,6.54L40,216,77.4,203.53a7.85,7.85,0,0,1,2.53-.42,8,8,0,0,1,4,1.08A88,88,0,0,0,216,128Z"/></svg><span>Converse</span></a>
-<a href="#dashboards"><svg class="i" viewBox="0 0 256 256" aria-hidden="true"><path d="M104,40H56A16,16,0,0,0,40,56v48a16,16,0,0,0,16,16h48a16,16,0,0,0,16-16V56A16,16,0,0,0,104,40Zm0,64H56V56h48v48Zm96-64H152a16,16,0,0,0-16,16v48a16,16,0,0,0,16,16h48a16,16,0,0,0,16-16V56A16,16,0,0,0,200,40Zm0,64H152V56h48v48Zm-96,32H56a16,16,0,0,0-16,16v48a16,16,0,0,0,16,16h48a16,16,0,0,0,16-16V152A16,16,0,0,0,104,136Zm0,64H56V152h48v48Zm96-64H152a16,16,0,0,0-16,16v48a16,16,0,0,0,16,16h48a16,16,0,0,0,16-16V152A16,16,0,0,0,200,136Zm0,64H152V152h48v48Z"/></svg><span>Dashboards</span></a>
-<a href="#questions"><svg class="i" viewBox="0 0 256 256" aria-hidden="true"><path d="M140,180a12,12,0,1,1-12-12A12,12,0,0,1,140,180ZM128,72c-22.06,0-40,16.15-40,36v4a8,8,0,0,0,16,0v-4c0-11,10.77-20,24-20s24,9,24,20-10.77,20-24,20a8,8,0,0,0-8,8v8a8,8,0,0,0,16,0v-.72c18.24-3.35,32-17.9,32-35.28C168,88.15,150.06,72,128,72Zm104,56A104,104,0,1,1,128,24,104.11,104.11,0,0,1,232,128Zm-16,0a88,88,0,1,0-88,88A88.1,88.1,0,0,0,216,128Z"/></svg><span>Questions</span></a>
-<a href="#optimise"><svg class="i" viewBox="0 0 256 256" aria-hidden="true"><path d="M207.06,72.67A111.24,111.24,0,0,0,128,40h-.4C66.07,40.21,16,91,16,153.13V176a16,16,0,0,0,16,16H224a16,16,0,0,0,16-16V152A111.25,111.25,0,0,0,207.06,72.67ZM224,176H119.71l54.76-75.3a8,8,0,0,0-12.94-9.42L99.92,176H32V153.13c0-3.08.15-6.12.43-9.13H56a8,8,0,0,0,0-16H35.27c10.32-38.86,44-68.24,84.73-71.66V80a8,8,0,0,0,16,0V56.33A96.14,96.14,0,0,1,221,128H200a8,8,0,0,0,0,16h23.67c.21,2.65.33,5.31.33,8Z"/></svg><span>Optimise</span></a>
-<a href="#monitor"><svg class="i" viewBox="0 0 256 256" aria-hidden="true"><path d="M240,128a8,8,0,0,1-8,8H204.94l-37.78,75.58A8,8,0,0,1,160,216h-.4a8,8,0,0,1-7.08-5.14L95.35,60.76,63.28,131.31A8,8,0,0,1,56,136H24a8,8,0,0,1,0-16H50.85L88.72,36.69a8,8,0,0,1,14.76.46l57.51,151,31.85-63.71A8,8,0,0,1,200,120h32A8,8,0,0,1,240,128Z"/></svg><span>Monitor</span></a>
-</nav>
-<main id="main">
-<section class="hero">
-<h1>One native Mac app for <a class="eng" href="databases.html#postgresql"><img src="img/engines.svg#postgres" width="28" height="28" alt="">PostgreSQL</a>, <a class="eng" href="databases.html#mysql"><img src="img/engines.svg#mysql" width="28" height="28" alt="">MySQL</a>, <a class="eng" href="databases.html#mariadb"><img src="img/engines.svg#mariadb" width="28" height="28" alt="">MariaDB</a>, <a class="eng" href="databases.html#sqlite"><img src="img/engines.svg#sqlite" width="28" height="28" alt="">SQLite</a>, <a class="eng" href="databases.html#turso"><img src="img/engines.svg#libsql" width="28" height="28" alt="">Turso</a>, <a class="eng" href="databases.html#duckdb"><img src="img/engines.svg#duckdb" width="28" height="28" alt="">DuckDB</a> and <a class="eng" href="databases.html#ducklake"><img src="img/engines.svg#ducklake" width="28" height="28" alt="">DuckLake</a>.</h1>
-<div class="lede">
-<p>Sequelizer is a database client: for looking around, writing SQL, asking in plain words and keeping the answers. It is written in Rust and drawn by your Mac’s graphics chip. There is no web browser inside.</p>
-<p class="todo" id="cta"><strong>Placeholder.</strong> Sequelizer isn’t released yet. The way to get it, or to hear when it is out, goes here.</p>
-</div>
-<figure class="shot window">
-<picture>
-<source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="img/query-s-dark.webp" width="1100" height="1080">
-<source media="(max-width: 600px)" srcset="img/query-s.webp" width="1100" height="1080">
-<source media="(prefers-color-scheme: dark)" srcset="img/query-dark.webp">
-<img src="img/query.webp" width="2880" height="1802" fetchpriority="high" alt="Sequelizer’s Query section on a PostgreSQL database called shop, on staging. The editor holds a query for orders and revenue by country; under it are its five rows, and beside them a bar chart led by DE with 3,242 orders.">
-</picture>
-<figcaption>Query, on the demo shop database that every picture here shows.</figcaption>
-</figure>
+<div class="pine first">
+<header class="w top"><a class="name" href="index.html"><i class="swift"></i>Sequelizer</a>
+<nav aria-label="Pages"><a href="#inside">Inside the app</a><a href="databases.html">Databases</a><a href="ai.html">AI</a></nav></header>
+<section class="w hero" id="main">
+<i class="swift huge" aria-hidden="true"></i>
+<h1>Get to know your database.</h1>
+<div class="lead"><p>Sequelizer is a native Mac app for looking around a database, querying it, charting it, and asking it things in your own words.</p>
+<p class="soon">Not out yet. Coming to Mac first.</p></div>
 </section>
+<section class="w play" aria-label="An answer, from start to finish" data-play data-at="3">
+<div class="app">
+<div class="bar"><u></u><u></u><u></u><b>shop</b><em>production</em></div>
+<div class="body"><div class="rl" aria-hidden="true"><i data-rail="0"><svg class="ic" viewBox="0 0 256 256" aria-hidden="true"><path d="M224,48H32a8,8,0,0,0-8,8V192a16,16,0,0,0,16,16H216a16,16,0,0,0,16-16V56A8,8,0,0,0,224,48ZM40,112H80v32H40Zm56,0H216v32H96ZM216,64V96H40V64ZM40,160H80v32H40Zm176,32H96V160H216v32Z"/></svg></i><i data-rail="1"><svg class="ic" viewBox="0 0 256 256" aria-hidden="true"><path d="M69.12,94.15,28.5,128l40.62,33.85a8,8,0,1,1-10.24,12.29l-48-40a8,8,0,0,1,0-12.29l48-40a8,8,0,0,1,10.24,12.3Zm176,27.7-48-40a8,8,0,1,0-10.24,12.3L227.5,128l-40.62,33.85a8,8,0,1,0,10.24,12.29l48-40a8,8,0,0,0,0-12.29ZM162.73,32.48a8,8,0,0,0-10.25,4.79l-64,176a8,8,0,0,0,4.79,10.26A8.14,8.14,0,0,0,96,224a8,8,0,0,0,7.52-5.27l64-176A8,8,0,0,0,162.73,32.48Z"/></svg></i><i class=on data-rail="2"><svg class="ic" viewBox="0 0 256 256" aria-hidden="true"><path d="M168,112a8,8,0,0,1-8,8H96a8,8,0,0,1,0-16h64A8,8,0,0,1,168,112Zm-8,24H96a8,8,0,0,0,0,16h64a8,8,0,0,0,0-16Zm72-8A104,104,0,0,1,79.12,219.82L45.07,231.17a16,16,0,0,1-20.24-20.24l11.35-34.05A104,104,0,1,1,232,128Zm-16,0A88,88,0,1,0,51.81,172.06a8,8,0,0,1,.66,6.54L40,216,77.4,203.53a7.85,7.85,0,0,1,2.53-.42,8,8,0,0,1,4,1.08A88,88,0,0,0,216,128Z"/></svg></i><i data-rail="3"><svg class="ic" viewBox="0 0 256 256" aria-hidden="true"><path d="M104,40H56A16,16,0,0,0,40,56v48a16,16,0,0,0,16,16h48a16,16,0,0,0,16-16V56A16,16,0,0,0,104,40Zm0,64H56V56h48v48Zm96-64H152a16,16,0,0,0-16,16v48a16,16,0,0,0,16,16h48a16,16,0,0,0,16-16V56A16,16,0,0,0,200,40Zm0,64H152V56h48v48Zm-96,32H56a16,16,0,0,0-16,16v48a16,16,0,0,0,16,16h48a16,16,0,0,0,16-16V152A16,16,0,0,0,104,136Zm0,64H56V152h48v48Zm96-64H152a16,16,0,0,0-16,16v48a16,16,0,0,0,16,16h48a16,16,0,0,0,16-16V152A16,16,0,0,0,200,136Zm0,64H152V152h48v48Z"/></svg></i><i data-rail="4"><svg class="ic" viewBox="0 0 256 256" aria-hidden="true"><path d="M140,180a12,12,0,1,1-12-12A12,12,0,0,1,140,180ZM128,72c-22.06,0-40,16.15-40,36v4a8,8,0,0,0,16,0v-4c0-11,10.77-20,24-20s24,9,24,20-10.77,20-24,20a8,8,0,0,0-8,8v8a8,8,0,0,0,16,0v-.72c18.24-3.35,32-17.9,32-35.28C168,88.15,150.06,72,128,72Zm104,56A104,104,0,1,1,128,24,104.11,104.11,0,0,1,232,128Zm-16,0a88,88,0,1,0-88,88A88.1,88.1,0,0,0,216,128Z"/></svg></i><i data-rail="5"><svg class="ic" viewBox="0 0 256 256" aria-hidden="true"><path d="M207.06,72.67A111.24,111.24,0,0,0,128,40h-.4C66.07,40.21,16,91,16,153.13V176a16,16,0,0,0,16,16H224a16,16,0,0,0,16-16V152A111.25,111.25,0,0,0,207.06,72.67ZM224,176H119.71l54.76-75.3a8,8,0,0,0-12.94-9.42L99.92,176H32V153.13c0-3.08.15-6.12.43-9.13H56a8,8,0,0,0,0-16H35.27c10.32-38.86,44-68.24,84.73-71.66V80a8,8,0,0,0,16,0V56.33A96.14,96.14,0,0,1,221,128H200a8,8,0,0,0,0,16h23.67c.21,2.65.33,5.31.33,8Z"/></svg></i><i data-rail="6"><svg class="ic" viewBox="0 0 256 256" aria-hidden="true"><path d="M240,128a8,8,0,0,1-8,8H204.94l-37.78,75.58A8,8,0,0,1,160,216h-.4a8,8,0,0,1-7.08-5.14L95.35,60.76,63.28,131.31A8,8,0,0,1,56,136H24a8,8,0,0,1,0-16H50.85L88.72,36.69a8,8,0,0,1,14.76.46l57.51,151,31.85-63.71A8,8,0,0,1,200,120h32A8,8,0,0,1,240,128Z"/></svg></i></div>
+<div class="panes">
+<div class="pane p0"><ul class="tables"><li class="on">orders<small>10 k</small></li><li>order_lines<small>20 k</small></li><li>order_events<small>25 k</small></li><li>customers<small>1 k</small></li><li>products<small>40</small></li></ul>
+<div class="rows"><table><thead><tr><th>id<th>status<th>cents<th>channel<th>placed_at</tr></thead><tbody><tr><td>9900</td><td>cancelled</td><td>14600</td><td>w</td><td>2026-12-22</td></tr><tr><td>9899</td><td>shipped</td><td>6681</td><td>s</td><td>2026-12-22</td></tr><tr><td>9898</td><td>paid</td><td>22762</td><td>w</td><td>2026-12-22</td></tr><tr><td>9897</td><td>shipped</td><td>14843</td><td>p</td><td>2026-12-21</td></tr><tr><td>9896</td><td>shipped</td><td>6924</td><td>w</td><td>2026-12-21</td></tr><tr><td>9895</td><td>shipped</td><td>23005</td><td>w</td><td>2026-12-21</td></tr><tr><td>9894</td><td>paid</td><td>15086</td><td>s</td><td>2026-12-21</td></tr><tr><td>9893</td><td>refunded</td><td>7167</td><td>w</td><td>2026-12-21</td></tr></tbody></table></div></div>
+<div class="pane p1"><p class="asks"><span data-typed>Which countries brought in the most last month?</span></p>
+<div class="reads"><span class="guess">“brought in” is <b>orders.cents</b><em>a guess</em></span><span>last month is <b>November 2026</b></span><span>refunded and cancelled <b>left out</b></span></div>
+<pre class="sql"><code><b>select</b> c.country, sum(o.cents) / 100 <b>as</b> revenue
+<b>from</b> orders o <b>join</b> customers c <b>on</b> c.id = o.customer_id
+<b>where</b> o.status <b>not in</b> (<i>'refunded'</i>, <i>'cancelled'</i>)
+  <b>and</b> o.placed_at &gt;= <i>'2026-11-01'</i> <b>and</b> o.placed_at &lt; <i>'2026-12-01'</i>
+<b>group by</b> c.country <b>order by</b> revenue <b>desc</b></code></pre>
+<div class="go"><span class="run"><svg class="ic" viewBox="0 0 256 256" aria-hidden="true"><path d="M240,128a15.74,15.74,0,0,1-7.6,13.51L88.32,229.65a16,16,0,0,1-16.2.3A15.86,15.86,0,0,1,64,216.13V39.87a15.86,15.86,0,0,1,8.12-13.82,16,16,0,0,1,16.2.3L232.4,114.49A15.74,15.74,0,0,1,240,128Z"/></svg>Run</span><small>Nothing has run yet. The rows stay on your Mac.</small></div></div>
+<div class="pane p3"><div class="card"><p class="ttl">Revenue by country, November<small data-sub>62,546 in all</small></p><div class="bars" data-bars><button type="button" class="b" data-weeks="7583,5454,5027,6990" data-name="Germany" style="--v:1.000"><span>DE</span><i></i><b>26,505</b></button><button type="button" class="b" data-weeks="4030,4655,4942,2859" data-name="France" style="--v:0.645"><span>FR</span><i></i><b>17,100</b></button><button type="button" class="b" data-weeks="202,1541,2189,2378" data-name="Britain" style="--v:0.255"><span>GB</span><i></i><b>6,761</b></button><button type="button" class="b" data-weeks="2387,2346,792,92" data-name="Netherlands" style="--v:0.236"><span>NL</span><i></i><b>6,245</b></button><button type="button" class="b" data-weeks="1222,85,1730,2365" data-name="United States" style="--v:0.224"><span>US</span><i></i><b>5,935</b></button></div><div class="weeks" data-weeks-of hidden></div></div></div>
+</div></div></div>
+<div class="steps"><button type="button" data-step="0"><i></i><b>You open it</b><span>Tables, busiest first. One press and you’re looking at rows.</span></button><button type="button" data-step="1"><i></i><b>You ask</b><span>In your own words, or in SQL. Both go in the same box.</span></button><button type="button" data-step="2"><i></i><b>You check</b><span>It says how it read you, shows the query, and waits. This is production.</span></button><button type="button" data-step="3"><i></i><b>You keep it</b><span>The answer is a question now. Press a bar to look inside it.</span></button></div>
+<p class="note"><button type="button" data-hold>Pause</button> Drawn here so you can play with it. The figures are real ones, from our demo shop.</p>
+</section>
+</div>
 
-<section class="part" id="explorer" aria-labelledby="explorer-h">
-<div class="head"><svg class="i" viewBox="0 0 256 256" aria-hidden="true"><path d="M224,48H32a8,8,0,0,0-8,8V192a16,16,0,0,0,16,16H216a16,16,0,0,0,16-16V56A8,8,0,0,0,224,48ZM40,112H80v32H40Zm56,0H216v32H96ZM216,64V96H40V64ZM40,160H80v32H40Zm176,32H96V160H216v32Z"/></svg><h2 id="explorer-h">Explorer</h2><kbd title="The key that goes there in the app">⌘1</kbd></div>
-<div class="say">
-<p class="lead">Every table, and what it is joined to.</p>
-<div>
-<p>A flat list, searched as you type, with the objects your database has: tables, views, functions, triggers, indexes and the rest. A table’s page has its structure, its rows, its relations and its DDL, each on a tab.</p>
-<p>A whole schema opens as a diagram. Drag the tables where you want them, press one to see only what it touches, and export it as SVG or Mermaid.</p>
-</div>
-</div>
-<figure class="shot ">
-<picture>
-<source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="img/diagram-s-dark.webp" width="1180" height="710">
-<source media="(max-width: 600px)" srcset="img/diagram-s.webp" width="1180" height="710">
-<source media="(prefers-color-scheme: dark)" srcset="img/diagram-dark.webp">
-<img src="img/diagram.webp" width="1840" height="710" loading="lazy" decoding="async" alt="A schema diagram of five tables. Lines run from order_events and order_lines to orders, from order_lines to products, and from orders to customers.">
-</picture>
-</figure>
-<ul class="facts">
-<li><b>Go to anything</b> <kbd>⌘O</kbd> finds a table, a column, a saved query or an open tab.</li>
-<li><b>Look into a cell</b> with <kbd>Space</kbd>. JSON opens a member a line, beside the rows if you like.</li>
-<li><b>See what changed</b> in the structure since you last looked, one line for each change.</li>
-</ul>
-</section>
+<main id="rest">
+<section class="gold"><div class="w what">
+<div class="t"><h2>60% of your orders are “w”. What’s w?</h2>
+<p>Every database has a column like this. Somebody knew what it meant, once.</p>
+<p>Say it once in Sequelizer and it stays said. Or let AI describe the whole database in one go: it checks what it writes against the data, and asks you only what the data can’t tell.</p>
+<p>After that the words stand beside the codes in your results, and every answer is written knowing them.</p></div>
+<div class="codes" data-codes data-said="no"><p class="col">orders.channel</p>
+<div style="--v:1"><span><b>w</b><em>the website</em></span><i></i><strong>5,940</strong></div>
+<div style="--v:.333"><span><b>s</b><em>in a shop</em></span><i></i><strong>1,980</strong></div>
+<div style="--v:.333"><span><b>p</b><em>by phone</em></span><i></i><strong>1,980</strong></div>
+<button type="button" class="btn" data-tell>Tell me what they mean</button></div>
+</div></section>
 
-<section class="part" id="query" aria-labelledby="query-h">
-<div class="head"><svg class="i" viewBox="0 0 256 256" aria-hidden="true"><path d="M69.12,94.15,28.5,128l40.62,33.85a8,8,0,1,1-10.24,12.29l-48-40a8,8,0,0,1,0-12.29l48-40a8,8,0,0,1,10.24,12.3Zm176,27.7-48-40a8,8,0,1,0-10.24,12.3L227.5,128l-40.62,33.85a8,8,0,1,0,10.24,12.29l48-40a8,8,0,0,0,0-12.29ZM162.73,32.48a8,8,0,0,0-10.25,4.79l-64,176a8,8,0,0,0,4.79,10.26A8.14,8.14,0,0,0,96,224a8,8,0,0,0,7.52-5.27l64-176A8,8,0,0,0,162.73,32.48Z"/></svg><h2 id="query-h">Query</h2><kbd title="The key that goes there in the app">⌘2</kbd></div>
-<div class="say">
-<p class="lead">Write SQL, and see where its time goes.</p>
-<div>
-<p>The editor knows your tables and your database’s own dialect. The grid keeps at most 16&nbsp;MB of a result and reads the rest as you scroll, so a very large answer doesn’t fill your Mac’s memory.</p>
-<p>Explain puts the plan in words: a step a row, what it reads, how long it took, the heaviest one marked. The server’s own text is one press away.</p>
+<section class="white"><div class="w gather" data-gather>
+<h2>One question shouldn’t live in six places.</h2>
+<div class="desk" aria-hidden="true">
+<div class="bit a"><code>revenue_final_v3.sql</code></div><div class="bit b">Does this include refunds?</div><div class="bit c">export (7).csv</div>
+<div class="bit d"><b>Revenue</b><small>Last synced Tuesday</small></div><div class="bit e">don’t count<br>test orders!!</div><div class="bit f"><b>What is “cents”?</b><small>This page is empty.</small></div>
+<div class="one"><p><svg class="ic" viewBox="0 0 256 256" aria-hidden="true"><path d="M140,180a12,12,0,1,1-12-12A12,12,0,0,1,140,180ZM128,72c-22.06,0-40,16.15-40,36v4a8,8,0,0,0,16,0v-4c0-11,10.77-20,24-20s24,9,24,20-10.77,20-24,20a8,8,0,0,0-8,8v8a8,8,0,0,0,16,0v-.72c18.24-3.35,32-17.9,32-35.28C168,88.15,150.06,72,128,72Zm104,56A104,104,0,1,1,128,24,104.11,104.11,0,0,1,232,128Zm-16,0a88,88,0,1,0-88,88A88.1,88.1,0,0,0,216,128Z"/></svg>Revenue by country<small>version 4</small></p><div><i style="--v:1"></i><i style="--v:.64"></i><i style="--v:.26"></i><i style="--v:.24"></i><i style="--v:.22"></i></div><ul><li>Its SQL</li><li>Its chart</li><li>Its filters</li><li>What its words mean</li></ul></div>
 </div>
-</div>
-<figure class="shot ">
-<picture>
-<source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="img/plan-s-dark.webp" width="1028" height="962">
-<source media="(max-width: 600px)" srcset="img/plan-s.webp" width="1028" height="962">
-<source media="(prefers-color-scheme: dark)" srcset="img/plan-dark.webp">
-<img src="img/plan.webp" width="2208" height="962" loading="lazy" decoding="async" alt="A timed query plan as eight indented steps in plain words, such as Join orders and Read order_lines, every row, 19,800 rows. Each has a bar and its time in milliseconds.">
-</picture>
-</figure>
-<ul class="facts">
-<li><b>Transactions stay yours.</b> Commit and Roll back sit beside Run while one is open.</li>
-<li><b>Your files stay files.</b> Open a .sql file, save it back, or keep the tab inside the app.</li>
-<li><b>Export</b> to CSV, Excel or JSON, written as it is read and never held whole.</li>
-</ul>
-</section>
+<p class="under">Here it’s one thing, a question. Put it on a dashboard, open it in the editor, change it in a sentence, or ask why it went up. It’s the same one everywhere.</p>
+</div></section>
 
-<section class="part" id="converse" aria-labelledby="converse-h">
-<div class="head"><svg class="i" viewBox="0 0 256 256" aria-hidden="true"><path d="M168,112a8,8,0,0,1-8,8H96a8,8,0,0,1,0-16h64A8,8,0,0,1,168,112Zm-8,24H96a8,8,0,0,0,0,16h64a8,8,0,0,0,0-16Zm72-8A104,104,0,0,1,79.12,219.82L45.07,231.17a16,16,0,0,1-20.24-20.24l11.35-34.05A104,104,0,1,1,232,128Zm-16,0A88,88,0,1,0,51.81,172.06a8,8,0,0,1,.66,6.54L40,216,77.4,203.53a7.85,7.85,0,0,1,2.53-.42,8,8,0,0,1,4,1.08A88,88,0,0,0,216,128Z"/></svg><h2 id="converse-h">Converse</h2><kbd title="The key that goes there in the app">⌘3</kbd></div>
-<div class="say">
-<p class="lead">Ask in your own words. See the query, and what it took for granted.</p>
-<div>
-<p>An answer starts with how your question was read. Where a word could have meant something else, Converse says so and lets you put it right. The SQL is always there to read, change or open in Query.</p>
-<p>How far it goes is set for each connection. On production it starts by running nothing: the query waits for you, and the rows stay on your Mac unless you send them. <a href="ai.html">How AI is kept in bounds</a></p>
-</div>
-</div>
-<div class="pair">
-<figure class="shot ">
-<picture>
-<source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="img/ask-s-dark.webp" width="1080" height="690">
-<source media="(max-width: 600px)" srcset="img/ask-s.webp" width="1080" height="690">
-<source media="(prefers-color-scheme: dark)" srcset="img/ask-dark.webp">
-<img src="img/ask.webp" width="1470" height="930" loading="lazy" decoding="async" alt="A question in Converse: Which countries brought in the most last month, not counting refunds? It says it took brought in as orders.cents, and that this is a guess, with buttons No and That’s right. Under it the SQL waits, with Run and Open in Query.">
-</picture>
-<figcaption>On production the query waits for you. It says which word it guessed.</figcaption>
-</figure>
-<figure class="shot ">
-<picture>
-<source media="(prefers-color-scheme: dark)" srcset="img/askrun-dark.webp">
-<img src="img/askrun.webp" width="1470" height="860" loading="lazy" decoding="async" alt="The same question after Run was pressed: a bar chart of revenue by country, DE first with 26,505, and a line that says only you have seen these 5 rows.">
-</picture>
-<figcaption>You ran it. The model hasn’t seen these rows.</figcaption>
-</figure>
-</div>
-<p class="note">To make these two pictures without calling a real model, its reply, the SQL included, was written by hand. The app is real, and so are the figures the query brought back.</p>
-</section>
+<section class="ink" id="inside"><div class="w look">
+<h2>Look around inside.</h2>
+<div class="tabs" role="tablist" aria-label="The app’s screens"><button type="button" role="tab" id="t0" aria-controls="look" aria-selected="false" data-pic="diagram" data-say="Every table and what it is joined to. A whole schema opens as a diagram you can drag about, then export.">Explorer</button><button type="button" role="tab" id="t1" aria-controls="look" aria-selected="true" data-pic="query" data-say="An editor that knows your tables. Run it, and the chart is already beside the rows.">Query</button><button type="button" role="tab" id="t2" aria-controls="look" aria-selected="false" data-pic="plan" data-say="The plan in plain words, a step a row, with the slowest one marked. The server’s own text is one press away.">Explain</button><button type="button" role="tab" id="t3" aria-controls="look" aria-selected="false" data-pic="ask" data-say="A question in your words. It says which word it had to guess, shows the SQL, and on production it waits for you.">Converse</button><button type="button" role="tab" id="t4" aria-controls="look" aria-selected="false" data-pic="dash" data-say="Pick a table and a first dashboard is laid out for you, with no AI. Then move things until it’s yours.">Dashboards</button><button type="button" role="tab" id="t5" aria-controls="look" aria-selected="false" data-pic="question" data-say="Built by picking, written in SQL, or kept from a conversation. Each remembers its filters, its chart and every version.">Questions</button><button type="button" role="tab" id="t6" aria-controls="look" aria-selected="false" data-pic="opt" data-say="What is slow and what would fix it, from the server’s own statistics. Try an index away from production, and it’s undone after.">Optimise</button><button type="button" role="tab" id="t7" aria-controls="look" aria-selected="false" data-pic="now" data-say="Who is connected, who waits for whom, and how far behind the replicas are. Read only while you look.">Monitor</button></div>
+<p class="say" data-say-here>An editor that knows your tables. Run it, and the chart is already beside the rows.</p>
+<div role="tabpanel" id="look" aria-labelledby="t1"><img src="img/win-query.webp" width="2080" height="1301" loading="lazy" alt="Sequelizer’s Query screen, on the demo shop"></div>
+<p class="fine">Real windows on a demo shop. In Converse the model’s reply was written by hand for the picture.</p>
+</div></section>
 
-<section class="part" id="dashboards" aria-labelledby="dashboards-h">
-<div class="head"><svg class="i" viewBox="0 0 256 256" aria-hidden="true"><path d="M104,40H56A16,16,0,0,0,40,56v48a16,16,0,0,0,16,16h48a16,16,0,0,0,16-16V56A16,16,0,0,0,104,40Zm0,64H56V56h48v48Zm96-64H152a16,16,0,0,0-16,16v48a16,16,0,0,0,16,16h48a16,16,0,0,0,16-16V56A16,16,0,0,0,200,40Zm0,64H152V56h48v48Zm-96,32H56a16,16,0,0,0-16,16v48a16,16,0,0,0,16,16h48a16,16,0,0,0,16-16V152A16,16,0,0,0,104,136Zm0,64H56V152h48v48Zm96-64H152a16,16,0,0,0-16,16v48a16,16,0,0,0,16,16h48a16,16,0,0,0,16-16V152A16,16,0,0,0,200,136Zm0,64H152V152h48v48Z"/></svg><h2 id="dashboards-h">Dashboards</h2><kbd title="The key that goes there in the app">⌘4</kbd></div>
-<div class="say">
-<p class="lead">The answers you keep coming back to, side by side.</p>
-<div>
-<p>Pick a table and Sequelizer lays out a first dashboard from its columns, with no AI. Move things, add your own questions, share filters between them.</p>
-<p>A dashboard reads when you open it and when you refresh it. Nothing else runs, unless you ask for it every few minutes. A month that isn’t over is drawn paler, so it never passes for a bad one.</p>
-</div>
-</div>
-<figure class="shot ">
-<picture>
-<source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="img/dash-s-dark.webp" width="1630" height="620">
-<source media="(max-width: 600px)" srcset="img/dash-s.webp" width="1630" height="620">
-<source media="(prefers-color-scheme: dark)" srcset="img/dash-dark.webp">
-<img src="img/dash.webp" width="2208" height="1320" loading="lazy" decoding="async" alt="A dashboard called Orders: 9,900 orders in all, orders per month from October 2025 to a paler, unfinished December 2026, orders by status and orders by channel.">
-</picture>
-</figure>
-</section>
+<section class="coral"><div class="w prod">
+<div class="t"><h2>Production should feel like production.</h2>
+<p>Edit rows as you would in a spreadsheet. Nothing is written until you’ve read the SQL, and on a protected database you type its name first.</p>
+<p>If somebody changed the row while you were looking, your edit isn’t laid over theirs.</p></div>
+<form class="commit" data-commit autocomplete="off"><p class="ttl">Commit 1 change to production?</p>
+<pre><code>BEGIN;
+UPDATE public.orders
+SET status = 'refunded'
+WHERE id = 9896
+  AND status = 'shipped'; <span>-- only if nobody changed it</span>
+COMMIT;</code></pre>
+<label for="dbname">Type <b>shop</b> to confirm</label><div class="row"><input id="dbname" name="dbname" placeholder="shop" spellcheck="false" autocapitalize="off"><button class="btn" disabled>Commit</button></div>
+<p class="done" role="status" data-done></p></form>
+</div></section>
 
-<section class="part split" id="questions" aria-labelledby="questions-h">
-<div class="text">
-<div class="head"><svg class="i" viewBox="0 0 256 256" aria-hidden="true"><path d="M140,180a12,12,0,1,1-12-12A12,12,0,0,1,140,180ZM128,72c-22.06,0-40,16.15-40,36v4a8,8,0,0,0,16,0v-4c0-11,10.77-20,24-20s24,9,24,20-10.77,20-24,20a8,8,0,0,0-8,8v8a8,8,0,0,0,16,0v-.72c18.24-3.35,32-17.9,32-35.28C168,88.15,150.06,72,128,72Zm104,56A104,104,0,1,1,128,24,104.11,104.11,0,0,1,232,128Zm-16,0a88,88,0,1,0-88,88A88.1,88.1,0,0,0,216,128Z"/></svg><h2 id="questions-h">Questions</h2><kbd title="The key that goes there in the app">⌘5</kbd></div>
-<p class="lead">A query with a name, kept for next time.</p>
-<p>Build one by picking, write it in SQL, or keep an answer from a conversation. It remembers its filters, its chart and every version it had.</p>
-<p>Press a bar to see the rows behind it, the same figure by day, or everything but that one. Ask why a figure changed, and it is held against the period before, split every way its rows can be.</p>
-<p>There are thirteen ways to draw one, a pivot table among them.</p>
-</div>
-<figure class="shot ">
-<picture>
-<source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="img/question-s-dark.webp" width="1408" height="970">
-<source media="(max-width: 600px)" srcset="img/question-s.webp" width="1408" height="970">
-<source media="(prefers-color-scheme: dark)" srcset="img/question-dark.webp">
-<img src="img/question.webp" width="2208" height="1560" loading="lazy" decoding="async" alt="A new question made by picking: from public.orders, show how many rows, for each month of placed_at. Under it, 9,900 orders as columns.">
-</picture>
-</figure>
-</section>
+<section class="mint"><div class="w far">
+<h2>However far away it is.</h2>
+<div class="pick" data-engines role="group" aria-label="Database"><button type="button" data-engine="PostgreSQL" data-can="server cloud" aria-pressed="true"><img src="img/engines.svg?pine#postgres" width="40" height="40" alt="">PostgreSQL</button><button type="button" data-engine="MySQL" data-can="server cloud" aria-pressed="false"><img src="img/engines.svg?pine#mysql" width="40" height="40" alt="">MySQL</button><button type="button" data-engine="MariaDB" data-can="server" aria-pressed="false"><img src="img/engines.svg?pine#mariadb" width="40" height="40" alt="">MariaDB</button><button type="button" data-engine="SQLite" data-can="file" aria-pressed="false"><img src="img/engines.svg?pine#sqlite" width="40" height="40" alt="">SQLite</button><button type="button" data-engine="Turso" data-can="url" aria-pressed="false"><img src="img/engines.svg?pine#libsql" width="40" height="40" alt="">Turso</button><button type="button" data-engine="DuckDB" data-can="file store" aria-pressed="false"><img src="img/engines.svg?pine#duckdb" width="40" height="40" alt="">DuckDB</button><button type="button" data-engine="DuckLake" data-can="file store" aria-pressed="false"><img src="img/engines.svg?pine#ducklake" width="40" height="40" alt="">DuckLake</button></div>
+<div class="route" data-route aria-hidden="true"></div>
+<div class="pick small" data-ways role="group" aria-label="The way there"><button type="button" data-way="server" data-stops="" data-say="Paste its address. You see each step of the way in, and which one failed if it does." aria-pressed="false">Directly</button><button type="button" data-way="server" data-stops="Bastion" data-say="Signed in to with your agent, a key or a password. You’re shown its host key before it’s trusted." aria-pressed="true">SSH bastion</button><button type="button" data-way="server" data-stops="Bastion|Bastion" data-say="One behind the other. Each one’s host key is trusted by itself." aria-pressed="false">Two bastions</button><button type="button" data-way="server" data-stops="Proxy" data-say="SOCKS 5 or HTTP, with a user and password where it asks for them." aria-pressed="false">A proxy</button><button type="button" data-way="server" data-stops="kubectl" data-say="It runs the kubectl you already have, only while the connection needs it." aria-pressed="false">Kubernetes</button><button type="button" data-way="server" data-stops="Session Manager" data-say="Through an instance you name, with the AWS profile you name." aria-pressed="false">AWS SSM</button><button type="button" data-way="cloud" data-stops="cloud-sql-proxy" data-say="It runs Google’s own proxy while the connection needs it, and stops it after." aria-pressed="false">Cloud SQL</button><button type="button" data-way="file" data-stops="" data-say="Open it by its path. A mistyped path never makes a new one." aria-pressed="false">A file</button><button type="button" data-way="store" data-stops="Your keys" data-say="S3, Cloudflare R2, Google Cloud Storage or Azure." aria-pressed="false">A store</button><button type="button" data-way="url" data-stops="" data-say="A URL and a token. You’re told whether that token may change data." aria-pressed="false">Its URL</button></div>
+<p class="under" data-way-say role="status"></p>
+<p class="more"><a href="databases.html">Every version and every way in</a></p>
+</div></section>
 
-<section class="part" id="optimise" aria-labelledby="optimise-h">
-<div class="head"><svg class="i" viewBox="0 0 256 256" aria-hidden="true"><path d="M207.06,72.67A111.24,111.24,0,0,0,128,40h-.4C66.07,40.21,16,91,16,153.13V176a16,16,0,0,0,16,16H224a16,16,0,0,0,16-16V152A111.25,111.25,0,0,0,207.06,72.67ZM224,176H119.71l54.76-75.3a8,8,0,0,0-12.94-9.42L99.92,176H32V153.13c0-3.08.15-6.12.43-9.13H56a8,8,0,0,0,0-16H35.27c10.32-38.86,44-68.24,84.73-71.66V80a8,8,0,0,0,16,0V56.33A96.14,96.14,0,0,1,221,128H200a8,8,0,0,0,0,16h23.67c.21,2.65.33,5.31.33,8Z"/></svg><h2 id="optimise-h">Optimise</h2><kbd title="The key that goes there in the app">⌘6</kbd></div>
-<div class="say">
-<p class="lead">What would make this server do less work.</p>
-<div>
-<p>From the server’s own statistics: an index a query needs, an index nothing reads, a function that keeps one from being used, a table worth a vacuum. The findings come from rules, not from AI.</p>
-<p>Try an index before you believe in it. It is built away from production, the query is timed with it and without, and all of it is undone. The change itself is SQL that you run. <span class="quiet">For PostgreSQL, MySQL and MariaDB.</span></p>
-</div>
-</div>
-<figure class="shot ">
-<picture>
-<source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="img/opt-s-dark.webp" width="1660" height="910">
-<source media="(max-width: 600px)" srcset="img/opt-s.webp" width="1660" height="910">
-<source media="(prefers-color-scheme: dark)" srcset="img/opt-dark.webp">
-<img src="img/opt.webp" width="2208" height="910" loading="lazy" decoding="async" alt="A finding in Optimise called Index order events by order. The query reads 24,750 rows and needs 2. Beside it are four steps: Found, Try it on staging, Run it on production, Check it helped.">
-</picture>
-</figure>
-</section>
+<section class="plum"><div class="w ai">
+<div class="t"><h2>What leaves your Mac? You decide.</h2><p>There’s no AI until you add a key of your own. After that each database has its own setting, and every query is checked against it before it runs. Asking nicely in a prompt doesn’t count.</p></div>
+<div class="dial" data-dial><div class="names" role="group" aria-label="How far AI goes">
+<button type="button" aria-pressed="false">Off</button><button type="button" aria-pressed="true">Suggests</button><button type="button" aria-pressed="false">Reads</button><button type="button" aria-pressed="false">Drafts changes</button></div>
+<div class="line"><div><h3>What the model is told</h3><ul data-told></ul></div><div><h3>What it can do</h3><p data-does role="status"></p></div></div></div>
+<p class="more"><a href="ai.html">How it’s held to that</a></p>
+</div></section>
 
-<section class="part" id="monitor" aria-labelledby="monitor-h">
-<div class="head"><svg class="i" viewBox="0 0 256 256" aria-hidden="true"><path d="M240,128a8,8,0,0,1-8,8H204.94l-37.78,75.58A8,8,0,0,1,160,216h-.4a8,8,0,0,1-7.08-5.14L95.35,60.76,63.28,131.31A8,8,0,0,1,56,136H24a8,8,0,0,1,0-16H50.85L88.72,36.69a8,8,0,0,1,14.76.46l57.51,151,31.85-63.71A8,8,0,0,1,200,120h32A8,8,0,0,1,240,128Z"/></svg><h2 id="monitor-h">Monitor</h2><kbd title="The key that goes there in the app">⌘7</kbd></div>
-<div class="say">
-<p class="lead">The server as it is now, and who is waiting for whom.</p>
-<div>
-<p>Sessions, locks, the longest open transaction, and how far behind each replica is. It is read every ten seconds while you look, and not at all once you look away.</p>
-<p>Monitor changes nothing. To end a session it opens the SQL in Query, and you decide. <span class="quiet">For PostgreSQL, MySQL and MariaDB.</span></p>
-</div>
-</div>
-<figure class="shot ">
-<picture>
-<source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="img/now-s-dark.webp" width="1076" height="164">
-<source media="(max-width: 600px)" srcset="img/now-s.webp" width="1076" height="164">
-<source media="(prefers-color-scheme: dark)" srcset="img/now-dark.webp">
-<img src="img/now.webp" width="2208" height="290" loading="lazy" decoding="async" alt="Monitor’s four figures: 2 of 300 connections, 0 sessions waiting on a lock, no transaction open, 100 per cent of reads from memory.">
-</picture>
-</figure>
-</section>
+<section class="white"><div class="w light">
+<div class="t"><h2>Light enough to leave open all day.</h2><p>It’s a real Mac app, drawn by your Mac’s graphics chip. There’s no browser inside. Starting it contacts nobody, and your queries and history stay in a file on your Mac.</p></div>
+<div class="nums"><div><b>250 ms</b><p>to the first frame</p></div><div><b>110 MB</b><p>of memory, open and idle</p></div><div><b>100 MB</b><p>for the whole app, with DuckDB built in</p></div></div>
+<p class="fine">These are limits. A change that goes past one doesn’t go in.</p>
+</div></section>
 
-<section class="guard" aria-labelledby="guard-h">
-<div class="say">
-<h2 id="guard-h">Production asks first.</h2>
-<div>
-<p>A database has its environments together: local, staging, production, or whatever your team calls them. You say which are protected.</p>
-<p>Edit rows as in a spreadsheet, and nothing is written until you have read the SQL. On a protected environment you also type its name. If somebody changed the row meanwhile, your edit is not laid over theirs.</p>
-<p>Take a query from one environment to the next with <kbd>⌃⌘↓</kbd>. It arrives unrun, and on production it waits for the name too.</p>
-</div>
-</div>
-<figure class="shot ">
-<picture>
-<source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="img/review-s-dark.webp" width="1310" height="890">
-<source media="(max-width: 600px)" srcset="img/review-s.webp" width="1310" height="890">
-<source media="(prefers-color-scheme: dark)" srcset="img/review-dark.webp">
-<img src="img/review.webp" width="2028" height="1050" loading="lazy" decoding="async" alt="A dialog titled Commit 2 changes to production? It shows the two UPDATE statements in a transaction, each with a condition so it applies only if nobody changed the row, and a field to type the connection’s name in before Commit can be pressed.">
-</picture>
-</figure>
-</section>
-
-<section class="light" aria-labelledby="light-h">
-<div class="say">
-<h2 id="light-h">Small on purpose.</h2>
-<div>
-<p>A tool you keep open all day shouldn’t be what makes the fan spin. Every change that could make Sequelizer heavier is measured against these limits.</p>
-<p>Starting it calls no network and no AI. Your connections, queries and history are kept in a file on your Mac.</p>
-</div>
-</div>
-<div class="tables">
-<table>
-<caption>The app may take at most</caption>
-<tbody>
-<tr><th scope="row">From launch to the first frame</th><td>250 ms</td></tr>
-<tr><th scope="row">Memory, open and idle</th><td>110 MB</td></tr>
-<tr><th scope="row">Processor time over 5 idle seconds</th><td>0.05 s</td></tr>
-<tr><th scope="row">The program itself, DuckDB included</th><td>100 MB</td></tr>
-</tbody>
-</table>
-<table>
-<caption>This page takes about</caption>
-<tbody>
-<tr><th scope="row">To show what you saw first</th><td>180 KB</td></tr>
-<tr><th scope="row">With every picture, once you reach the end</th><td>453 KB</td></tr>
-<tr><th scope="row">JavaScript</th><td>8 lines</td></tr>
-<tr><th scope="row">Requests to anybody else</th><td>0</td></tr>
-</tbody>
-</table>
-</div>
-</section>
-
-<section class="release" id="release" aria-labelledby="release-h">
-<img src="img/mark-striped.svg" width="111" height="130" loading="lazy" alt="">
-<div>
-<h2 id="release-h">It isn’t out yet.</h2>
-<p>Sequelizer is being built for macOS first, on Apple silicon and Intel.</p>
-<p class="todo"><strong>Placeholder.</strong> A download, a sign-up or a date goes here.</p>
-</div>
-</section>
+<section class="pine last"><div class="w"><i class="swift huge" aria-hidden="true"></i>
+<h2 class="big">Swift by name.<br>Rust by nature.</h2><p>Sequelizer isn’t out yet. It’s coming to Mac first, on Apple silicon and Intel.</p></div></section>
 </main>
-<footer>
-<p>PostgreSQL, MySQL, MariaDB, SQLite, Turso, DuckDB and DuckLake are names and trademarks of their owners. Sequelizer uses them, and their logos, only to say what it connects to.</p>
-<p>Set in <a href="fonts/Inter-OFL.txt">Inter</a> and <a href="fonts/JetBrainsMono-OFL.txt">JetBrains Mono</a>, both under the SIL Open Font License.</p>
-</footer>
-<script>
-// Marks the section being read in the rail. The page works without it.
-const watch = new IntersectionObserver(seen => {
-  for (const { target, isIntersecting } of seen) {
-    const link = document.querySelector(`.rail a[href="#${target.id}"]`);
-    if (isIntersecting) link.setAttribute('aria-current', 'true');
-    else link.removeAttribute('aria-current');
-  }
-}, { rootMargin: '-45% 0px -55% 0px' });
-document.querySelectorAll('section.part').forEach(part => watch.observe(part));
-</script>
+<footer class="pine"><div class="w"><nav aria-label="More"><a href="#inside">Inside the app</a><a href="databases.html">Databases</a><a href="ai.html">AI</a></nav>
+<p>PostgreSQL, MySQL, MariaDB, SQLite, Turso, DuckDB, DuckLake and the other names here are trademarks of their owners. Sequelizer uses them, and their logos, only to say what it connects to. Set in Archivo, Inter and JetBrains Mono, under the SIL Open Font License.</p></div></footer>
+<script src="home.js"></script>
 </body>
 </html>

@@ -326,6 +326,8 @@ struct Rows {
     /// What the last copy did, shown in the header until the selection
     /// changes.
     note: Option<Box<str>>,
+    /// Each column's width in characters, from the first rows read.
+    rooms: Box<[usize]>,
     /// The table is being read again (its filters changed): these rows
     /// stay, dimmed, until the new ones come.
     reloading: Option<Reload>,
@@ -350,6 +352,7 @@ impl Rows {
     ) -> Self {
         Self {
             complete: pages.len().is_some(),
+            rooms: element::widths(&source, &columns, &pages),
             source,
             connection,
             columns,
@@ -781,6 +784,7 @@ impl ResultGrid {
         if let State::Rows(rows) = &mut self.state {
             let len = u64::try_from(page.rows()).ok();
             rows.pages = Pages::new(page, len);
+            rows.rooms = element::widths(&rows.source, &rows.columns, &rows.pages);
         }
     }
 
@@ -2088,6 +2092,37 @@ fn seconds(took: Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::{Placed, place, seconds};
+
+    /// Scrolled so far that the first rows are let go, the columns stay
+    /// as wide as they were.
+    #[test]
+    fn columns_stay_as_wide_once_the_first_rows_are_let_go() {
+        use sequelizer_engine::result::{Page, ResultColumn};
+
+        let page = |start: u64, text: &str| {
+            Page::from_cells(start, 1, std::iter::repeat_n(Some(text), 256)).unwrap()
+        };
+        let first = page(0, "Twenty Three Letters Is");
+        let budget = first.weight();
+        let column = ResultColumn {
+            name: "n".into(),
+            type_name: "text".into(),
+            numeric: false,
+            from: None,
+        };
+        let mut rows = super::Rows::new(
+            super::Source::Cursor,
+            None,
+            Box::new([column]),
+            super::Pages::with_budget(first, Some(100_000), budget),
+            std::time::Duration::ZERO,
+            gpui::Task::ready(()),
+        );
+        let wide = super::element::whole_width(&rows);
+        rows.pages.insert(100, page(25_600, "x"), &(25_600..25_640));
+        assert!(rows.pages.row(0).is_none(), "the first rows were let go");
+        assert_eq!(super::element::whole_width(&rows).to_bits(), wide.to_bits());
+    }
 
     /// A page ends where its last row's key is: the next page starts
     /// after it, and a jump further on starts from the nearest page read

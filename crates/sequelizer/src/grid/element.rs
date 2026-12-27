@@ -12,6 +12,7 @@ use gpui::{
 use sequelizer_engine::chart::{number, written_plain};
 use sequelizer_engine::result::{Cell, ResultColumn};
 
+use super::cache::Pages;
 use super::selection::At;
 use super::{BENCH_FRAMES, ResultGrid, Source, State};
 use crate::theme::size::{SCROLL_THUMB, SCROLL_THUMB_MIN, SCROLL_TRACK};
@@ -405,14 +406,15 @@ fn heading(column: &ResultColumn) -> usize {
 }
 
 /// Column widths from the header and the first rows, in characters.
-fn widths(grid: &super::Rows) -> Vec<usize> {
-    let worked_out = !matches!(grid.source, Source::Keyset(_));
-    grid.columns
+/// Asked once: those rows may be let go, and a column stays as wide.
+pub(super) fn widths(source: &Source, columns: &[ResultColumn], pages: &Pages) -> Box<[usize]> {
+    let worked_out = !matches!(source, Source::Keyset(_));
+    columns
         .iter()
         .enumerate()
         .map(|(column, c)| {
             let widest = (0..100_u64)
-                .filter_map(|row| grid.pages.row(row))
+                .filter_map(|row| pages.row(row))
                 .filter_map(|(page, row)| match page.cell(row, column) {
                     Some(Cell::Text { text, .. }) => {
                         let long = text.lines().next().unwrap_or("").chars().count();
@@ -436,7 +438,7 @@ fn widths(grid: &super::Rows) -> Vec<usize> {
 /// How wide `grid` is drawn, its row numbers and scroll bar included.
 pub(super) fn whole_width(grid: &super::Rows) -> f32 {
     let numbers = digits(grid.span().max(grid.numbered()));
-    let letters: usize = widths(grid).iter().sum::<usize>() + numbers;
+    let letters: usize = grid.rooms.iter().sum::<usize>() + numbers;
     let sides = grid.columns.len() + 1;
     px_of(letters).mul_add(FONT_SIZE * LETTER, px_of(sides) * PAD * 2.) + BAR_ROOM
 }
@@ -501,7 +503,7 @@ impl Element for GridElement {
         let extent = rows.span();
         // Each column's room in characters, and its width from that, so
         // text is cut by the same count it was measured with.
-        let rooms = widths(rows);
+        let rooms = &rows.rooms;
         let widths: Vec<Pixels> = rooms
             .iter()
             .map(|chars| char_width * px_of(*chars) + px(PAD * 2.))

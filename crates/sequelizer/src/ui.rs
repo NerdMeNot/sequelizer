@@ -311,6 +311,7 @@ impl Render for Tip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = theme::palette(cx);
         div()
+            .debug_selector(|| "tip".to_owned())
             .ui()
             .flex()
             .items_center()
@@ -496,4 +497,42 @@ pub fn segmented_with<V: 'static, T: Copy + PartialEq + 'static, S: Into<SharedS
                         }))
                 }),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use gpui::{Modifiers, TestAppContext, point};
+
+    use super::*;
+
+    struct Marked;
+
+    impl Render for Marked {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .id("mark")
+                .size_full()
+                .on_click(|_, _, _| {})
+                .tooltip(tip("Oct: 515", None))
+        }
+    }
+
+    /// A bar's tooltip came up over the menu its press had just opened, as
+    /// the pointer had rested there for less than it waits.
+    #[gpui::test]
+    fn a_press_ends_the_wait_for_a_tooltip(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| Marked);
+        let shown = |cx: &mut gpui::VisualTestContext| {
+            cx.executor().advance_clock(Duration::from_secs(1));
+            cx.run_until_parked();
+            cx.debug_bounds("tip").is_some()
+        };
+        cx.simulate_mouse_move(point(px(20.), px(20.)), None, Modifiers::none());
+        cx.simulate_click(point(px(20.), px(20.)), Modifiers::none());
+        assert!(!shown(cx));
+        cx.simulate_mouse_move(point(px(30.), px(20.)), None, Modifiers::none());
+        assert!(shown(cx), "resting there again shows it");
+    }
 }

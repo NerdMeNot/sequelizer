@@ -35,3 +35,9 @@ GPUI itself, imported as `gpui`. The release's `examples/` (5 MB, never built) a
 AppKit finishes launching: the first frame came about 25 ms later than on GPUI 0.2.2 (median 95 -> 121 ms
 over alternating launches). The synchronous path already exists, crate-private; it is made `pub`, and
 `windows::new_window` opens every window through it (about 104 ms since).
+
+### 2. A press ends the wait for a tooltip (`src/elements/div.rs`)
+
+A press hid a tooltip on show but let one still waiting its half second come up, over whatever the press had
+opened: a bar's tooltip covered the title of its own menu. `clear_active_tooltip_if_not_hoverable` now
+clears one that is waiting as well (its other caller, a scroll, already did). `ui.rs`'s `a_press_ends_the_wait_for_a_tooltip` holds it.

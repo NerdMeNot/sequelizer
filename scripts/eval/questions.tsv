@@ -42,6 +42,11 @@ rows	How many orders came in by phone in November 2026?	SELECT count(*) FROM pub
 rows	What is the average order value in cents for orders with more than one line?	SELECT avg(o.cents) FROM public.orders o WHERE (SELECT count(*) FROM public.order_lines l WHERE l.order_id = o.id) > 1
 top	Which country's customers placed the most orders?	SELECT c.country, count(*) FROM public.orders o JOIN public.customers c ON c.id = o.customer_id GROUP BY 1 ORDER BY 2 DESC LIMIT 1
 top	Which status has the highest total order value in cents?	SELECT status, sum(cents) FROM public.orders GROUP BY 1 ORDER BY 2 DESC LIMIT 1
+rows	How much did we sell in November 2026, leaving out cancelled and refunded orders?	SELECT sum(cents) / 100.0 FROM public.orders WHERE status NOT IN ('cancelled', 'refunded') AND placed_at >= '2026-11-01' AND placed_at < '2026-12-01'
+rows	What is the average order worth in each country?	SELECT c.country, avg(o.cents) / 100.0 FROM public.orders o JOIN public.customers c ON c.id = o.customer_id GROUP BY 1
+rows	How many orders were worth more than 200 dollars?	SELECT count(*) FROM public.orders WHERE cents > 20000
+rows	What did customer 42 spend in total?	SELECT sum(cents) / 100.0 FROM public.orders WHERE customer_id = 42
+top	Which countries brought in the most in November 2026, not counting refunds?	SELECT c.country, sum(o.cents) / 100.0 FROM public.orders o JOIN public.customers c ON c.id = o.customer_id WHERE o.status <> 'refunded' AND o.placed_at >= '2026-11-01' AND o.placed_at < '2026-12-01' GROUP BY 1 ORDER BY 2 DESC LIMIT 1
 overview	Give me an overview of the orders table
 overview	Describe the customers table
 asks	How many VIP customers do we have?

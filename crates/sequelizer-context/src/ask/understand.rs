@@ -82,6 +82,9 @@ where that value can't be a real one, leave it out, and say so in the note.
 - Beside an average for each of several groups, show how many it is of: one of a single row says little.
 - Counting for each name there is, rows that have none are a group of their own, said as such (No publisher): don't let a join drop them without a word. \
 Which one is the most is asked of those that have a name.
+- Money kept in cents (a column called cents or price_cents, or one said to be in cents) is shown in whole units, as people speak of it: \
+divide by 100.0, last of all, and name the column for what it is (revenue, never revenue_cents). An amount they name is in whole units too: \
+over 50 is cents > 5000. Only when they ask for cents do cents stay cents.
 - Two things crossed (a pivot table, one thing by another) are a row for each pair, never a column for each value: they are turned when they are shown.
 - Figures over time are in time's order. Name each result column plainly, in a few words.
 Before you answer, hold the query against the question once more: would its rows answer exactly what was asked?";
@@ -350,7 +353,7 @@ pub fn read_answer(answer: &str, ground: &Ground<'_>, known: &[Known]) -> Option
                 if let Some(role) = Role::called(key)
                     && let Some(part) = read_part(role, rest, ground, known)
                 {
-                    parts.push(part);
+                    add_part(&mut parts, part, known);
                 }
             }
         }
@@ -382,6 +385,30 @@ pub fn read_answer(answer: &str, ground: &Ground<'_>, known: &[Known]) -> Option
     let words = answer.trim();
     (parts.is_empty() && note.is_none() && !words.is_empty() && !answer.contains("```"))
         .then(|| Answer::Words(words.to_owned()))
+}
+
+/// Adds what a line decided, unless one before it decided the same of the
+/// same words ("last month" as a filter, then as the time): that is one
+/// thing to the person, a guess if either was, and a time if either was.
+fn add_part(parts: &mut Vec<Part>, part: Part, known: &[Known]) {
+    let decided = |part: &Part| {
+        let line = part.line(known);
+        line.split_once(": ").map(|(_, what)| what.to_lowercase())
+    };
+    let now = decided(&part);
+    let same = parts
+        .iter_mut()
+        .find(|said| said.meaning().is_some() && decided(said) == now);
+    let Some(said) = same else {
+        parts.push(part);
+        return;
+    };
+    if part.role == Role::Time {
+        said.role = part.role;
+    }
+    if matches!(part.outcome, Outcome::Assumed { .. }) {
+        said.outcome = part.outcome;
+    }
 }
 
 /// One line: `their words | what it is`, `… | guess`, or
@@ -1028,6 +1055,42 @@ SELECT 1
             let lines = reading.lines(&known);
             assert!(lines.contains("filter: JetBlue | public.airlines.name = :v1"));
             assert!(!lines.contains("JetBlue Airways"), "{lines}");
+        });
+    }
+
+    /// "last month" stood twice beside an answer, as the model had said it
+    /// as a filter and as the time.
+    #[test]
+    fn the_same_thing_decided_twice_is_said_once() {
+        with(|ground| {
+            let read = |lines: &str| {
+                let answer = format!("{lines}\n```sql\nSELECT 1\n```");
+                let Some(Answer::Query { reading, .. }) = read_answer(&answer, ground, &[]) else {
+                    panic!("a query");
+                };
+                reading.parts
+            };
+            for lines in [
+                "filter: last month | 2013-11-01 to 2013-11-30 | guess\n\
+                 time: Last month | 2013-11-01 to 2013-11-30",
+                "time: last month | 2013-11-01 to 2013-11-30\n\
+                 time: last month | 2013-11-01 to 2013-11-30 | guess",
+            ] {
+                let parts = read(lines);
+                assert_eq!(parts.len(), 1, "{parts:?}");
+                assert_eq!(parts[0].role, Role::Time);
+                assert!(matches!(parts[0].outcome, Outcome::Assumed { .. }));
+            }
+            // The same words for two things, and one thing in other words.
+            assert_eq!(
+                read("filter: late | public.flights.dep_delay > 15\nfilter: late | public.flights.arr_delay > 15").len(),
+                2
+            );
+            assert_eq!(
+                read("measure: flights | public.flights\nby: carrier | public.flights.carrier")
+                    .len(),
+                2
+            );
         });
     }
 

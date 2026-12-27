@@ -101,6 +101,9 @@ pub struct Palette {
     /// The section in front, and its icon and name.
     pub rail_front: u32,
     pub rail_text: u32,
+    /// Behind an engine's logo, whichever engine it is, so a list of them is
+    /// one family.
+    pub logo: u32,
     /// What is pressed in the title bar, under the pointer.
     pub bar_hover: u32,
     /// A quiet fill under a word, or for what is left over in a bar.
@@ -182,8 +185,6 @@ impl Palette {
 /// letter on each, so they read the same on both themes.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Kinds {
-    /// Behind an engine's logo: PostgreSQL's own blue.
-    pub engine: u32,
     pub table: u32,
     pub view: u32,
     pub function: u32,
@@ -216,7 +217,6 @@ const CHART_DARK: [u32; 5] = [
 
 /// The same marks on both themes, from the explorer boards.
 const KINDS: Kinds = Kinds {
-    engine: 0x0033_6791,
     table: 0x002F_8F6B,
     view: 0x003E_9BB0,
     function: 0x00C0_7A2C,
@@ -278,6 +278,7 @@ pub const LIGHT: Palette = Palette {
     rail_ink: 0x00B4_D3C9,
     rail_front: 0x00FF_FFFF,
     rail_text: 0x0022_2324,
+    logo: 0x0014_3F35,
     bar_hover: 0x00E8_E9EA,
     ground: 0x00E8_E9EA,
     quiet_ink: 0x007A_7B7D,
@@ -360,6 +361,7 @@ pub const DARK: Palette = Palette {
     rail_ink: 0x009C_C0B4,
     rail_front: 0x002A_5A4D,
     rail_text: 0x00F0_F7F5,
+    logo: 0x002A_5A4D,
     bar_hover: 0x002D_3030,
     ground: 0x0020_2424,
     quiet_ink: 0x0092_9797,
@@ -485,6 +487,7 @@ mod tests {
                 (p.rail_ink, p.rail, 4.5),
                 (p.rail_ink, p.rail_hover, 4.5),
                 (p.rail_text, p.rail_front, 4.5),
+                (0x00FF_FFFF, p.logo, 4.5),
                 (p.amber, p.rail, 3.),
                 (p.quiet_ink, p.work, 3.),
                 (p.quiet_ink, p.tree, 3.),

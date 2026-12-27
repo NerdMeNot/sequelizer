@@ -14,7 +14,7 @@ use super::{
     ShowQuestions,
 };
 use crate::assets::Icon;
-use crate::connect::engine_mark;
+use crate::connect::engine_on_rail;
 use crate::theme::Palette;
 use crate::theme::size::{HAIR, ICON, ICON_RAIL, LIST, RADIUS, RAIL, S1, S2, S3, TIGHT};
 use crate::theme::ty::Type as _;
@@ -264,7 +264,7 @@ impl Shell {
             .rounded(px(RADIUS))
             .cursor_pointer()
             .hover(|s| s.bg(rgb(palette.rail_hover)))
-            .child(engine_mark(self.engine(), MARK, palette))
+            .child(engine_on_rail(self.engine(), MARK))
             .tooltip(tip("This database's own page", None))
             .on_click(cx.listener(|shell, _, window, cx| shell.show_page(window, cx)))
     }

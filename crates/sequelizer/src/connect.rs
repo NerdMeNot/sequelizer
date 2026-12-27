@@ -717,27 +717,38 @@ impl Connections {
     }
 }
 
-/// An engine's mark: its logo on its colour, or its short name where
-/// no logo is bundled.
+/// An engine's mark: its logo on a pine tile, whichever engine it is.
 pub fn engine_mark(engine: Engine, size: f32, palette: &Palette) -> Div {
-    let tile = div()
+    engine_logo(engine, size, size * 0.66, 0x00FF_FFFF)
+        .rounded(px(size * 0.24))
+        .bg(rgb(palette.logo))
+}
+
+/// The engine's logo alone, for a ground that is pine already (the rail),
+/// where a tile would be a patch.
+pub fn engine_on_rail(engine: Engine, size: f32) -> Div {
+    engine_logo(engine, size, size, 0x00FF_FFFF)
+}
+
+/// A logo `inner` points big in the middle of `size`, or the engine's short
+/// name where no logo is bundled.
+fn engine_logo(engine: Engine, size: f32, inner: f32, ink: u32) -> Div {
+    let place = div()
         .size(px(size))
         .flex_none()
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(size * 0.24))
-        .bg(rgb(palette.kinds.engine))
-        .text_color(gpui::white());
+        .text_color(rgb(ink));
     match crate::assets::engine_logo(engine) {
-        Some(logo) => tile.child(
+        Some(logo) => place.child(
             svg()
                 .path(logo)
-                .size(px(size * 0.66))
+                .size(px(inner))
                 .flex_none()
-                .text_color(gpui::white()),
+                .text_color(rgb(ink)),
         ),
-        None => tile.micro().semibold().child(engine.short_name()),
+        None => place.micro().semibold().child(engine.short_name()),
     }
 }
 

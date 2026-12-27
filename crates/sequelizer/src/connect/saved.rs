@@ -181,6 +181,20 @@ fn kept(saved: &SavedConnection) -> ConnectionSettings<'_> {
     }
 }
 
+/// What forgetting `saved` takes with it.
+fn forgets(saved: &SavedConnection, is_last: bool) -> String {
+    let (name, secret) = (&saved.name, secret_name(saved.engine).to_lowercase());
+    let more = if is_last {
+        " So do the questions, dashboards and notes kept for this database: \
+         they can\u{2019}t be opened without it."
+    } else {
+        ""
+    };
+    format!(
+        "Forget {name}? Its {secret} and keys go too.{more} The database itself isn\u{2019}t touched."
+    )
+}
+
 impl Connections {
     /// Connect, on the card: its window opens once the server answers. One
     /// that has a window already is brought forward.
@@ -329,12 +343,19 @@ impl Connections {
     /// Forget, confirmed: the connection, its password and its keys.
     fn forget_shown(&self, cx: &Context<Self>) {
         let Some(id) = self.selected else { return };
-        let forgetting = db::forget_password(cx.global::<Io>(), id);
         let removing = cx
             .global::<Local>()
             .ask(move |store| store.forget_connection(id));
         cx.spawn(async move |page, cx| {
-            let (password, removed) = (forgetting.await, removing.await);
+            // The connection first: were it to stay, so do its secrets.
+            let removed = removing.await;
+            let password = match removed {
+                Some(Ok(_)) => {
+                    let forgetting = cx.update(|cx| db::forget_password(cx.global::<Io>(), id));
+                    forgetting.await
+                }
+                _ => Ok(()),
+            };
             page.update(cx, |page, cx| {
                 page.card.forgetting = false;
                 let problem: Option<SharedString> = match (password, removed) {
@@ -796,6 +817,12 @@ impl Connections {
             .children(empty)
     }
 
+    /// Whether `saved` is the only way left to its database.
+    fn is_last_of(&self, saved: &SavedConnection) -> bool {
+        let mut all = self.saved.iter().flatten();
+        !all.any(|other| other.id != saved.id && other.group.id == saved.group.id)
+    }
+
     /// Edit, Duplicate and Forget; Forget is asked about in the same place.
     fn actions(
         &self,
@@ -815,14 +842,12 @@ impl Connections {
             .border_color(rgb(palette.line));
         if self.card.forgetting {
             return line
-                .child(div().flex_1().min_w_0().child(note(
-                    palette,
-                    format!(
-                        "Forget {}? Its {} and keys go too. The database itself isn’t touched.",
-                        saved.name,
-                        secret_name(saved.engine).to_lowercase()
-                    ),
-                )))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(note(palette, forgets(saved, self.is_last_of(saved)))),
+                )
                 .child(
                     Button::new("keep-saved", "Keep it")
                         .render(palette)

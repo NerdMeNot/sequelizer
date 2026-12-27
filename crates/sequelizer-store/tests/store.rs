@@ -2633,3 +2633,21 @@ fn conversations_are_found_by_what_was_said() {
     assert_eq!(found(&["n_ne"]), Vec::<i64>::new());
     assert_eq!(found(&["may", "refunds"]), Vec::<i64>::new());
 }
+
+/// What was set for one connection goes with it, and nobody else's does.
+#[test]
+fn a_connections_own_settings_are_forgotten_with_it() {
+    use sequelizer_store::OwnSetting::{DescribeNew, SameDatabase, Token, Unwatched};
+    let mut store = Store::open_in_memory().unwrap();
+    let ids = ["orders", "billing"].map(|name| store.save_connection(None, &settings(name)));
+    let [gone, stays] = ids.map(Result::unwrap);
+    let each = [Token, Unwatched, DescribeNew, SameDatabase];
+    for (own, id) in each.iter().flat_map(|own| [(own, gone), (own, stays)]) {
+        store.set_setting(&own.key(id), "yes").unwrap();
+    }
+    store.forget_connection(gone).unwrap();
+    for own in each {
+        assert_eq!(store.setting(&own.key(gone)).unwrap(), None, "{own:?}");
+        assert!(store.setting(&own.key(stays)).unwrap().is_some(), "{own:?}");
+    }
+}

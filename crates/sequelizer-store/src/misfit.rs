@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 
 use sequelizer_context::Catalog;
 
-use crate::{Error, Joining, Result, SavedConnection, Scope, Store};
+use crate::{Error, Joining, OwnSetting, Result, SavedConnection, Scope, Store};
 
 /// Tables named on each side.
 const NAMED: usize = 6;
@@ -61,10 +61,6 @@ const fn apart(shared: usize, fewest: usize) -> bool {
     fewest >= sequelizer_context::Likeness::FEWEST && shared * 2 < fewest
 }
 
-fn insisted(connection: i64) -> String {
-    format!("same.database:{connection}")
-}
-
 impl Store {
     /// Whether `connection`, whose tables are `catalog`, hardly looks like
     /// the other environments of its database, as last cached; `None` once
@@ -74,7 +70,7 @@ impl Store {
         let Some(own) = all.iter().find(|c| c.id == connection) else {
             return Ok(None);
         };
-        let said = self.setting(&insisted(connection))?;
+        let said = self.setting(&OwnSetting::SameDatabase.key(connection))?;
         if said.is_some_and(|group| *group == *own.group.id.to_string()) {
             return Ok(None);
         }
@@ -112,7 +108,10 @@ impl Store {
 
     /// The person says it is the same database: not asked again.
     pub fn insist(&self, connection: i64, group: i64) -> Result<()> {
-        self.set_setting(&insisted(connection), &group.to_string())
+        self.set_setting(
+            &OwnSetting::SameDatabase.key(connection),
+            &group.to_string(),
+        )
     }
 
     /// Makes `connection` a database of its own, called as it is on its

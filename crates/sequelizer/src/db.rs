@@ -1354,7 +1354,7 @@ pub fn keep_secret(
 /// The setting that says what a saved connection's token allowed when it
 /// was last opened.
 pub fn token_key(id: i64) -> String {
-    format!("token:{id}")
+    sequelizer_store::OwnSetting::Token.key(id)
 }
 
 /// The account a saved connection's copied-in SSH key lives under.
@@ -1416,7 +1416,7 @@ pub fn forget_secrets(
 
 /// Forgets a saved connection's password and key passphrase, off the UI
 /// thread.
-pub fn forget_password(io: &Io, id: i64) -> impl Future<Output = Result<(), Error>> + 'static {
+pub fn forget_password(io: &Io, id: i64) -> impl Future<Output = Result<(), Error>> + use<> {
     let task = io.spawn(async move {
         tokio::task::spawn_blocking(move || {
             Secrets::CONNECTIONS.delete(&account_for(id))?;

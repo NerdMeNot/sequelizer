@@ -607,7 +607,7 @@ impl Render for ChangedView {
 }
 
 fn by_itself_key(connection: i64) -> String {
-    format!("describe.new:{connection}")
+    sequelizer_store::OwnSetting::DescribeNew.key(connection)
 }
 
 impl Shell {

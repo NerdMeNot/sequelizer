@@ -26,6 +26,7 @@ mod lake;
 mod misfit;
 mod open_tabs;
 mod optimise;
+mod own_setting;
 mod questions;
 mod schema;
 mod shift;
@@ -44,6 +45,7 @@ pub use knowledge::{KNOWLEDGE_VERSIONS, Knowledge, Proposal, Write, Written};
 pub use misfit::{Misfit, Side};
 pub use open_tabs::{KeptQuery, KeptTab, LeftOff};
 pub use optimise::Aside;
+pub use own_setting::OwnSetting;
 pub use questions::{NewQuestion, Question, Version};
 pub use shift::Unseen;
 pub use threads::{
@@ -1142,11 +1144,14 @@ impl Store {
         Ok(())
     }
 
-    /// Forgets a saved connection. Its Keychain entry is the caller's to
-    /// remove. Returns whether there was one.
+    /// Forgets a saved connection and what was set for it alone. Its
+    /// secrets are the caller's to remove. Returns whether there was one.
     pub fn forget_connection(&mut self, id: i64) -> Result<bool> {
         let tx = self.db.transaction()?;
         let changed = tx.execute("DELETE FROM saved_connection WHERE id = ?1", [id])?;
+        for own in OwnSetting::ALL {
+            tx.execute("DELETE FROM setting WHERE key = ?1", [own.key(id)])?;
+        }
         group::forget_empty(&tx)?;
         tx.commit()?;
         Ok(changed > 0)

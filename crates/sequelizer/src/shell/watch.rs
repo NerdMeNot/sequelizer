@@ -47,7 +47,7 @@ impl Default for Watch {
 
 /// The setting that says a saved connection isn't watched.
 fn off_key(id: i64) -> String {
-    format!("watch.off:{id}")
+    sequelizer_store::OwnSetting::Unwatched.key(id)
 }
 
 impl Shell {

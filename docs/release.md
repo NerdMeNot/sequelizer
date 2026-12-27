@@ -42,6 +42,8 @@ Both belong to the account holder. Never commit them, nor paste them anywhere.
    "downloaded from the Internet".
 4. Upgrade a copy of a real store with it: the store is copied to `sequelizer.db.before-upgrade` first,
    and the older version refuses a store the newer one has upgraded.
-5. Tag the commit `v<version>`, and publish the image with its sha256.
+5. Tag the commit `v<version>`, and publish the image with its sha256 and the notes in `docs/releases/`, as a
+   pre-release while it is an alpha.
+6. Put its size and address in the website's download section, and only then push that: it goes live.
 
 If Apple refuses it, `xcrun notarytool log <submission id> --keychain-profile sequelizer` says why.

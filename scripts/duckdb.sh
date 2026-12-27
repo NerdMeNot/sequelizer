@@ -120,18 +120,17 @@ python3 -I "$src/duckdb/scripts/generate_static_extension_loader.py" --output "$
 "$CC" -c -O2 -arch "$arch" -mmacosx-version-min=11.0 -I "$src/duckdb/src/include" "$build/loader.c" -o "$build/loader.o"
 "$CXX" -c -O2 -std=c++17 -arch "$arch" -mmacosx-version-min=11.0 -I "$src/duckdb/src/include" \
     "$src/duckdb/extension/loader/static_extension_autoregister.cpp" -o "$build/autoregister.o"
-sdk="$(xcrun --sdk macosx --show-sdk-version)"
-# Joined first: the one calls a function the other hides, and Xcode 26's
-# linker stops at a hidden name that the list below would export.
-xcrun ld -r -arch "$arch" -platform_version macos 11.0 "$sdk" \
-    -o "$build/registers.o" "$build/loader.o" "$build/autoregister.o"
 
-# One object, with DuckDB's C API visible and nothing else.
+# One object, with DuckDB's C API visible and nothing else. Joined first, and
+# only then cut down to the list: joining makes hidden names local, and
+# Xcode 26's linker stops at a hidden one that the list would export.
+join() { xcrun ld -r -arch "$arch" -platform_version macos 11.0 "$(xcrun --sdk macosx --show-sdk-version)" "$@"; }
 echo '_duckdb_*' > "$build/exported"
 find "$build" "$libs/lib" -name '*.a' ! -name 'libduckdb_static.a' ! -name 'libecpg*' ! -name 'libpgtypes*' > "$build/archives"
-xcrun ld -r -arch "$arch" -platform_version macos 11.0 "$sdk" \
-    -exported_symbols_list "$build/exported" -o "$build/duckdb.o" "$build/registers.o" \
+join -o "$build/joined.o" "$build/loader.o" "$build/autoregister.o" \
     -force_load "$(find "$build" -name libduckdb_static.a)" -filelist "$build/archives"
+join -exported_symbols_list "$build/exported" -o "$build/duckdb.o" "$build/joined.o"
+rm "$build/joined.o"
 rm -f "$out/libduckdb_static.a"
 python3 -I "$root/scripts/duckdb_paths.py" "$build/duckdb.o"
 xcrun libtool -static -o "$out/libduckdb_static.a" "$build/duckdb.o"

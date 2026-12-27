@@ -15,6 +15,7 @@ Opening `index.html` as a file works too.
 | `ai.html` | How AI is kept in bounds |
 | `site.css`, `site.js` | All three pages. No library; each part of the script starts only on the page that has it |
 | `fonts/` | Archivo (from Google Fonts, SIL Open Font License) for headlines; Inter and JetBrains Mono NL from the app's assets, cut to Latin letters and the few signs used here. A new sign needs them cut again |
+| `clip/` | Two short silent recordings of the app and the picture each starts from. One is fetched only as it is reached, can be paused, and waits for Play where motion is reduced |
 | `img/` | The app's own mark and logos, and screenshots |
 
 The figures in the home page's drawn window are the demo shop's own (November 2026, refunded and
@@ -24,7 +25,11 @@ page's head is `https://sequelizer.in/`, the domain the site is for.
 Screenshots are of the real app on `scripts/eval/demo.sql`'s invented shop, taken with the
 `SEQUELIZER_DEV_*` variables in `AGENTS.md`. In the one of Converse the model's reply was written by
 hand, and the page says so. What the pages play out (a connection that breaks, what the AI may do) uses
-the app's own words and rules: correct it when those change. The pictures without `win-` in their name
-are the first site's; no page uses them.
+the app's own words and rules: correct it when those change.
+
+The clips are the real app too, pressed and typed into by `SEQUELIZER_DEV_PRESSES`. In `clip/ask.mp4` the
+query is a real model's (Claude Sonnet). Afterwards the pointer and the shortcut were drawn in, the
+window's three buttons were put back (macOS covers them while it records), and the waits were sped up,
+which each caption says.
 
 "Light enough to leave open" repeats the limits in `scripts/baseline.sh`: correct it when they change.

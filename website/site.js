@@ -75,6 +75,16 @@
   names.forEach((b, i) => b.onclick = () => set(i)); set(1);
   }
 
+  // A clip plays while it is in view, unless it was paused or motion is reduced
+  all('[data-clip]').forEach(clip => {
+    const video = $('video', clip), button = $('[data-clip-play]', clip);
+    let paused = matchMedia('(prefers-reduced-motion: reduce)').matches, seen = false;
+    const go = () => { if (seen && !paused) video.play().catch(() => {}); else video.pause(); };
+    video.onplay = video.onpause = () => { button.textContent = video.paused ? 'Play' : 'Pause'; };
+    button.onclick = () => { paused = !video.paused; seen = true; go(); };
+    new IntersectionObserver(([it]) => { seen = it.isIntersecting; go(); }, { threshold: .35 }).observe(clip);
+  });
+
   // Databases: a lake's days, and a connection that breaks where you break it
   const lake = $('[data-lake]');
   if (lake) {

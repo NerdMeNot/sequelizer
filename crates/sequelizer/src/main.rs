@@ -224,68 +224,129 @@ fn start(cx: &mut App, launched: std::time::Instant) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `SEQUELIZER_DEV_PRESSES=<x>,<y>;<x>,<y>…` presses the first window at
-/// each place, in points from its top left, one a second from five seconds
-/// after start: a real press goes the way a person's does; `~<x>,<y>` only
-/// moves the pointer there. For
-/// development, never in normal use.
+/// `SEQUELIZER_DEV_PRESSES=<step>;<step>…` does each in the first window,
+/// one a second from five seconds after start, the way a person's hand
+/// does. `<x>,<y>` presses there, in points from the window's top left;
+/// `~<x>,<y>` only moves the pointer there; `"<words>` types them, a
+/// trailing `\n` being return; `^cmd-enter` presses those keys; `+<n>` waits that many seconds more. For
+/// development and recordings, never in normal use.
 fn dev_presses(cx: &App) {
-    use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput, point, px};
-
-    let Ok(places) = std::env::var("SEQUELIZER_DEV_PRESSES") else {
+    let Ok(steps) = std::env::var("SEQUELIZER_DEV_PRESSES") else {
         return;
     };
     cx.spawn(async move |cx| {
-        let pause = |seconds| std::time::Duration::from_secs(seconds);
+        let pause = std::time::Duration::from_secs;
         cx.background_executor().timer(pause(4)).await;
-        for place in places.split(';') {
+        for step in steps.split(';') {
             cx.background_executor().timer(pause(1)).await;
-            let (place, only) = place
-                .strip_prefix('~')
-                .map_or((place, false), |at| (at, true));
-            let Some((x, y)) = place.split_once(',') else {
-                continue;
-            };
-            let (Ok(x), Ok(y)) = (x.trim().parse::<f32>(), y.trim().parse::<f32>()) else {
-                continue;
-            };
-            let position = point(px(x), px(y));
-            cx.update(|cx| {
-                let Some(window) = cx.windows().first().copied() else {
-                    return;
-                };
-                // The pointer gets there first, as a hand's does.
-                let there = PlatformInput::MouseMove(gpui::MouseMoveEvent {
-                    position,
-                    ..gpui::MouseMoveEvent::default()
+            if let Some(more) = step.strip_prefix('+') {
+                let more = more.trim().parse().unwrap_or(0);
+                cx.background_executor().timer(pause(more)).await;
+            } else if let Some(keys) = step.strip_prefix('^') {
+                let keys = dev_shortcut(keys);
+                dev_in_window(cx, move |window, cx| {
+                    window.dispatch_keystroke(keys, cx);
                 });
-                let down = PlatformInput::MouseDown(MouseDownEvent {
-                    button: MouseButton::Left,
-                    position,
-                    modifiers: Modifiers::none(),
-                    click_count: 1,
-                    first_mouse: false,
+            } else if let Some(words) = step.strip_prefix('"') {
+                for typed in dev_keys(words) {
+                    // About as fast as a person types.
+                    let beat = std::time::Duration::from_millis(48);
+                    cx.background_executor().timer(beat).await;
+                    dev_in_window(cx, move |window, cx| {
+                        window.dispatch_keystroke(typed, cx);
+                    });
+                }
+            } else {
+                let (place, only) = step
+                    .strip_prefix('~')
+                    .map_or((step, false), |at| (at, true));
+                let at = place.split_once(',').and_then(|(x, y)| {
+                    let read = |text: &str| text.trim().parse::<f32>().ok().map(gpui::px);
+                    Some(gpui::point(read(x)?, read(y)?))
                 });
-                let up = PlatformInput::MouseUp(MouseUpEvent {
-                    button: MouseButton::Left,
-                    position,
-                    modifiers: Modifiers::none(),
-                    click_count: 1,
-                });
-                window
-                    .update(cx, |_, window, cx| {
-                        window.dispatch_event(there, cx);
-                        // A place after `~` is only gone to.
-                        if !only {
-                            window.dispatch_event(down, cx);
-                            window.dispatch_event(up, cx);
-                        }
-                    })
-                    .ok(); // closed since: nothing to press
-            });
+                if let Some(at) = at {
+                    dev_in_window(cx, move |window, cx| dev_press(at, only, window, cx));
+                }
+            }
         }
     })
     .detach();
+}
+
+/// The first window, for a development switch; one closed since is left.
+fn dev_in_window(cx: &gpui::AsyncApp, act: impl FnOnce(&mut Window, &mut App)) {
+    cx.update(|cx| {
+        if let Some(window) = cx.windows().first().copied() {
+            window.update(cx, |_, window, cx| act(window, cx)).ok();
+        }
+    });
+}
+
+/// `cmd-shift-enter` as the keys it is.
+fn dev_shortcut(keys: &str) -> gpui::Keystroke {
+    let held = |name| keys.split('-').any(|part| part == name);
+    gpui::Keystroke {
+        modifiers: gpui::Modifiers {
+            control: held("ctrl"),
+            alt: held("alt"),
+            shift: held("shift"),
+            platform: held("cmd"),
+            function: false,
+        },
+        key: keys.rsplit('-').next().unwrap_or_default().to_owned(),
+        key_char: None,
+    }
+}
+
+/// The keys that type `words`.
+fn dev_keys(words: &str) -> Vec<gpui::Keystroke> {
+    let key = |name: String, writes: Option<String>| gpui::Keystroke {
+        modifiers: gpui::Modifiers::none(),
+        key: name,
+        key_char: writes,
+    };
+    let (words, ends) = words
+        .strip_suffix("\\n")
+        .map_or((words, false), |words| (words, true));
+    words
+        .chars()
+        .map(|letter| match letter {
+            ' ' => key("space".to_owned(), Some(" ".to_owned())),
+            _ => key(letter.to_lowercase().to_string(), Some(letter.to_string())),
+        })
+        .chain(ends.then(|| key("enter".to_owned(), None)))
+        .collect()
+}
+
+/// The pointer moves to `position`, and unless it `only` goes there,
+/// presses.
+fn dev_press(position: gpui::Point<gpui::Pixels>, only: bool, window: &mut Window, cx: &mut App) {
+    use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
+
+    // The pointer gets there first, as a hand's does.
+    let there = PlatformInput::MouseMove(gpui::MouseMoveEvent {
+        position,
+        ..gpui::MouseMoveEvent::default()
+    });
+    window.dispatch_event(there, cx);
+    if only {
+        return;
+    }
+    let down = PlatformInput::MouseDown(MouseDownEvent {
+        button: MouseButton::Left,
+        position,
+        modifiers: Modifiers::none(),
+        click_count: 1,
+        first_mouse: false,
+    });
+    let up = PlatformInput::MouseUp(MouseUpEvent {
+        button: MouseButton::Left,
+        position,
+        modifiers: Modifiers::none(),
+        click_count: 1,
+    });
+    window.dispatch_event(down, cx);
+    window.dispatch_event(up, cx);
 }
 
 /// What Home shows first. For development and screenshots:

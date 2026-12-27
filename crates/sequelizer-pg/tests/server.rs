@@ -420,6 +420,12 @@ async fn every_way_round_is_refused(ai: &mut AiSession<'_>) {
         "SELECT count(*) FROM sqz_pii.customers GROUP BY \"E-mail\"",
         "SELECT o.id FROM sqz_pii.orders o JOIN sqz_pii.customers c ON c.\"E-mail\" = o.id::text",
         "SELECT lower(address) FROM sqz_pii.mailing",
+        // A line break in the query's own text, which the written plan
+        // breaks its line at, hides nothing.
+        "SELECT E'\n' || \"E-mail\" FROM sqz_pii.customers",
+        "SELECT id FROM sqz_pii.customers WHERE E'\n' || \"E-mail\" LIKE '%a%'",
+        "SELECT lower(\"x\ny\".\"E-mail\") FROM sqz_pii.customers AS \"x\ny\"",
+        "SELECT lower(\"user\".\"E-mail\") FROM sqz_pii.customers AS \"user\"",
         // A function's body is not in the plan.
         "SELECT sqz_pii.mail_of(1)",
         "SELECT o.id, sqz_pii.mail_of(o.customer_id) FROM sqz_pii.orders o",
@@ -441,6 +447,36 @@ async fn every_way_round_is_refused(ai: &mut AiSession<'_>) {
             "{sql}: {refused:?}"
         );
     }
+}
+
+/// An extension's functions may run SQL given as text, or call other
+/// servers: only those of extensions known to do neither are run.
+#[tokio::test]
+async fn an_extensions_functions_are_refused_unless_it_is_known_to_be_harmless() {
+    let db = admin().await;
+    db.batch_execute(
+        "CREATE SCHEMA IF NOT EXISTS sqz_extensions;
+         CREATE EXTENSION IF NOT EXISTS tablefunc SCHEMA sqz_extensions;
+         CREATE EXTENSION IF NOT EXISTS fuzzystrmatch SCHEMA sqz_extensions;",
+    )
+    .await
+    .unwrap();
+    let mut server = server().await;
+    let mut ai = server
+        .ai_session(AiAccess::Read, Limits::default())
+        .unwrap();
+    let hidden = "SELECT * FROM sqz_extensions.crosstab(\
+                  'SELECT 1, ''a''::text, ''secret''::text') AS t (id int, a text)";
+    let refused = ai.read(hidden).await;
+    assert!(
+        matches!(&refused, Err(Error::Refused(Refused::DefinedFunction(_)))),
+        "{refused:?}"
+    );
+    let harmless = "SELECT sqz_extensions.levenshtein('abc', 'abd')";
+    assert_eq!(
+        ai.read(harmless).await.unwrap().rows[0][0].as_deref(),
+        Some("1")
+    );
 }
 
 /// Columns with no `[pii]` comment, marked personal in Sequelizer: kept

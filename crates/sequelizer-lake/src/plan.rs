@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use sequelizer_engine::Dialect;
 use sequelizer_engine::json::{self, Scalar, Step as Path};
 use sequelizer_engine::plan::{Actual, Explain, Plain, Plan, PlanKind, Step};
 
@@ -66,6 +67,13 @@ pub(crate) struct Nodes {
 }
 
 pub(crate) fn nodes(connection: &duckdb::Connection, sql: &str, how: Explain) -> Result<Nodes> {
+    // DuckDB runs every statement but the last as it prepares them, and
+    // EXPLAIN is only the first's: `SELECT 1; DELETE …` would delete.
+    if sequelizer_sql::statements(Dialect::DuckDb, sql).len() != 1 {
+        return Err(Error::Refused(
+            "Only one statement can be planned at a time.".into(),
+        ));
+    }
     let explain = match how {
         Explain::Plan => "EXPLAIN (FORMAT JSON) ",
         Explain::Run => "EXPLAIN (ANALYZE, FORMAT JSON) ",

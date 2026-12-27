@@ -2,7 +2,7 @@
 //!
 //! A personal column is one whose comment holds `[pii]`, or one marked
 //! personal in Sequelizer ([`Marked`]). When a connection does not send them, every AI read is checked against its own plan, as
-//! the server resolved it (`EXPLAIN (VERBOSE)`), and against the table
+//! the server resolved it (`EXPLAIN (VERBOSE, FORMAT JSON)`), and against the table
 //! column each result column came from (the server's row description):
 //!
 //! - a result column that *is* a personal column (by its origin, or because
@@ -13,8 +13,8 @@
 //! - a personal column in a filter, a join or index condition, a sort or a
 //!   grouping is refused: none of them sends its value, but a model can
 //!   learn it a question at a time (`WHERE email LIKE 'a%'`);
-//! - calling a function defined in the database (not one an extension
-//!   brought) is refused, since a function's body is not in the plan and
+//! - calling a function defined in the database, or one of an extension
+//!   not known to be harmless, is refused, since a function's body is not in the plan and
 //!   can read anything;
 //! - reading `pg_statistic` or `pg_statistic_ext_data` (and so `pg_stats`
 //!   and `pg_stats_ext`) is refused, since their common values can be
@@ -25,6 +25,7 @@
 //! copied from one (`CREATE TABLE … AS`) can't be told apart; comment its
 //! columns too.
 
+use sequelizer_engine::json::{self, Scalar, Value};
 use sequelizer_engine::{Marked, Personal};
 use tokio_postgres::Row;
 
@@ -70,9 +71,12 @@ JOIN pg_catalog.pg_attribute a ON a.attrelid = pii.rel AND a.attname = pii.name 
 JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace";
 
-/// Functions defined in the database, by schema and name: not the
-/// system's, and not those an extension installed (vetted code that
-/// doesn't read the database's tables). Names only, one catalog read.
+/// Functions whose work a plan doesn't show, by schema and name: those
+/// defined in the database, and those of extensions but for the ones known
+/// neither to run SQL given as text nor to reach another server (`crosstab`
+/// does the first, `http_get` the second). An extension's own version of a
+/// function the system has (`orafce`'s `round`) isn't told apart by its
+/// name, so it passes. Names only, one catalog read.
 pub(crate) const FUNCTIONS: &str = "\
 SELECT DISTINCT n.nspname, p.proname \
 FROM pg_catalog.pg_proc p \
@@ -81,7 +85,14 @@ WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') \
 AND n.nspname NOT LIKE 'pg\\_%' \
 AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d \
 WHERE d.classid = 'pg_catalog.pg_proc'::pg_catalog.regclass \
-AND d.objid = p.oid AND d.deptype = 'e')";
+AND d.objid = p.oid AND d.deptype = 'e' \
+AND (EXISTS (SELECT 1 FROM pg_catalog.pg_proc own \
+WHERE own.proname = p.proname AND own.pronamespace = 'pg_catalog'::pg_catalog.regnamespace) \
+OR EXISTS (SELECT 1 FROM pg_catalog.pg_extension x WHERE x.oid = d.refobjid AND x.extname IN (\
+'plpgsql', 'pg_trgm', 'citext', 'hstore', 'ltree', 'intarray', 'cube', 'earthdistance', 'seg', \
+'isn', 'unaccent', 'fuzzystrmatch', 'uuid-ossp', 'pgcrypto', 'btree_gin', 'btree_gist', 'bloom', \
+'pg_stat_statements', 'postgis', 'vector', 'halfvec', 'h3', 'hll', 'tdigest', 'topn', 'ip4r', \
+'semver', 'pg_uuidv7', 'timescaledb', 'timescaledb_toolkit'))))";
 
 /// The rows of [`FUNCTIONS`], as `(schema, name)`. A row that does not
 /// read is skipped, as in [`columns`].
@@ -211,6 +222,98 @@ fn keep<T>(values: Vec<T>, is_withheld: impl Fn(usize) -> bool) -> Box<[T]> {
         .filter(|(index, _)| !is_withheld(*index))
         .map(|(_, value)| value)
         .collect()
+}
+
+/// The plan [`withhold`] judges, a line for each thing it says, read from
+/// `EXPLAIN (VERBOSE, FORMAT JSON)`. The written plan breaks its lines at
+/// the line breaks of the query's own text and names, so what follows one
+/// could pass for anything, or for nothing; here each value is told whole.
+/// `None` where it isn't a plan, or reads something it doesn't name (a
+/// foreign server's own join, a cluster's shards): nothing can be said of
+/// that one.
+pub(crate) fn told(document: &str) -> Option<Vec<Box<str>>> {
+    let document = json::read(document)?;
+    let mut lines = Vec::new();
+    node(document.list().first()?.get("Plan")?, true, &mut lines)?;
+    Some(lines)
+}
+
+/// What names a node or its place, which no value of a row is in. A table
+/// may well be called what a personal column is.
+const NAMES: &[&str] = &[
+    "Plans",
+    "Node Type",
+    "Parent Relationship",
+    "Subplan Name",
+    "Schema",
+    "Relation Name",
+    "Function Name",
+    "Table Function Name",
+    "CTE Name",
+    "Tuplestore Name",
+    "Index Name",
+    "Alias",
+];
+
+fn node(plan: &Value, is_top: bool, lines: &mut Vec<Box<str>>) -> Option<()> {
+    let Value::Object(members) = plan else {
+        return None;
+    };
+    let said = |key: &str| plan.get(key).and_then(Value::text);
+    let kind = said("Node Type")?;
+    let arrow = if is_top { "" } else { "->  " };
+    let named = said("Relation Name").or_else(|| said("Function Name"));
+    if named.is_none() && matches!(kind, "Foreign Scan" | "Custom Scan") {
+        return None;
+    }
+    if let (Some(schema), Some(name)) = (said("Schema"), named) {
+        let on = format!("{kind} on {}.{}", spelled(schema), spelled(name));
+        let alias = said("Alias").unwrap_or(name);
+        lines.push(on_one_line(&format!("{arrow}{on} {}", spelled(alias))));
+        // Quoted as well: a keyword is, in what the plan says of it.
+        let quoted = alias.replace('"', "\"\"");
+        lines.push(on_one_line(&format!("  also {on} \"{quoted}\"")));
+    } else {
+        lines.push(format!("{arrow}{kind}").into());
+    }
+    // An `InitPlan` or a `SubPlan`, or whose CTE this is.
+    lines.extend(said("Subplan Name").map(on_one_line));
+    for (key, value) in members {
+        if !NAMES.contains(&&**key) {
+            labelled(key, value, lines);
+        }
+    }
+    plan.get("Plans")
+        .map_or(&[][..], Value::list)
+        .iter()
+        .try_for_each(|child| node(child, false, lines))
+}
+
+/// What a node says of itself under `key`, however deep it is.
+fn labelled(key: &str, value: &Value, lines: &mut Vec<Box<str>>) {
+    match value {
+        Value::One(Scalar::Text(text)) => lines.push(on_one_line(&format!("  {key}: {text}"))),
+        Value::One(_) => {}
+        Value::List(values) => {
+            let texts: Vec<&str> = values.iter().filter_map(Value::text).collect();
+            if texts.len() == values.len() {
+                lines.push(on_one_line(&format!("  {key}: {}", texts.join(", "))));
+            } else {
+                for value in values {
+                    labelled(key, value, lines);
+                }
+            }
+        }
+        Value::Object(members) => {
+            for (key, value) in members {
+                labelled(key, value, lines);
+            }
+        }
+    }
+}
+
+fn on_one_line(text: &str) -> Box<str> {
+    text.replace(['\n', '\r'], " ").into()
 }
 
 /// Decides which result columns to withhold, or refuses the query.
@@ -816,6 +919,29 @@ mod tests {
             Err(Refused::Statistics)
         );
         assert!(withhold(&lines, &[], &[], &[None]).is_ok());
+    }
+
+    #[test]
+    fn a_line_break_in_the_querys_text_hides_nothing() {
+        let document = |item: &str, alias: &str| {
+            format!(
+                r#"[{{"Plan": {{"Node Type": "Seq Scan", "Relation Name": "customers",
+                "Schema": "public", "Alias": "{alias}", "Plan Rows": 8,
+                "Output": ["{item}"], "Filter": "(id > 1)"}}}}]"#
+            )
+        };
+        let judged = |item, alias| {
+            let lines = told(&document(item, alias)).unwrap();
+            withhold(&lines, &email(), &[], &[None])
+        };
+        assert!(judged(r"('\n'::text || c.email)", "c").is_err());
+        assert!(judged(r#"lower(\"user\".email)"#, "user").is_err());
+        assert!(judged(r#"lower(\"a\nb\".email)"#, r"a\nb").is_err());
+        assert!(judged("c.id", "c").is_ok());
+        // Another server's own join says no table: nothing can be said of it.
+        let foreign = r#"[{"Plan": {"Node Type": "Foreign Scan", "Output": ["(max(email))"],
+            "Relations": "Aggregate on (public.customers)"}}]"#;
+        assert_eq!(told(foreign), None);
     }
 
     #[test]

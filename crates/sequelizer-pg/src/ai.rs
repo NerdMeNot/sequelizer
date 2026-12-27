@@ -18,8 +18,8 @@
 //!    (ending sessions, reloading settings, advisory locks, reading files,
 //!    `dblink`). The query's plan, as the server resolved it, is checked
 //!    for calls to them before anything runs. A function defined in the
-//!    database (not one an extension brought) is refused too, whatever
-//!    its body does: its body is not in the plan, and the AI runs as the
+//!    database, or by an extension not known to be harmless, is refused
+//!    too, whatever its body does: its body is not in the plan, and the AI runs as the
 //!    connection's own login, which may be able to do anything.
 //!
 //! 5. Personal columns (those commented `[pii]`, and those marked in
@@ -38,7 +38,7 @@ use std::time::Duration;
 
 pub use sequelizer_engine::result::{Limits, Rows};
 use sequelizer_engine::{AiAccess, AiScope, AiVerdict, Marked, Personal, StatementKind};
-use tokio_postgres::types::Type;
+use tokio_postgres::types::{FromSql, Type};
 use tokio_postgres::{SimpleQueryMessage, Transaction};
 
 use crate::personal::{self, Withheld};
@@ -54,7 +54,7 @@ pub enum Refused {
     #[error("the query calls {0}(), which acts on the server; the AI never runs it")]
     ServerAction(Box<str>),
     #[error(
-        "the query calls {0}(), a function defined in this database; its body isn't in the plan, so the AI doesn't run it: run it yourself if you mean to"
+        "the query calls {0}(), a function of this database or of an extension; what it does isn't in the plan, so the AI doesn't run it: run it yourself if you mean to"
     )]
     DefinedFunction(Box<str>),
     #[error(
@@ -77,6 +77,10 @@ pub enum Refused {
         "the query reads planner statistics, whose common values can be personal, and this connection never sends personal columns"
     )]
     Statistics,
+    #[error(
+        "the plan doesn't say which tables a part of the query reads, so personal columns can't be told apart, and this connection never sends them"
+    )]
+    Untold,
     #[error(
         "this connection's AI access does not let the AI draft writes to run; it can suggest SQL for you to run"
     )]
@@ -269,6 +273,8 @@ async fn prepare(
         millis(limits.statement_timeout),
     );
     let explain = format!("EXPLAIN (VERBOSE) {sql}");
+    // The same plan with each value told apart, for what is personal.
+    let judged = format!("EXPLAIN (VERBOSE, FORMAT JSON) {sql}");
     let declare = format!("DECLARE sequelizer_ai NO SCROLL CURSOR FOR {sql}");
     let guarded = personal != Personal::Sent;
     let marked = personal::Names::of(marked);
@@ -277,7 +283,7 @@ async fn prepare(
     // were sent: once one fails the rest only say "transaction is
     // aborted", so the first error is the one that explains what went
     // wrong.
-    let (settings, plan, declared, columns, functions, origins) = tokio::join!(
+    let (settings, plan, declared, columns, functions, judged) = tokio::join!(
         tx.batch_execute(&settings),
         tx.query_typed(&explain, &[]),
         tx.execute_typed(&declare, &[]),
@@ -301,7 +307,7 @@ async fn prepare(
         tx.query_typed(personal::FUNCTIONS, &[]),
         async {
             if guarded {
-                Some(tx.prepare(sql).await)
+                Some(tokio::join!(tx.prepare(sql), tx.query_typed(&judged, &[])))
             } else {
                 None
             }
@@ -337,19 +343,41 @@ async fn prepare(
             return Err(Refused::OutOfScope(outside.into()).into());
         }
     }
-    let withheld = match (columns, origins) {
-        (Some(columns), Some(origins)) => {
+    let withheld = match (columns, judged) {
+        (Some(columns), Some((origins, judged))) => {
             let columns = personal::columns(&columns?);
             let origins: Vec<_> = origins?
                 .columns()
                 .iter()
                 .map(|column| column.table_oid().zip(column.column_id()))
                 .collect();
-            personal::withhold(&plan, &columns, &functions, &origins)?
+            let judged = judged?;
+            let document: Option<Json> = judged.first().and_then(|row| row.try_get(0).ok());
+            match document.and_then(|Json(document)| personal::told(document)) {
+                Some(told) => personal::withhold(&told, &columns, &functions, &origins)?,
+                None if columns.is_empty() => Withheld::default(),
+                None => return Err(Refused::Untold.into()),
+            }
         }
         _ => Withheld::default(),
     };
     Ok(Prepared { plan, withheld })
+}
+
+/// A `json` value's text, as the server wrote it.
+struct Json<'r>(&'r str);
+
+impl<'r> FromSql<'r> for Json<'r> {
+    fn from_sql(
+        _: &Type,
+        raw: &'r [u8],
+    ) -> std::result::Result<Self, Box<dyn std::error::Error + Sync + Send>> {
+        Ok(Self(std::str::from_utf8(raw)?))
+    }
+
+    fn accepts(ty: &Type) -> bool {
+        *ty == Type::JSON
+    }
 }
 
 fn millis(duration: Duration) -> u128 {

@@ -242,6 +242,11 @@ fn a_plan_says_what_is_read_and_timing_a_change_undoes_it() {
     );
     let change = "DELETE FROM sales.orders WHERE id < 100";
     assert!(lake.explain(change, Explain::Plan).unwrap().writes);
+    // What rides along behind the first is neither planned nor run.
+    let both = format!("{sql}; {change}; SELECT 1");
+    lake.explain(&both, Explain::Plan).unwrap_err();
+    lake.explain(&both, Explain::Run).unwrap_err();
+    lake.explain(&format!("{sql};"), Explain::Plan).unwrap();
     lake.explain(change, Explain::Run).unwrap();
     assert_eq!(count(&lake, "FROM sales.orders"), 10_000);
     lake.run("BEGIN").unwrap();

@@ -150,7 +150,23 @@ fn open(path: Option<&Path>) -> Result<(Store, Option<std::fs::File>), Trouble> 
         }
     }
     let store = Store::open(path).map_err(|error| broken(&error, path))?;
+    only_mine(path);
     Ok((store, Some(lock)))
+}
+
+/// What was run and asked is nobody else's on this Mac. SQLite gives the
+/// files beside it the same rights.
+fn only_mine(path: &Path) {
+    #[cfg(unix)]
+    for end in ["", "-wal", "-shm"] {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mut file = path.as_os_str().to_owned();
+        file.push(end);
+        // One that isn't there has none; a disk without rights keeps none.
+        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600)).ok();
+    }
+    #[cfg(not(unix))]
+    let _: &Path = path; // the folder is the person's own there
 }
 
 fn broken(why: &dyn std::fmt::Display, path: &Path) -> Trouble {
@@ -341,6 +357,12 @@ mod tests {
         let path = folder.join("s.db");
         let mut first = Local::start(Some(path.clone())).unwrap();
         assert_eq!(block_on(first.ask(|_| 1)), Some(1));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let rights = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(rights & 0o777, 0o600);
+        }
         let mut second = Local::start(Some(path.clone())).unwrap();
         assert_eq!(told(&mut second), Some(Trouble::AnotherCopy));
         assert_eq!(block_on(second.ask(|_| 1)), None);

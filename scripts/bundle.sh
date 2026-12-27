@@ -1,8 +1,8 @@
 #!/bin/sh
-# Makes target/Sequelizer.app from the release build, with its icon, so the
+# Makes Sequelizer.app, in target or <folder>, from the release build, with its icon, so the
 # Dock, Finder and ⌘⇥ show it. Nothing is installed or notarised.
 #
-#   scripts/bundle.sh [<binary>]
+#   scripts/bundle.sh [<binary> [<folder>]]
 #
 # SEQUELIZER_SIGN_ID ("Developer ID Application: … (TEAMID)") signs it for
 # other Macs, as scripts/release.sh asks; without it, for this Mac alone.
@@ -19,7 +19,7 @@ binary=${1:-target/release/sequelizer}
 }
 brand=crates/sequelizer/assets/brand
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-app=target/Sequelizer.app
+app=${2:-target}/Sequelizer.app
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -53,6 +53,7 @@ cat >"$new/Info.plist" <<PLIST
     <key>CFBundleVersion</key><string>$version</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
     <key>LSMinimumSystemVersion</key><string>13.0</string>
+    <key>NSHumanReadableCopyright</key><string>Copyright © 2026 the Sequelizer authors. Apache License 2.0.</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSLocalNetworkUsageDescription</key><string>To connect to databases on your own network.</string>
 </dict>

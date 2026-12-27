@@ -6,6 +6,12 @@ targets = ["aarch64-apple-darwin", "x86_64-apple-darwin"]
 unmaintained = "all"
 unsound = "all"
 yanked = "deny"
+# Unmaintained, not known to be unsafe, with nothing to move to: looked at
+# 2026-12-28, and again whenever DuckDB or GPUI is moved.
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "chrono, through duckdb's arrow" },
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser, through GPUI's SVG drawing" },
+]
 
 [licenses]
 # gpui is Apache-2.0; the rest of the tree adds the usual permissive licences.
@@ -31,6 +37,8 @@ ignore = true
 
 [bans]
 wildcards = "deny"
+# Our own crates name each other by path.
+allow-wildcard-paths = true
 multiple-versions = "warn"
 
 [sources]

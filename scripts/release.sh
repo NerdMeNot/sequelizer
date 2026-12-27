@@ -62,8 +62,10 @@ if strings - "$binary" | LC_ALL=C grep -aF -e "$HOME" -e /private/tmp/ >&2; then
     die "the program names this Mac's folders (above)"
 fi
 
-scripts/bundle.sh "$binary"
-app=target/Sequelizer.app
+# Apart from target/Sequelizer.app, which may be running.
+mkdir -p target/release-app
+scripts/bundle.sh "$binary" target/release-app
+app=target/release-app/Sequelizer.app
 codesign --verify --deep --strict "$app"
 rm -rf "$dist"
 mkdir -p "$dist"

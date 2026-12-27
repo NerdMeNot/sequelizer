@@ -84,6 +84,8 @@ folder. A new version copies the file (`sequelizer.db.before-upgrade`) before it
 To remove Sequelizer, quit it and move it to the Bin. To remove what it kept as well, delete that folder
 and `~/Library/Preferences/dev.sequelizer.app.plist`. That can't be undone.
 
+What leaves your Mac, and when, is in [PRIVACY.md](PRIVACY.md).
+
 ## Contributing and reporting
 
 Help › Report a Problem… starts a report in your browser, for you to read before you send it. Help › Check

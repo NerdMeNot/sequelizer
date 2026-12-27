@@ -26,7 +26,7 @@ h2 { font-size: clamp(40px, 5.6vw, 88px); }
 .top { position: relative; z-index: 2; display: flex; align-items: center; justify-content: space-between; height: 84px; } .name { display: flex; align-items: center; gap: 12px; font-size: 25px; text-decoration: none; letter-spacing: -.03em; } .name .swift { height: 32px; color: var(--mint); }
 .top nav { display: flex; gap: 30px; font-size: 17px; } .top nav a { text-decoration: none; } .top nav a:hover { text-decoration: underline; }
 .first { overflow: clip; } .hero { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); gap: clamp(24px, 3vw, 44px); padding-top: clamp(20px, 2.6vw, 44px); padding-bottom: clamp(36px, 3.6vw, 56px); }
-.hero > :not(.huge) { position: relative; } .swift.huge { position: absolute; color: #1d5a4b; width: clamp(420px, 60vw, 940px); right: -9%; top: -14%; pointer-events: none; }
+.hero > :not(.huge) { position: relative; } .name .swift { aspect-ratio: 701.3/821.6; -webkit-mask-image: url(img/mark.svg); mask-image: url(img/mark.svg); } .swift.huge { position: absolute; color: #1d5a4b; width: clamp(420px, 60vw, 940px); right: -9%; top: -14%; pointer-events: none; }
 .lead { font-size: clamp(20px, 1.75vw, 26px); line-height: 1.42; display: flex; flex-wrap: wrap; gap: 18px 60px; align-items: end; } .lead p:first-child { max-width: 29em; } .soon { color: var(--gold); font-weight: 600; font-size: 19px; }
 
 /* The answer, from start to finish. data-at says which moment is shown. */

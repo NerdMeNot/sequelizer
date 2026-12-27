@@ -15,8 +15,8 @@ Opening `index.html` as a file works too.
 | `ai.html` | How AI is kept in bounds |
 | `site.css`, `site.js` | All three pages. No library; each part of the script starts only on the page that has it |
 | `fonts/` | Archivo (from Google Fonts, SIL Open Font License) for headlines; Inter and JetBrains Mono NL from the app's assets, cut to Latin letters and the few signs used here. A new sign needs them cut again |
-| `clip/` | Two short silent recordings of the app and the picture each starts from. One is fetched only as it is reached, can be paused, and waits for Play where motion is reduced |
-| `img/` | The app's own mark and logos, and screenshots |
+| `clip/` | Two short silent recordings, 2,880 pixels wide so they stay sharp on a Retina screen, of the app and the picture each starts from. One is fetched only as it is reached, can be paused, and waits for Play where motion is reduced |
+| `img/` | The app's own mark and logos, and screenshots. `mark-striped.svg` is for large sizes; under 40 pixels its bars run together, so the header has `mark.svg`, the same bird as one shape |
 
 The figures in the home page's drawn window are the demo shop's own (November 2026, refunded and
 cancelled left out). Its `win-*.webp` pictures are whole windows, in light. The address in each

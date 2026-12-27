@@ -89,6 +89,15 @@ impl Shell {
         rows.chain(board).chain(question).collect()
     }
 
+    fn in_transaction(&self) -> bool {
+        self.link.connection().is_some() && self.txn.state().is_open()
+    }
+
+    /// Whether anything would be lost by leaving.
+    pub fn would_lose(&self, cx: &App) -> bool {
+        self.in_transaction() || !self.losing(cx).is_empty()
+    }
+
     /// Asks before `closing` loses anything. `None` where nothing would be
     /// lost; else whether the person goes on.
     pub fn ask_before(
@@ -97,7 +106,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<impl Future<Output = bool> + use<>> {
-        let transaction = self.link.connection().is_some() && self.txn.state().is_open();
+        let transaction = self.in_transaction();
         let lines = self.losing(cx);
         if lines.is_empty() && !transaction {
             return None;

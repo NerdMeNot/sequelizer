@@ -1457,6 +1457,19 @@ impl App {
         self.platform.quit();
     }
 
+    /// Asks `callback` whether the app may quit, each time the system is about to: from the
+    /// Dock, at logout, or through [`App::quit`]. False stops it. macOS only.
+    pub fn on_should_quit(&self, mut callback: impl FnMut(&mut App) -> bool + 'static) {
+        let this = self.this.clone();
+        self.platform.on_should_quit(Box::new(move || {
+            let Some(app) = this.upgrade() else {
+                return true;
+            };
+            // Asked while the app is in use: not now.
+            app.try_borrow_mut().is_ok_and(|mut cx| callback(&mut cx))
+        }));
+    }
+
     /// Switches the platform between headless and windowed modes.
     ///
     /// On Linux, headless means no display server: windows opened afterwards lay out and handle

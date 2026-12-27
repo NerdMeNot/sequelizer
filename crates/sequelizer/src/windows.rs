@@ -112,6 +112,8 @@ pub struct Windows {
     frames: Vec<WindowHandle<Frame>>,
     /// The windows are being asked whether the app may quit.
     quitting: bool,
+    /// Every one agreed, or had nothing to lose: it is on its way.
+    agreed: bool,
 }
 
 impl gpui::Global for Windows {}
@@ -165,7 +167,9 @@ pub fn start(cx: &mut App) {
     cx.set_global(Windows {
         frames: Vec::new(),
         quitting: false,
+        agreed: false,
     });
+    cx.on_should_quit(may_quit);
     cx.on_window_closed(|cx, _| {
         let open = cx.windows();
         cx.update_global::<Windows, _>(|windows, _| {
@@ -212,9 +216,27 @@ pub fn quit(cx: &mut App) {
                 return;
             }
         }
-        cx.update(|cx| cx.quit());
+        cx.update(|cx| {
+            cx.update_global::<Windows, _>(|windows, _| windows.agreed = true);
+            cx.quit();
+        });
     })
     .detach();
+}
+
+/// The system is about to quit the app: from the Dock, at logout, or as
+/// [`quit`] ends. Where something would be lost it stays, and asks as ⌘Q
+/// does; a logout stopped that way is asked for again by the person.
+pub fn may_quit(cx: &mut App) -> bool {
+    let loses = !cx.global::<Windows>().agreed
+        && frames(cx).iter().any(|frame| {
+            // A window that can't be read is closing.
+            frame.read_with(cx, Frame::would_lose).unwrap_or(false)
+        });
+    if loses {
+        quit(cx);
+    }
+    !loses
 }
 
 /// ⇧⌘W where no workspace answers it: over Settings, or on Connections.

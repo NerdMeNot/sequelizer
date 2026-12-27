@@ -293,3 +293,39 @@ fn settings_opens_from_the_rail_a_key_and_set_up_ai(cx: &TestAppContext) {
     click("ai-set-up", cx);
     assert!(in_settings(cx), "from Set up AI");
 }
+
+/// Quit in the Dock's menu, or logging out: the system asks, and the app
+/// stays until the person has said what may be lost.
+#[gpui::test]
+fn the_system_quits_it_only_once_nothing_is_lost_unasked(cx: &TestAppContext) {
+    let (window, cx) = opening(target().port, false, Then::AsLeft, cx);
+    let may_quit = |cx: &mut VisualTestContext| {
+        // From outside any window, as the system asks.
+        let may = TestAppContext::update(cx, windows::may_quit);
+        cx.run_until_parked();
+        may
+    };
+    assert!(may_quit(cx), "nothing is open");
+    let home = cx.read(|cx| window.read(cx).unwrap().home().clone());
+    until(cx, "the password is asked for", |cx| {
+        cx.debug_bounds("saved-password").is_some()
+    });
+    home.update(cx, |home, cx| home.type_password("sqz", cx));
+    cx.run_until_parked();
+    click("connect-saved", cx);
+    until(cx, "its window", |cx| shell(window, cx).is_some());
+    let shell = shell(window, cx).unwrap();
+    assert!(may_quit(cx), "nothing would be lost");
+
+    super::closing::begin(&shell, cx);
+    assert!(!may_quit(cx));
+    // Asked again meanwhile, it isn't asked about twice.
+    assert!(!may_quit(cx));
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+    assert!(!may_quit(cx), "asked anew");
+    cx.simulate_prompt_answer("Roll Back and Quit");
+    cx.run_until_parked();
+    assert!(may_quit(cx), "agreed to");
+}

@@ -76,7 +76,7 @@ fn edit_a_cell(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
     cx.simulate_input("cancelled");
 }
 
-fn begin(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+pub(super) fn begin(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
     shell.update_in(cx, |s, window, cx| {
         s.new_tab("BEGIN", window, cx);
         let tab = s.active_tab().unwrap();

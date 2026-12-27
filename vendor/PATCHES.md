@@ -41,3 +41,17 @@ over alternating launches). The synchronous path already exists, crate-private; 
 A press hid a tooltip on show but let one still waiting its half second come up, over whatever the press had
 opened: a bar's tooltip covered the title of its own menu. `clear_active_tooltip_if_not_hoverable` now
 clears one that is waiting as well (its other caller, a scroll, already did). `ui.rs`'s `a_press_ends_the_wait_for_a_tooltip` holds it.
+
+### 3. `App::on_should_quit` (`src/app.rs`, `src/platform.rs`)
+
+The app's half of the patch below: a `Platform` method that does nothing by default, and the call that sets it.
+
+## gpui-pre-macos 0.3.16 (Apache-2.0)
+
+GPUI's AppKit code. Nothing differs but the patch.
+
+### 1. The app is asked before it quits (`src/platform.rs`)
+
+Upstream hears of a quit in `applicationWillTerminate:`, too late to stop it, so Quit in the Dock's menu, or
+logging out, lost uncommitted rows that ⌘Q asks about. The delegate answers `applicationShouldTerminate:` with
+what `App::on_should_quit`'s callback says; without one it quits as before. `windows::may_quit` is the callback.

@@ -93,7 +93,7 @@ A work window: title bar (in the middle, the database and its environment, `plac
 
 The window's sections: the rail (the engine's mark, to the database's own page; Explorer, Query, Converse, Dashboards, Questions, Optimise, Monitor; Settings at its foot) and the list beside each. Which section is in front is never stored: a tab is Explorer's (an object) or Query's (SQL), so the tab in front says it, unless a full page covers the tabs. ⌘1 to ⌘7 go to them in the rail's order, each always the same number (the person decided, 2026-12-25; ⌘6 is Lake on a lake); ⌘[ and ⌘] go back and forward (`trail.rs`), and ⌘N is a new conversation (New connection is ⌥⌘N); the strip and ⌃⇥ keep to the section's own tabs; pressing a section goes back to its tab seen last (`QueryTab::seen`), and pressing it again hides its list.
 
-Saved (the queries kept, then the questions) and History are Query's two lists.
+Saved (the queries kept, then the questions) and History are Query's two lists. History keeps the newest 10,000 statements of a connection and database, and at most 64 MB of SQL (`Store::record` trims it now and then); Clear, under the list, writes the store's file anew, so what was cleared can't be read out of it.
 
 ### `crates/sequelizer/src/shell/{trail,links}.rs`
 

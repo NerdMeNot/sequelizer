@@ -352,6 +352,12 @@ impl Frame {
             .update(cx, |shell, cx| shell.ask_before(Closing::App, window, cx))
     }
 
+    /// Whether quitting now would lose anything in this window.
+    pub fn would_lose(&self, cx: &App) -> bool {
+        self.shell()
+            .is_some_and(|shell| shell.read(cx).would_lose(cx))
+    }
+
     /// The window's close button, or ⇧⌘W on Settings: a workspace that
     /// would lose something asks first.
     pub fn may_close(&self, window: &mut Window, cx: &mut App) -> bool {

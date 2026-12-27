@@ -9,7 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{
     App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
-    KeyBinding, ListAlignment, ListState, ParentElement, Render, SharedString, Styled,
+    KeyBinding, ListAlignment, ListState, ParentElement, PromptLevel, Render, SharedString, Styled,
     Subscription, Task, Window, actions, div, list, prelude::*, px, rgb,
 };
 use sequelizer_store::{Actor, HistoryEntry, Scope};
@@ -268,6 +268,96 @@ impl HistoryList {
         cx.notify();
     }
 
+    /// Asks, then deletes everything history holds for this connection and
+    /// database, listed or not.
+    fn ask_to_clear(&self, window: &mut Window, cx: &mut Context<Self>) {
+        // Copied for the job: it is what the person was asked about, even
+        // if the window has moved to another database meanwhile.
+        let Some((connection, database)) = self.scope.clone() else {
+            return;
+        };
+        let many = self.total.map_or_else(
+            || "Every statement".to_owned(),
+            |total| units::count(total, "statement", "statements"),
+        );
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &format!("Clear the history of {database} on {connection}?"),
+            Some(&format!(
+                "{many} will be deleted from this Mac for good. Saved SQL, questions and the record of what the assistant ran stay."
+            )),
+            &["Clear", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |list, cx| {
+            if answer.await != Ok(0) {
+                return;
+            }
+            let asked = cx.update(|_, cx| {
+                cx.global::<Local>().ask(move |store| {
+                    store.clear_history(Scope {
+                        connection: &connection,
+                        database: &database,
+                    })
+                })
+            });
+            // The window closed meanwhile.
+            let Ok(asked) = asked else { return };
+            let cleared = matches!(asked.await, Some(Ok(())));
+            list.update_in(cx, |list, window, cx| {
+                if cleared {
+                    list.picked = None;
+                    cx.emit(HistoryEvent::Forgot);
+                } else {
+                    // Its one button only closes it.
+                    drop(window.prompt(
+                        PromptLevel::Critical,
+                        "The history couldn\u{2019}t be cleared",
+                        Some("Sequelizer\u{2019}s file can\u{2019}t be written just now. What is still there is in the list."),
+                        &["OK"],
+                        cx,
+                    ));
+                }
+                list.reload(cx);
+            })
+            // The window closed meanwhile.
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Under the list: how much is kept, and Clear.
+    fn foot(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let kept = self
+            .total
+            .map(|total| units::count(total, "statement", "statements"));
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_between()
+            .pl(px(S4))
+            .pr(px(S2))
+            .py(px(S1))
+            .border_t_1()
+            .border_color(rgb(palette.border))
+            .child(
+                div()
+                    .caption()
+                    .tabular()
+                    .text_color(rgb(palette.muted))
+                    .children(kept),
+            )
+            .child(
+                Button::new("clear-history", "Clear\u{2026}")
+                    .kind(Kind::Quiet)
+                    .small()
+                    .render(palette)
+                    .debug_selector(|| "clear-history".to_owned())
+                    .on_click(cx.listener(|list, _, window, cx| list.ask_to_clear(window, cx))),
+            )
+    }
+
     /// The card closed: nothing is picked.
     pub fn unpick(&mut self, cx: &mut Context<Self>) {
         self.picked = None;
@@ -460,7 +550,7 @@ impl Render for HistoryList {
                 ),
                 (Some(_), None) => (
                     "Nothing has run yet",
-                    "Every statement you run is kept here, on this Mac only.",
+                    "The last 10,000 statements you run are kept here, on this Mac only.",
                 ),
             };
             return base.child(list_empty(title, detail, palette));
@@ -473,6 +563,7 @@ impl Render for HistoryList {
             .flex_1()
             .mx(px(S2)),
         )
+        .child(self.foot(palette, cx))
     }
 }
 
@@ -765,6 +856,21 @@ mod tests {
         });
         assert_eq!(left, ["SELECT 3", "SELECT 1"]);
         assert_eq!(list.read_with(cx, |l, _| l.total), Some(2));
+
+        // Clear asks first, and takes all of it.
+        list.update_in(cx, |list, window, cx| list.ask_to_clear(window, cx));
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert_eq!(list.read_with(cx, |l, _| l.entries.len()), 2);
+        list.update(cx, |list, cx| list.step(true, cx));
+        list.update_in(cx, |list, window, cx| list.ask_to_clear(window, cx));
+        cx.simulate_prompt_answer("Clear");
+        settle(cx, |cx| list.read_with(cx, |l, _| l.reads() == 3));
+        assert_eq!(picked(&list, cx), None);
+        assert_eq!(
+            list.read_with(cx, |l, _| (l.entries.len(), l.total)),
+            (0, Some(0))
+        );
     }
 
     #[test]

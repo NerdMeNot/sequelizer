@@ -16,4 +16,5 @@ It talks to:
 
 Everything else stays in `~/Library/Application Support/Sequelizer` on your Mac: connections, passwords and
 keys (in a file only your macOS account can read, not encrypted), questions, dashboards, conversations, and
-the statements you ran. [README.md](README.md) says how to remove it all.
+the last 10,000 statements you ran on each database, which Clear, under History, deletes.
+[README.md](README.md) says how to remove it all.

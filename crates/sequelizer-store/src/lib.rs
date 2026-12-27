@@ -405,7 +405,52 @@ impl Store {
                 rows,
                 ran.error,
             ])?;
-        Ok(self.db.last_insert_rowid())
+        let id = self.db.last_insert_rowid();
+        // Looked at now and then, and at once after a long one.
+        if id % 100 == 0 || ran.sql.len() > LONG_STATEMENT {
+            self.trim_history(ran.scope)?;
+        }
+        Ok(id)
+    }
+
+    /// Lets go of what is past [`KEEP_STATEMENTS`] or [`KEEP_SQL`], the
+    /// oldest first. The newest statement stays, however long it is.
+    fn trim_history(&self, scope: Scope<'_>) -> Result<()> {
+        self.db
+            .prepare(
+                "DELETE FROM history WHERE id IN (
+                    SELECT id FROM (
+                        SELECT id, row_number() OVER newest AS place,
+                               sum(octet_length(sql)) OVER newest AS bytes
+                        FROM history WHERE connection = ?1 AND database = ?2
+                        WINDOW newest AS (ORDER BY ran_at DESC, id DESC ROWS UNBOUNDED PRECEDING))
+                    WHERE place > ?3 OR (bytes > ?4 AND place > 1))",
+            )?
+            .execute(params![
+                scope.connection,
+                scope.database,
+                KEEP_STATEMENTS,
+                KEEP_SQL
+            ])?;
+        Ok(())
+    }
+
+    /// Deletes all history of `scope`, so that its SQL can't be read back
+    /// out of the file either. The audit log keeps its own record.
+    pub fn clear_history(&self, scope: Scope<'_>) -> Result<()> {
+        self.db.execute(
+            "DELETE FROM history WHERE connection = ?1 AND database = ?2",
+            params![scope.connection, scope.database],
+        )?;
+        // The words stay in the search's index until it is merged, in the
+        // file's free pages until it is written anew, and in the log beside
+        // it until that is emptied.
+        self.db.execute_batch(
+            "INSERT INTO history_text (history_text) VALUES ('optimize');
+             VACUUM;
+             PRAGMA wal_checkpoint(TRUNCATE);",
+        )?;
+        Ok(())
     }
 
     /// How many statements history holds for `scope`. Read from the index
@@ -1382,6 +1427,12 @@ fn way((host, port, user, key, jump, other): SavedWay) -> Result<Option<Way>> {
     Ok(Some(Way::Bastion(route.with_jump(jump.transpose()?))))
 }
 
+/// How many statements history keeps for a connection and database, and how
+/// much SQL.
+const KEEP_STATEMENTS: u32 = 10_000;
+const KEEP_SQL: u32 = 64 << 20;
+/// A statement of more bytes than this has history's size looked at.
+const LONG_STATEMENT: usize = 1 << 20;
 /// Readings older than this are forgotten.
 const KEEP_READINGS: Duration = Duration::from_hours(35 * 24);
 /// Growth is measured against the earliest reading this recent.

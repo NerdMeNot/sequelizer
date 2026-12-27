@@ -89,6 +89,54 @@ fn history_search_matches_word_prefixes() {
 }
 
 #[test]
+fn history_keeps_the_newest_and_only_so_much_of_it() {
+    let store = Store::open_in_memory().unwrap();
+    store.record(&ran(DEV, "SELECT 'elsewhere'")).unwrap();
+    for n in 0..10_150 {
+        store.record(&ran(PROD, &format!("SELECT {n}"))).unwrap();
+    }
+    let many = store.history_count(PROD).unwrap();
+    assert!((10_000..10_100).contains(&many), "{many}");
+    assert_eq!(store.history(PROD, Some("10149"), 5).unwrap().len(), 1);
+    let kept = store.history(PROD, None, 20_000).unwrap();
+    assert_ne!(&*kept.last().unwrap().sql, "SELECT 0", "the oldest goes");
+    assert_eq!(store.history_count(DEV).unwrap(), 1);
+
+    // A few very long ones push the rest out, and the last is always kept.
+    let long = "x".repeat(40 << 20);
+    store.record(&ran(PROD, &long)).unwrap();
+    assert!(store.history_count(PROD).unwrap() > 1);
+    store.record(&ran(PROD, &long)).unwrap();
+    assert_eq!(store.history_count(PROD).unwrap(), 1);
+}
+
+#[test]
+fn cleared_history_is_not_in_the_file_either() {
+    let file = TempFile::new("cleared");
+    let store = Store::open(&file.0).unwrap();
+    store.record(&ran(DEV, "SELECT 'othersecret'")).unwrap();
+    for n in 0..300 {
+        let sql = format!("UPDATE t SET card = 'zebracrossing{n}' WHERE id = {n}");
+        store.record(&ran(PROD, &sql)).unwrap();
+    }
+    let holds = |word: &str| {
+        ["", "-wal"].iter().any(|end| {
+            let mut path = file.0.clone().into_os_string();
+            path.push(end);
+            std::fs::read(path)
+                .is_ok_and(|bytes| bytes.windows(word.len()).any(|w| w == word.as_bytes()))
+        })
+    };
+    assert!(holds("zebracrossing"));
+    store.clear_history(PROD).unwrap();
+    assert_eq!(store.history_count(PROD).unwrap(), 0);
+    assert_eq!(store.history(PROD, Some("zebracrossing"), 5).unwrap(), []);
+    assert!(!holds("zebracrossing"));
+    assert!(holds("othersecret"));
+    assert_eq!(store.history(DEV, Some("othersecret"), 5).unwrap().len(), 1);
+}
+
+#[test]
 fn a_forgotten_entry_is_gone_from_the_list_and_the_search() {
     let store = Store::open_in_memory().unwrap();
     let kept = store.record(&ran(PROD, "SELECT * FROM orders")).unwrap();

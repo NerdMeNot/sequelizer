@@ -166,3 +166,4 @@ debug = false
 [patch.crates-io]
 gpui = { package = "gpui-pre", path = "vendor/gpui-pre" }
 gpui-pre-apple = { path = "vendor/gpui-pre-apple" }
+gpui-pre-macos = { path = "vendor/gpui-pre-macos" }

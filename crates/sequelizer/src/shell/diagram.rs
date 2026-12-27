@@ -573,7 +573,7 @@ impl DiagramView {
             edge: light.strong,
             ink: light.work_text,
             muted: light.muted,
-            line: light.rail_ink,
+            line: light.quiet_ink,
         };
         let svg = self.drawn.svg(&self.spots, self.lists, &inks);
         let writing = cx.background_spawn(async move {

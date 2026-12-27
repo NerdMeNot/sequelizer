@@ -67,7 +67,7 @@ impl Dashboards {
                 .cursor_pointer()
                 .when(on, |d| d.bg(rgb(palette.selection)).medium())
                 .when(!on, |d| d.hover(|s| s.bg(rgb(palette.hover_side))))
-                .child(icon(Icon::Overview, ICON, palette.rail_ink))
+                .child(icon(Icon::Overview, ICON, palette.quiet_ink))
                 .child(
                     div()
                         .flex_1()

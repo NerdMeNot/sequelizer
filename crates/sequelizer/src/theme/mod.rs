@@ -1,6 +1,7 @@
-//! Light: pine on quiet greys, from the design's colours board. Dark:
-//! the same pine, lighter, on green-greys that never reach black. Light is
-//! the default; dark uses the same steps inverted, so switching moves nothing. Values are `0xRRGGBB`.
+//! Quiet greys with almost no colour, and one deep pine rail, so green marks
+//! where you are and what can be pressed (the person picked it, 2026-12-27).
+//! Dark uses the same steps inverted and never reaches black, so switching
+//! moves nothing. Light is the default. Values are `0xRRGGBB`.
 
 pub mod size;
 pub mod ty;
@@ -8,7 +9,7 @@ pub mod ty;
 use gpui::{App, Global};
 use sequelizer_engine::Hue;
 
-/// Which half of the Slate pair is showing.
+/// Which of the two palettes is showing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Appearance {
     #[default]
@@ -30,8 +31,8 @@ impl Appearance {
     /// out a reference and never copies one.
     pub const fn palette(self) -> &'static Palette {
         match self {
-            Self::Light => &SLATE_LIGHT,
-            Self::Dark => &SLATE_DARK,
+            Self::Light => &LIGHT,
+            Self::Dark => &DARK,
         }
     }
 }
@@ -80,8 +81,7 @@ pub struct Palette {
     pub work_text: u32,
     /// A page of cards: a breath off the work surface, so cards show.
     pub page: u32,
-    /// What sits up from a grey surface: the rail's section in front, a
-    /// picked segment.
+    /// What sits up from a grey surface: a picked segment.
     pub raised: u32,
     pub border: u32,
     pub input: u32,
@@ -91,13 +91,22 @@ pub struct Palette {
     pub chip_text: u32,
     pub status: u32,
     pub status_text: u32,
-    /// The section rail, darker than the list beside it.
+    /// The section rail, the one deep colour in the window. What stands on it
+    /// (`rail_…`) is drawn nowhere else: it would be lost on a pale page.
     pub rail: u32,
-    /// A rail item under the pointer (`hover_side` is the rail's own colour
-    /// in light).
+    /// A rail item under the pointer.
     pub rail_hover: u32,
-    /// The rail's icons, a step quieter than `muted`.
+    /// The rail's icons and names.
     pub rail_ink: u32,
+    /// The section in front, and its icon and name.
+    pub rail_front: u32,
+    pub rail_text: u32,
+    /// What is pressed in the title bar, under the pointer.
+    pub bar_hover: u32,
+    /// A quiet fill under a word, or for what is left over in a bar.
+    pub ground: u32,
+    /// Icons in lists and lines at rest, a step quieter than `muted`.
+    pub quiet_ink: u32,
     /// Under the pointer: on the work surface, and on the lists beside.
     pub hover: u32,
     pub hover_side: u32,
@@ -243,38 +252,43 @@ pub struct Code {
     pub menu_detail: u32,
 }
 
-pub const SLATE_LIGHT: Palette = Palette {
-    title_bar: 0x00E5_EAE9,
-    title_text: 0x001B_2526,
-    muted: 0x005A_6869,
-    tree: 0x00F5_F7F7,
-    tree_text: 0x001B_2526,
-    selection: 0x00DF_E7E5,
-    tabs: 0x00EC_F0EF,
+pub const LIGHT: Palette = Palette {
+    title_bar: 0x00F4_F4F6,
+    title_text: 0x0022_2324,
+    muted: 0x0064_6567,
+    tree: 0x00F9_FAFB,
+    tree_text: 0x0022_2324,
+    selection: 0x00E7_E8E9,
+    tabs: 0x00F6_F7F8,
     work: 0x00FF_FFFF,
-    stripe: 0x00F2_F5F4,
-    work_text: 0x001B_2526,
-    page: 0x00F8_FAF9,
+    stripe: 0x00F6_F7F8,
+    work_text: 0x0022_2324,
+    page: 0x00F9_FAFB,
     raised: 0x00FF_FFFF,
-    border: 0x00D2_DAD9,
+    border: 0x00DD_DEDF,
     input: 0x00FF_FFFF,
     dock: 0x00E8_F4F0,
     dock_text: 0x0024_3132,
     chip: 0x00D5_ECE5,
     chip_text: 0x0000_604F,
-    status: 0x00E5_EAE9,
-    status_text: 0x004C_5A5B,
-    rail: 0x00E5_EAE9,
-    rail_hover: 0x00D8_DFDE,
-    rail_ink: 0x006F_7E7F,
-    hover: 0x00F5_F7F7,
-    hover_side: 0x00EA_EFEE,
-    line: 0x00E3_E9E8,
-    strong: 0x00C3_CDCC,
+    status: 0x00F4_F4F6,
+    status_text: 0x0056_5759,
+    rail: 0x0014_3F35,
+    rail_hover: 0x001E_5145,
+    rail_ink: 0x00B4_D3C9,
+    rail_front: 0x00FF_FFFF,
+    rail_text: 0x0022_2324,
+    bar_hover: 0x00E8_E9EA,
+    ground: 0x00E8_E9EA,
+    quiet_ink: 0x007A_7B7D,
+    hover: 0x00F5_F6F7,
+    hover_side: 0x00EE_EEF0,
+    line: 0x00E7_E8E9,
+    strong: 0x00C6_C7C8,
     focus: 0x007D_6659,
     shadow: 0x141E_2D2E,
-    tip: 0x001B_2526,
-    tip_text: 0x00F5_F7F7,
+    tip: 0x0022_2324,
+    tip_text: 0x00F6_F7F8,
     accent: 0x0000_7D66,
     on_accent: 0x00FF_FFFF,
     bar: 0x00A8_D2C6,
@@ -299,59 +313,64 @@ pub const SLATE_LIGHT: Palette = Palette {
     kinds: KINDS,
     chart: CHART_LIGHT,
     code: Code {
-        text: 0x001B_2526,
+        text: 0x0022_2324,
         keyword: 0x0000_604F,
         type_name: 0x0016_529A,
         function: 0x0000_604F,
         string: 0x009A_4221,
         number: 0x00C0_7A2C,
-        comment: 0x007A_8490,
-        operator: 0x005A_6869,
+        comment: 0x0082_8385,
+        operator: 0x0064_6567,
         parameter: 0x00A3_5F00,
         error: 0x00B2_3A26,
-        gutter: 0x0097_A4A4,
-        gutter_current: 0x0036_4344,
-        current_line: 0x00F8_FAF9,
+        gutter: 0x00A0_A1A3,
+        gutter_current: 0x003F_4042,
+        current_line: 0x00F8_F8FA,
         cursor: 0x0000_7D66,
-        selection: 0x007D_6633,
+        selection: 0x00E7_E8E9,
         menu: 0x00FF_FFFF,
         menu_selected: 0x00D5_ECE5,
-        menu_detail: 0x005A_6869,
+        menu_detail: 0x0064_6567,
     },
 };
 
-pub const SLATE_DARK: Palette = Palette {
-    title_bar: 0x001D_2524,
-    title_text: 0x00E6_ECEA,
-    muted: 0x00A7_B7B3,
-    tree: 0x0022_2B29,
-    tree_text: 0x00CB_D6D3,
-    selection: 0x0039_4945,
-    tabs: 0x0022_2B29,
-    work: 0x0028_3230,
-    stripe: 0x002D_3836,
-    work_text: 0x00E6_ECEA,
-    page: 0x0025_2E2C,
-    raised: 0x0035_4240,
-    border: 0x003A_4744,
-    input: 0x002D_3836,
+pub const DARK: Palette = Palette {
+    title_bar: 0x0020_2424,
+    title_text: 0x00E7_EBEC,
+    muted: 0x00AF_B4B4,
+    tree: 0x0026_2A2A,
+    tree_text: 0x00D0_D4D4,
+    selection: 0x0042_4646,
+    tabs: 0x0026_2A2A,
+    work: 0x002D_3030,
+    stripe: 0x0032_3636,
+    work_text: 0x00E7_EBEC,
+    page: 0x0029_2D2D,
+    raised: 0x003C_4040,
+    border: 0x0041_4545,
+    input: 0x0032_3636,
     dock: 0x0024_3F39,
     dock_text: 0x00D3_E4DE,
     chip: 0x0023_443B,
     chip_text: 0x008F_DCC6,
-    status: 0x001D_2524,
-    status_text: 0x00A7_B7B3,
-    rail: 0x001D_2524,
-    rail_hover: 0x0028_3230,
-    rail_ink: 0x008A_9A95,
-    hover: 0x0030_3B39,
-    hover_side: 0x002B_3533,
-    line: 0x0033_3F3C,
-    strong: 0x004C_5B58,
+    status: 0x0020_2424,
+    status_text: 0x00AF_B4B4,
+    rail: 0x0012_332B,
+    rail_hover: 0x001B_443A,
+    rail_ink: 0x009C_C0B4,
+    rail_front: 0x002A_5A4D,
+    rail_text: 0x00F0_F7F5,
+    bar_hover: 0x002D_3030,
+    ground: 0x0020_2424,
+    quiet_ink: 0x0092_9797,
+    hover: 0x0035_3939,
+    hover_side: 0x0030_3333,
+    line: 0x0039_3D3D,
+    strong: 0x0054_5858,
     focus: 0x4FC2_A366,
     shadow: 0x0000_0066,
-    tip: 0x00E6_ECEA,
-    tip_text: 0x0022_2B29,
+    tip: 0x00E7_EBEC,
+    tip_text: 0x0026_2A2A,
     accent: 0x004F_C2A3,
     on_accent: 0x0014_231F,
     bar: 0x003A_6F62,
@@ -366,7 +385,7 @@ pub const SLATE_DARK: Palette = Palette {
     blue: 0x005B_93F5,
     purple: 0x009C_84F2,
     green: 0x004C_C27A,
-    grey: 0x0090_A19C,
+    grey: 0x0099_9D9E,
     orange: 0x00F0_894A,
     teal: 0x0045_C4B5,
     cyan: 0x004D_B8E0,
@@ -376,24 +395,24 @@ pub const SLATE_DARK: Palette = Palette {
     kinds: KINDS,
     chart: CHART_DARK,
     code: Code {
-        text: 0x00E6_ECEA,
+        text: 0x00E7_EBEC,
         keyword: 0x006F_D3B7,
         type_name: 0x009D_C8F7,
         function: 0x0086_D5DA,
         string: 0x00F0_A98A,
         number: 0x00E8_A94B,
-        comment: 0x0090_A19C,
-        operator: 0x00A7_B7B3,
+        comment: 0x0099_9D9E,
+        operator: 0x00AF_B4B4,
         parameter: 0x00E8_C98B,
         error: 0x00F7_A898,
-        gutter: 0x007F_908B,
-        gutter_current: 0x00CB_D6D3,
-        current_line: 0x0031_4140,
+        gutter: 0x0088_8C8D,
+        gutter_current: 0x00D0_D4D4,
+        current_line: 0x003A_3E3E,
         cursor: 0x007F_E0C5,
         selection: 0x4FC2_A355,
-        menu: 0x0026_322F,
+        menu: 0x002C_3030,
         menu_selected: 0x002F_6B5C,
-        menu_detail: 0x00A7_B7B3,
+        menu_detail: 0x00AF_B4B4,
     },
 };
 
@@ -425,8 +444,8 @@ mod tests {
     fn every_window_follows_the_look(cx: &mut gpui::TestAppContext) {
         let windows = [(); 2].map(|()| cx.add_window(|_, _| Page(0)));
         for (appearance, page) in [
-            (Appearance::Dark, SLATE_DARK.page),
-            (Appearance::Light, SLATE_LIGHT.page),
+            (Appearance::Dark, DARK.page),
+            (Appearance::Light, LIGHT.page),
         ] {
             cx.update(|cx| set_look(appearance, cx));
             cx.run_until_parked();
@@ -436,9 +455,50 @@ mod tests {
         }
     }
 
+    /// How far apart two colours are in lightness, as WCAG counts it.
+    fn contrast(one: u32, other: u32) -> f32 {
+        let light = |colour: u32| {
+            let ink = gpui::rgb(colour);
+            let [r, g, b] = [ink.r, ink.g, ink.b].map(|part| {
+                if part <= 0.04045 {
+                    part / 12.92
+                } else {
+                    ((part + 0.055) / 1.055).powf(2.4)
+                }
+            });
+            0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05
+        };
+        let (one, other) = (light(one), light(other));
+        one.max(other) / one.min(other)
+    }
+
+    #[test]
+    fn what_is_written_can_be_read_on_what_it_stands_on() {
+        for p in [&LIGHT, &DARK] {
+            for (ink, ground, least) in [
+                (p.work_text, p.work, 7.),
+                (p.muted, p.work, 4.5),
+                (p.muted, p.title_bar, 4.5),
+                (p.muted, p.bar_hover, 4.5),
+                (p.muted, p.selection, 4.5),
+                (p.status_text, p.status, 4.5),
+                (p.rail_ink, p.rail, 4.5),
+                (p.rail_ink, p.rail_hover, 4.5),
+                (p.rail_text, p.rail_front, 4.5),
+                (p.amber, p.rail, 3.),
+                (p.quiet_ink, p.work, 3.),
+                (p.quiet_ink, p.tree, 3.),
+                (p.on_accent, p.accent, 4.5),
+            ] {
+                let is = contrast(ink, ground);
+                assert!(is >= least, "{ink:06X} on {ground:06X}: {is}");
+            }
+        }
+    }
+
     #[test]
     fn no_deep_black_in_either_theme() {
-        for palette in [&SLATE_LIGHT, &SLATE_DARK] {
+        for palette in [&LIGHT, &DARK] {
             for surface in [
                 palette.title_bar,
                 palette.tree,

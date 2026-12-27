@@ -183,7 +183,7 @@ impl LakePages {
                 .cursor_pointer()
                 .when(front, |d| d.bg(rgb(palette.selection)).medium())
                 .when(!front, |d| d.hover(|s| s.bg(rgb(palette.hover_side))))
-                .child(icon(which, ICON, palette.rail_ink))
+                .child(icon(which, ICON, palette.quiet_ink))
                 .child(div().flex_1().child(said))
                 .on_click(cx.listener(move |view, _, _, cx| view.show(page, cx)))
         };

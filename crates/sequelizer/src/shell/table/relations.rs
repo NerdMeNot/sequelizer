@@ -394,7 +394,7 @@ impl TableView {
             .collect();
         // The one lit is drawn last, over the others where they share a way.
         lines.sort_by_key(|(_, lit)| *lit == Some(true));
-        let (rest, quiet, strong) = (palette.rail_ink, palette.border, palette.accent);
+        let (rest, quiet, strong) = (palette.quiet_ink, palette.border, palette.accent);
         canvas(
             |_, _, _| {},
             move |bounds, (), window, _| {

@@ -188,8 +188,6 @@ impl Shell {
             .items_center()
             .gap(px(S1))
             .bg(rgb(palette.rail))
-            .border_r_1()
-            .border_color(rgb(palette.border))
             .child(self.rail_mark(palette, cx))
             .child(work(
                 Section::Explorer,
@@ -381,9 +379,9 @@ fn item(
     palette: &Palette,
 ) -> Stateful<Div> {
     let ink = if front {
-        palette.work_text
+        palette.rail_text
     } else {
-        palette.muted
+        palette.rail_ink
     };
     let hover = palette.rail_hover;
     div()
@@ -403,7 +401,7 @@ fn item(
         .map(|d| {
             if front {
                 d.medium()
-                    .bg(rgb(palette.raised))
+                    .bg(rgb(palette.rail_front))
                     .shadow(button_shadow(palette))
             } else {
                 d.hover(move |s| s.bg(rgb(hover)))
@@ -425,7 +423,7 @@ pub(super) fn go_to_anything(palette: &Palette, cx: &Context<Shell>) -> Stateful
         .gap(px(TIGHT))
         .rounded(px(RADIUS))
         .cursor_pointer()
-        .hover(|s| s.bg(rgb(palette.rail_hover)))
+        .hover(|s| s.bg(rgb(palette.bar_hover)))
         .small()
         .text_color(rgb(palette.muted))
         .child(icon(Icon::Search, ICON - 1., palette.muted))

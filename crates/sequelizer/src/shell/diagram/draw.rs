@@ -455,7 +455,7 @@ impl DiagramView {
         // Those lit over the others, where they share a way.
         strokes.sort_by_key(|stroke| stroke.weight);
         let seen = *seen;
-        let (quiet, plain, lit) = (palette.border, palette.rail_ink, palette.accent);
+        let (quiet, plain, lit) = (palette.border, palette.quiet_ink, palette.accent);
         canvas(
             |_, _, _| {},
             move |bounds, (), window, _| {

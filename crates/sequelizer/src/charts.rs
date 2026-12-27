@@ -545,7 +545,7 @@ pub fn said(column: &str) -> String {
 /// The colour of the `at`th series; the rest, together, are grey.
 fn ink(at: usize, name: &str, palette: &Palette) -> u32 {
     if name == OTHER {
-        return palette.rail_ink;
+        return palette.quiet_ink;
     }
     palette.chart.get(at).copied().unwrap_or(palette.accent)
 }

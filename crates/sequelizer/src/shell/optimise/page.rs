@@ -94,7 +94,7 @@ pub(super) fn label(said: &'static str, proven: bool, palette: &Palette) -> Div 
     let (ground, ink) = if proven {
         (palette.chip, palette.chip_text)
     } else {
-        (palette.rail, palette.work_text)
+        (palette.ground, palette.work_text)
     };
     div()
         .flex_none()
@@ -319,7 +319,7 @@ impl Optimise {
                             NAMED,
                             "everything else".to_owned(),
                             rest,
-                            palette.rail << 8 | 0xff,
+                            palette.ground << 8 | 0xff,
                             palette.muted,
                         )
                         .flex_1(),

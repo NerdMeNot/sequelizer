@@ -258,7 +258,7 @@ pub(super) fn begin_row(
         .debug_selector(move || id.to_owned())
         .cursor_pointer()
         .hover(|s| s.bg(rgb(palette.hover_side)))
-        .child(icon(Icon::Plus, ICON, palette.rail_ink))
+        .child(icon(Icon::Plus, ICON, palette.quiet_ink))
         .child(words)
 }
 

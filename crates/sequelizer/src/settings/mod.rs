@@ -1049,7 +1049,7 @@ impl Settings {
                 .text_color(rgb(palette.tree_text))
                 .when(on, |d| d.bg(rgb(palette.selection)).medium())
                 .when(!on, |d| d.hover(|s| s.bg(rgb(palette.hover_side))))
-                .child(icon(which, ICON, palette.rail_ink))
+                .child(icon(which, ICON, palette.quiet_ink))
                 .child(name)
                 .on_click(cx.listener(move |settings, _, window, cx| {
                     settings.show(page, window, cx);

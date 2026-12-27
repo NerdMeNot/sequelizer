@@ -106,8 +106,8 @@ impl Shell {
             .gap(px(S2))
             .rounded(px(RADIUS))
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(palette.rail_hover)))
-            .when(self.places.open, |d| d.bg(rgb(palette.rail_hover)))
+            .hover(|s| s.bg(rgb(palette.bar_hover)))
+            .when(self.places.open, |d| d.bg(rgb(palette.bar_hover)))
             .when(!self.places.open, |d| {
                 d.tooltip(tip("Go to another database or environment", None))
             })

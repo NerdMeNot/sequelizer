@@ -414,6 +414,6 @@ fn put_row(id: &'static str, which: Icon, label: &'static str, palette: &Palette
         .debug_selector(move || id.to_owned())
         .cursor_pointer()
         .hover(|s| s.bg(rgb(palette.hover_side)))
-        .child(icon(which, ICON, palette.rail_ink))
+        .child(icon(which, ICON, palette.quiet_ink))
         .child(label)
 }

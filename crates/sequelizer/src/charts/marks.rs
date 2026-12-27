@@ -232,7 +232,7 @@ impl Drawn {
         let drawn_as_line = matches!(self.chart, Chart::Line | Chart::Area);
         let behind = self.before.as_ref().map(|values| Stroke {
             runs: runs(values, &self.up),
-            color: palette.rail_ink,
+            color: palette.quiet_ink,
             under: None,
             dashed: false,
         });

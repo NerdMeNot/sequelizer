@@ -807,7 +807,7 @@ pub(super) fn question_row(
         .id(id)
         .cursor_pointer()
         .hover(|s| s.bg(rgb(palette.hover_side)))
-        .child(icon(chart_icon(chart), ICON, palette.rail_ink))
+        .child(icon(chart_icon(chart), ICON, palette.quiet_ink))
         .child(div().flex_1().min_w_0().truncate().child(name.to_owned()))
 }
 

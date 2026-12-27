@@ -164,7 +164,7 @@ impl Dashboards {
                 d.child(
                     div()
                         .ml(px(-S1))
-                        .child(icon(Icon::Grip, ICON, palette.rail_ink)),
+                        .child(icon(Icon::Grip, ICON, palette.quiet_ink)),
                 )
             })
             .child(name.flex_1().min_w_0());
@@ -247,7 +247,7 @@ impl Dashboards {
                     .size(px(8.))
                     .border_r_2()
                     .border_b_2()
-                    .border_color(rgb(palette.rail_ink)),
+                    .border_color(rgb(palette.quiet_ink)),
             );
         Self::held_by(corner, What::Corner(id), cx)
     }

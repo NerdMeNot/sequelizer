@@ -946,7 +946,7 @@ mod tests {
         let words: Vec<(String, String, bool)> = said
             .lines
             .iter()
-            .map(|line| drawn(line, &empty, Dialect::Postgres, &theme::SLATE_LIGHT))
+            .map(|line| drawn(line, &empty, Dialect::Postgres, &theme::LIGHT))
             .map(|d| (d.title, d.beside, d.action.is_some()))
             .collect();
         let line = |title: &str, beside: &str, act| (title.to_owned(), beside.to_owned(), act);

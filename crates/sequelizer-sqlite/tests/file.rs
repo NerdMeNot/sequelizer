@@ -772,6 +772,15 @@ fn a_statement_is_stopped_from_another_thread() {
     clock.join().unwrap();
     assert!(error.interrupted(), "{error}");
     assert_eq!(one(&made.file, "SELECT 1"), "1");
+    // A question's read, beside the person's connection.
+    let stop = made.file.canceller();
+    let clock = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        stop.cancel();
+    });
+    let error = made.file.read_only_rows(sql, 10).unwrap_err();
+    clock.join().unwrap();
+    assert!(error.interrupted(), "{error}");
 }
 
 /// A long value of a query is found again by how it starts, text and bytes

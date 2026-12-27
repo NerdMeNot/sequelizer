@@ -140,6 +140,17 @@ fn a_statement_can_be_stopped_from_another_thread() {
     stop.join().unwrap();
     assert!(error.interrupted(), "{error:?}");
     assert_eq!(rows(&lake, "SELECT 1").fetch(0, 1).unwrap().rows(), 1);
+    // A question's read, beside the person's connection.
+    let canceller = lake.canceller();
+    let stop = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        canceller.cancel();
+    });
+    let slow = "SELECT count(*) FROM range(100000000000) a WHERE hash(a.range) = 1";
+    let error = lake.read_only_rows(slow, 1).unwrap_err();
+    stop.join().unwrap();
+    assert!(error.interrupted(), "{error:?}");
+    lake.read_only_rows("SELECT 1", 1).unwrap();
 }
 
 #[test]

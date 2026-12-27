@@ -4,6 +4,7 @@ description = "SQLite for Sequelizer: opening a file, its tables and rows, edits
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [dependencies]

@@ -20,6 +20,7 @@ use sequelizer_engine::{
 };
 
 use crate::catalog::json_column;
+use crate::import::STRICT;
 use crate::keys::{
     COLUMNS, POINTS, Points, TRIGGERS, column, constraints, count_values, listed, points,
     points_from, row_key, trigger,
@@ -31,7 +32,7 @@ use crate::plan::{Listed, listed_plan};
 use crate::rows::number as first_number;
 use crate::sql::{body, literal, name, plain_name, plain_table, same, whole_table, written};
 use crate::wire::garbled;
-use crate::{Error, MAIN, MySql, Result};
+use crate::{Error, MAIN, MySql, Result, refused};
 
 /// How long counting what a filter keeps may take before a guess does.
 const COUNTING: Duration = Duration::from_millis(200);
@@ -694,27 +695,61 @@ impl MySql {
         Ok((details, key))
     }
 
-    /// Runs edits together: all of them, or none.
+    /// Runs edits together: all of them, or none. In a session of their own,
+    /// set up as the one their rows were read in: what the person has set
+    /// in theirs (another time zone) would make a key's text another key.
     pub fn apply_edits(&self, statements: &[Statement]) -> Result<Applied> {
         if self.person.is_open() {
             return Ok(Applied::Refused(Refusal::InTransaction));
         }
-        self.person.run("START TRANSACTION")?;
+        if statements.len() > 1
+            && let Some(table) = statements.first().and_then(|first| first_named(&first.sql))
+            && self.keeps_at_once(&table)?
+        {
+            return Err(refused(format!(
+                "{table} is kept by a storage engine without transactions, so several changes \
+                 can't be made together or not at all. Commit them one at a time"
+            )));
+        }
+        let line = self.another()?;
+        line.run(STRICT)?;
+        line.run("START TRANSACTION")?;
         for (at, statement) in statements.iter().enumerate() {
-            let refused = match self.person.run(&statement.sql) {
+            let refused = match line.run(&statement.sql) {
                 Ok(done) if done.rows == 1 => continue,
                 Ok(_) => Refusal::Stale { statement: at },
                 Err(error) if error.lost() => return Err(error),
                 Err(error) => said(at, &error),
             };
-            self.person.run("ROLLBACK")?;
+            line.run("ROLLBACK")?;
             return Ok(Applied::Refused(refused));
         }
-        self.person.run("COMMIT")?;
+        line.run("COMMIT")?;
         Ok(Applied::Done {
             rows: u64::try_from(statements.len()).unwrap_or(u64::MAX),
         })
     }
+}
+
+/// The table a change written here is to: quoted where it needs to be.
+fn first_named(sql: &str) -> Option<String> {
+    let rest = ["UPDATE ", "DELETE FROM ", "INSERT INTO "]
+        .into_iter()
+        .find_map(|start| sql.strip_prefix(start))?;
+    let Some(rest) = rest.strip_prefix('`') else {
+        let plain = rest.split(|c: char| c.is_whitespace() || c == '(').next()?;
+        return Some(plain.to_owned());
+    };
+    let mut name = String::new();
+    let mut letters = rest.chars().peekable();
+    while let Some(letter) = letters.next() {
+        // Two are one, inside a name.
+        if letter == '`' && letters.next_if_eq(&'`').is_none() {
+            return Some(name);
+        }
+        name.push(letter);
+    }
+    None
 }
 
 /// What a table's page is made of, as read.

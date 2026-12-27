@@ -70,7 +70,7 @@ impl std::fmt::Debug for File {
 
 /// Stops what a connection is running, from any thread.
 #[derive(Clone)]
-pub struct Canceller(Arc<InterruptHandle>);
+pub struct Canceller(Box<[Arc<InterruptHandle>]>);
 
 impl std::fmt::Debug for Canceller {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -80,11 +80,13 @@ impl std::fmt::Debug for Canceller {
 
 impl Canceller {
     fn of(connection: &Connection) -> Self {
-        Self(Arc::new(connection.get_interrupt_handle()))
+        Self([Arc::new(connection.get_interrupt_handle())].into())
     }
 
     pub fn cancel(&self) {
-        self.0.interrupt();
+        for one in &self.0 {
+            one.interrupt();
+        }
     }
 }
 
@@ -150,10 +152,12 @@ impl Sqlite {
         Engine::Sqlite.capabilities(self.version())
     }
 
-    /// Stops the person's statement.
+    /// Stops what runs: the person's statement, or a read beside it (a
+    /// question's, a tile's).
     #[must_use]
     pub fn canceller(&self) -> Canceller {
-        Canceller::of(&self.source.person)
+        let of = |connection: &Connection| Arc::new(connection.get_interrupt_handle());
+        Canceller([of(&self.source.person), of(&self.source.side)].into())
     }
 
     /// Whether the person has a transaction open.

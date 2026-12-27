@@ -4,6 +4,7 @@ description = "DuckLake for Sequelizer: opening a lake with DuckDB, its rows, it
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [features]

@@ -245,7 +245,7 @@ impl AiLake {
     /// Stops what it runs, from any thread.
     #[must_use]
     pub fn canceller(&self) -> crate::Canceller {
-        crate::Canceller(self.lake.side.interrupt_handle())
+        self.lake.canceller()
     }
 
     /// Runs `work` where nothing can be changed: a lake's session is made

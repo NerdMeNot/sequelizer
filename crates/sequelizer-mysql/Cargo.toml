@@ -4,6 +4,7 @@ description = "MySQL and MariaDB for Sequelizer: their wire protocol, tables and
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [features]

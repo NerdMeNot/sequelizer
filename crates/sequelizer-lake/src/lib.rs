@@ -96,7 +96,7 @@ impl std::fmt::Debug for Lake {
 
 /// Stops what a lake is running, from any thread.
 #[derive(Clone)]
-pub struct Canceller(Arc<InterruptHandle>);
+pub struct Canceller(Box<[Arc<InterruptHandle>]>);
 
 impl std::fmt::Debug for Canceller {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -106,7 +106,9 @@ impl std::fmt::Debug for Canceller {
 
 impl Canceller {
     pub fn cancel(&self) {
-        self.0.interrupt();
+        for one in &self.0 {
+            one.interrupt();
+        }
     }
 }
 
@@ -295,10 +297,11 @@ impl Lake {
         }
     }
 
-    /// Stops the person's statement.
+    /// Stops what runs: the person's statement, or a read beside it (a
+    /// question's, a tile's).
     #[must_use]
     pub fn canceller(&self) -> Canceller {
-        Canceller(self.person.interrupt_handle())
+        Canceller([self.person.interrupt_handle(), self.side.interrupt_handle()].into())
     }
 
     /// The person's transaction as of their last statement.

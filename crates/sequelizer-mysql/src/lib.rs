@@ -435,10 +435,11 @@ impl MySql {
         self.engine.capabilities(self.version)
     }
 
-    /// Stops the person's statement.
+    /// Stops what runs: the person's statement, or a read beside it (a
+    /// question's, a tile's).
     #[must_use]
     pub fn canceller(&self) -> Canceller {
-        self.person.canceller()
+        self.person.canceller().and(self.side.canceller())
     }
 
     /// Becomes true once the person's connection has ended.

@@ -352,6 +352,62 @@ fn a_statement_is_stopped_and_the_transaction_stays() {
     );
 }
 
+/// A question's read is beside the person's own connection.
+#[test]
+fn a_read_beside_the_persons_is_stopped_too() {
+    let shop = Shop::with("CREATE TABLE t (id INT PRIMARY KEY)");
+    let canceller = shop.server.canceller();
+    let started = Instant::now();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(300));
+            canceller.cancel();
+        });
+        let read = shop.server.read_only_rows("SELECT sleep(20)", 10);
+        assert!(read.is_err_and(|error| error.interrupted()));
+    });
+    assert!(started.elapsed() < Duration::from_secs(5));
+    shop.server.read_only_rows("SELECT 1", 10).unwrap();
+}
+
+#[test]
+fn a_deadlock_ends_the_transaction_and_it_is_known() {
+    let shop = Shop::with(
+        "CREATE TABLE t (id INT PRIMARY KEY, n INT);
+         INSERT INTO t VALUES (1, 0), (2, 0)",
+    );
+    let other = connected(&shop.io, &options(&shop.name)).unwrap();
+    let has_begun = |server: &sequelizer_mysql::MySql, id: u8| {
+        server.run("BEGIN").map(drop).unwrap();
+        let change = format!("UPDATE t SET n = n + 1 WHERE id = {id}");
+        server.run(&change).map(drop).unwrap();
+    };
+    has_begun(&shop.server, 1);
+    has_begun(&other, 2);
+    // Each now waits on the other: the server ends one of the two.
+    let (mine, theirs) = std::thread::scope(|scope| {
+        let theirs = scope.spawn(|| {
+            let ran = other.run("UPDATE t SET n = 5 WHERE id = 1").map(drop);
+            (ran.is_ok(), other.transaction())
+        });
+        let ran = shop.server.run("UPDATE t SET n = 5 WHERE id = 2").map(drop);
+        let mine = (ran.is_ok(), shop.server.transaction());
+        if mine.0 {
+            shop.run("ROLLBACK");
+        }
+        (mine, theirs.join().unwrap())
+    });
+    assert_ne!(mine.0, theirs.0, "one of them is ended");
+    for (is_ok, transaction) in [mine, theirs] {
+        let stands = if is_ok {
+            Transaction::Open
+        } else {
+            Transaction::Idle
+        };
+        assert_eq!(transaction, stands);
+    }
+}
+
 #[test]
 fn a_procedure_and_other_statements_answer() {
     let shop = Shop::with(

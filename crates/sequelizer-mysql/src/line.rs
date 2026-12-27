@@ -143,7 +143,10 @@ impl Task {
                             Err(_) => break Cut::Held,
                         }
                     }
-                    Step::Failed(error) => return Err(told(error, limit)),
+                    Step::Failed(error) => {
+                        self.look_again().await?;
+                        return Err(told(error, limit));
+                    }
                 },
                 () = stopped.notified() => break Cut::Stopped,
                 () = at(until) => break Cut::TooLong,
@@ -197,13 +200,29 @@ impl Task {
         };
         if is_told {
             // A stop that came too late would end the next statement.
-            self.socket.ask(QUERY, "DO 0").await?;
-            let packet = self.socket.packet().await?;
-            if let Ok(Start::Done(done)) = start(&packet) {
-                self.open.send_replace(done.in_transaction);
-            }
+            self.settle().await?;
+        } else if failed.is_some() {
+            self.look_again().await?;
         }
         Ok(failed)
+    }
+
+    /// After a failure inside a transaction: a deadlock ends all of it, and
+    /// the server's error doesn't say so. Taken for open still, the next
+    /// change would be kept at once while its Roll back was offered.
+    async fn look_again(&mut self) -> Result<()> {
+        let is_open = *self.open.borrow();
+        if is_open { self.settle().await } else { Ok(()) }
+    }
+
+    /// Asks for nothing, to hear how the session stands.
+    async fn settle(&mut self) -> Result<()> {
+        self.socket.ask(QUERY, "DO 0").await?;
+        let packet = self.socket.packet().await?;
+        if let Ok(Start::Done(done)) = start(&packet) {
+            self.open.send_replace(done.in_transaction);
+        }
+        Ok(())
     }
 }
 
@@ -371,12 +390,20 @@ fn old_end(packet: &[u8]) -> Option<Done> {
 
 /// Stops what a connection runs, from any thread.
 #[derive(Debug, Clone)]
-pub struct Canceller(Arc<Notify>);
+pub struct Canceller(Box<[Arc<Notify>]>);
 
 impl Canceller {
     /// Nothing where nothing runs.
     pub fn cancel(&self) {
-        self.0.notify_waiters();
+        for stop in &self.0 {
+            stop.notify_waiters();
+        }
+    }
+
+    /// Stops what either runs.
+    #[must_use]
+    pub fn and(self, other: Self) -> Self {
+        Self(self.0.into_iter().chain(other.0).collect())
     }
 }
 
@@ -447,7 +474,7 @@ impl Line {
     }
 
     pub fn canceller(&self) -> Canceller {
-        Canceller(Arc::clone(&self.stop))
+        Canceller([Arc::clone(&self.stop)].into())
     }
 
     /// Whether a transaction is open in it.

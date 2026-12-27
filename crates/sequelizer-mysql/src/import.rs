@@ -27,7 +27,7 @@ const TOGETHER: usize = 1_000;
 const BYTES: usize = 1024 * 1024;
 
 /// Refuses what doesn't fit, and keeps a nought where one is given.
-const STRICT: &str = "SET SESSION sql_mode = \
+pub(crate) const STRICT: &str = "SET SESSION sql_mode = \
      'STRICT_ALL_TABLES,NO_ZERO_DATE,NO_ZERO_IN_DATE,NO_AUTO_VALUE_ON_ZERO'";
 
 /// The type a new table's column is made with, for what its values look

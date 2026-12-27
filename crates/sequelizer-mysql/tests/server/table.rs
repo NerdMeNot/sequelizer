@@ -442,6 +442,52 @@ fn edit(shop: &Shop, table: &str, make: impl FnOnce(&mut Edits)) -> Applied {
         .unwrap()
 }
 
+/// What the person has set in their session says nothing of the rows read
+/// beside it: a key's text there would be another row's here.
+#[test]
+fn an_edit_is_of_the_row_seen_whatever_the_session_is_set_to() {
+    let shop = Shop::with(
+        "CREATE TABLE seen (at TIMESTAMP NOT NULL PRIMARY KEY, n INT);
+         INSERT INTO seen VALUES ('2026-01-01 10:00:00', 1), ('2026-01-01 11:00:00', 2)",
+    );
+    let first = shop.rows("SELECT at FROM seen WHERE n = 1")[0][0].clone();
+    shop.run("SET time_zone = '-01:00'");
+    let key = first.unwrap();
+    let did = edit(&shop, "seen", |e| e.toggle_delete(&[key.as_str()]));
+    assert_eq!(did, Applied::Done { rows: 1 });
+    assert_eq!(shop.rows("SELECT n FROM seen")[0][0].as_deref(), Some("2"));
+}
+
+#[test]
+fn several_edits_are_refused_where_they_cant_be_taken_back() {
+    let shop = Shop::with(
+        "CREATE TABLE plain (id INT PRIMARY KEY, n INT) ENGINE = MyISAM;
+         INSERT INTO plain VALUES (1, 1), (2, 2)",
+    );
+    let row_key = key(&shop, "plain");
+    let mut edits = Edits::default();
+    edits.set(&["1"], "n", Some("1"), Some("7"));
+    let types = [("id", "int"), ("n", "int")];
+    let target = Target {
+        schema: "main",
+        table: "plain",
+        key: &row_key,
+        types: &types,
+    };
+    let one = statements(&target, &edits).unwrap();
+    edits.set(&["2"], "n", Some("not as it is"), Some("7"));
+    let two = statements(&target, &edits).unwrap();
+    assert!(shop.server.apply_edits(&two).is_err());
+    assert_eq!(
+        shop.rows("SELECT n FROM plain WHERE id = 1")[0][0].as_deref(),
+        Some("1")
+    );
+    assert_eq!(
+        shop.server.apply_edits(&one).unwrap(),
+        Applied::Done { rows: 1 }
+    );
+}
+
 #[test]
 fn edits_change_one_row_or_nothing() {
     let shop = Shop::with(MADE);

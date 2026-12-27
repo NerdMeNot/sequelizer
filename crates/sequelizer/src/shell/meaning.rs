@@ -500,6 +500,29 @@ impl Meaning {
         then: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
         cx: &Context<Self>,
     ) {
+        self.kept(
+            job,
+            move |meaning, kept, cx| match kept {
+                Ok(value) => then(meaning, value, cx),
+                Err(why) => meaning.failed = Some(why),
+            },
+            cx,
+        );
+    }
+
+    /// Why the last thing asked of it wasn't done.
+    #[cfg(test)]
+    pub(super) const fn failed(&self) -> Option<&SharedString> {
+        self.failed.as_ref()
+    }
+
+    /// [`Self::keep`], with `then` told why where it couldn't be.
+    fn kept<T: Send + 'static>(
+        &self,
+        job: impl FnOnce(&mut Store, &Place) -> Result<T, Error> + Send + 'static,
+        then: impl FnOnce(&mut Self, Result<T, SharedString>, &mut Context<Self>) + 'static,
+        cx: &Context<Self>,
+    ) {
         // The job's own copy of where.
         let place = self.place.clone();
         let keeping = cx.global::<Local>().ask(move |store| job(store, &place));
@@ -507,13 +530,11 @@ impl Meaning {
             let kept = keeping.await;
             meaning
                 .update(cx, |meaning, cx| {
-                    match kept {
-                        Some(Ok(value)) => then(meaning, value, cx),
-                        Some(Err(error)) => {
-                            meaning.failed = Some(format!("Not kept: {error}").into());
-                        }
-                        None => meaning.failed = Some(CLOSED.into()),
-                    }
+                    let kept = match kept {
+                        Some(kept) => kept.map_err(|error| format!("Not kept: {error}").into()),
+                        None => Err(CLOSED.into()),
+                    };
+                    then(meaning, kept, cx);
                     cx.notify();
                 })
                 .ok();

@@ -2518,6 +2518,33 @@ fn a_schemas_page_says_what_its_tables_are(cx: &mut TestAppContext) {
     });
 }
 
+/// Sequelizer's own file fails while a description is written: it ends and
+/// says why, and another can start.
+#[gpui::test]
+fn a_description_that_cant_be_kept_ends(cx: &mut TestAppContext) {
+    use super::meaning::Meaning;
+    use sequelizer_engine::AiAccess;
+
+    let (shell, _sent, cx) = shop_window("sqz_window_unkept", AiAccess::Read, cx);
+    let meaning = shell.read_with(cx, |s, _| s.meaning.as_ref().unwrap().view.clone());
+    until(cx, "a model to be known", |cx| {
+        meaning.read_with(cx, Meaning::can_describe)
+    });
+    meaning.update(cx, |meaning, cx| {
+        meaning.describe_new(vec![Name::new("sales", "refunds")], cx);
+        assert!(!meaning.can_describe(cx), "one at a time");
+        let fails = |_: &mut sequelizer_store::Store, _: &super::meaning::kept::Place| {
+            Err::<(), _>(sequelizer_store::Error::Unreadable("a test".into()))
+        };
+        meaning.step_on(fails, |_, (), _| panic!("it failed"), cx);
+    });
+    until(cx, "it to end", |cx| {
+        meaning.read_with(cx, Meaning::can_describe)
+    });
+    let failed = meaning.read_with(cx, |m, _| m.failed().cloned());
+    assert!(failed.unwrap().contains("Not kept"), "and it says why");
+}
+
 /// A query's rows say what their columns mean, whatever it calls them:
 /// pressed, a header has a card, with the way to change it; a computed
 /// column has none.

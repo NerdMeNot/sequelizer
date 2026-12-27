@@ -3790,8 +3790,6 @@ impl Shell {
 
     // ---- Running ----
 
-    /// Runs the statements at `ranges` in the tab's editor, one after
-    /// another, each into a result of its own.
     /// Asks for the plan of the statement at `range` in tab `number`'s
     /// editor and shows the Plan tab. Asking closes the connection's open
     /// result, as running another statement would.
@@ -3835,6 +3833,8 @@ impl Shell {
         cx.notify();
     }
 
+    /// Runs the statements at `ranges` in the tab's editor, one after
+    /// another, each into a result of its own.
     fn run(
         &mut self,
         number: u32,

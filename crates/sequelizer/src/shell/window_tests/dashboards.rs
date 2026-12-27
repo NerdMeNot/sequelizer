@@ -2,6 +2,7 @@
 //! hand, filtered together, and reached from a question and an answer.
 
 use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
+use sequelizer_context::Name;
 
 use super::{asks, click, open, shop_converse, until, wait};
 use crate::io::Io;
@@ -567,9 +568,15 @@ fn a_tile_filters_the_others_and_is_looked_into(cx: &mut TestAppContext) {
     });
     let rows = |of: &[(u32, usize)], id| of.iter().find(|(tile, _)| *tile == id).unwrap().1;
     let before = read(&view, 2, cx);
+    // Only a column known to be a table's own is offered as a filter.
+    until(cx, "the tables to be known", |cx| {
+        let refunds = Name::new("sales", "refunds");
+        shell.read_with(cx, |s, _| s.source.catalog.get(&refunds).is_some())
+    });
 
     click("mark-0-0", cx);
     click("offer-0-0", cx);
+    let at_once = view.read_with(cx, |view, _| view.reads().is_some());
     // The rows it had stay until the filtered ones are in.
     let started = std::time::Instant::now();
     let after = loop {
@@ -583,7 +590,7 @@ fn a_tile_filters_the_others_and_is_looked_into(cx: &mut TestAppContext) {
     };
     assert!(
         rows(&after, 2) > 0 && rows(&after, 2) < rows(&before, 2),
-        "{before:?} {after:?}"
+        "{before:?} {after:?}, answered already: {at_once}"
     );
     assert_eq!(rows(&after, 1), rows(&before, 1));
 

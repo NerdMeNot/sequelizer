@@ -14,8 +14,10 @@ use sequelizer_context::atlas::probes;
 use sequelizer_context::facts::{self, Ask, Facts, Field, WholeFrom};
 use sequelizer_context::meaning::{ColumnLine, settle};
 use sequelizer_context::{Catalog, Name, Table, atlas};
+use sequelizer_store::{Error, Store};
 
 use super::data::{self, Says, Written};
+use super::kept::Place;
 use super::{CLOSED, Known, Meaning};
 use crate::local::Local;
 use crate::shell::assistant::Assistant;
@@ -197,7 +199,7 @@ impl Meaning {
             last: None,
             workers: Vec::new(),
         });
-        self.keep(
+        self.step_on(
             move |store, place| data::queries(store, place, &catalog, values),
             |meaning, (queries, statements), cx| {
                 if let Some(run) = &mut meaning.run {
@@ -210,6 +212,36 @@ impl Meaning {
             cx,
         );
         cx.notify();
+    }
+
+    /// Runs `job` on the store's thread for the run under way, then `then`,
+    /// unless that run is over. Where it fails the run ends, and says so:
+    /// left standing, it would keep any other from starting.
+    pub(in crate::shell) fn step_on<T: Send + 'static>(
+        &self,
+        job: impl FnOnce(&mut Store, &Place) -> Result<T, Error> + Send + 'static,
+        then: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+        cx: &Context<Self>,
+    ) {
+        let Some(id) = self.run.as_ref().map(|run| run.id) else {
+            return;
+        };
+        self.kept(
+            job,
+            move |meaning, kept, cx| {
+                if meaning.run.as_ref().is_none_or(|run| run.id != id) {
+                    return;
+                }
+                match kept {
+                    Ok(value) => then(meaning, value, cx),
+                    Err(why) => {
+                        meaning.end(cx);
+                        meaning.failed = Some(why);
+                    }
+                }
+            },
+            cx,
+        );
     }
 
     /// Ends the run, keeping what is done: every table is in, or Stop was
@@ -343,7 +375,7 @@ impl Meaning {
     }
 
     /// A job's own copy of where the facts are kept.
-    pub(super) fn place(&self) -> super::kept::Place {
+    pub(super) fn place(&self) -> Place {
         self.place.clone()
     }
 
@@ -414,7 +446,7 @@ impl Meaning {
         }
         run.step = Step::Whole;
         let catalog = Arc::clone(&run.catalog);
-        self.keep(
+        self.step_on(
             move |store, place| data::read(store, place, Some(catalog)),
             |meaning, known, cx| {
                 meaning.known = Some(known);
@@ -449,7 +481,7 @@ impl Meaning {
                             .map_err(|error| Trouble::new("The model's answer couldn't be read", error.to_string()))
                     });
                     match read {
-                        Ok((whole, text)) => meaning.keep(
+                        Ok((whole, text)) => meaning.step_on(
                             move |store, place| {
                                 data::keep_whole(store, place, &whole, &Says::Ai(model, text))
                             },

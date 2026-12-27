@@ -77,6 +77,8 @@ pub enum Error {
         "the local store was written by a newer Sequelizer (schema {found}; this build knows {known})"
     )]
     TooNew { found: i64, known: i64 },
+    #[error("the local store couldn't be copied before it is upgraded: {0}")]
+    Copy(Box<str>),
     #[error("the local store holds a value this build cannot read: {0}")]
     Unreadable(Box<str>),
     #[error("a connection named {0:?} is already saved")]
@@ -335,6 +337,16 @@ pub struct Store {
     db: Connection,
 }
 
+/// How a bastion's key is written in its column; an agent's is nothing.
+fn key_said(key: &SshKey) -> Option<String> {
+    match key {
+        SshKey::Agent => None,
+        SshKey::File(path) => Some(path.to_string()),
+        SshKey::Kept(name) => Some(format!("{KEPT_KEY}{name}")),
+        SshKey::Password => Some(PASSWORD_KEY.to_owned()),
+    }
+}
+
 impl Store {
     /// Opens (or creates) the store at `path` and brings its schema up to date.
     pub fn open(path: &Path) -> Result<Self> {
@@ -352,13 +364,23 @@ impl Store {
 
     fn prepare(mut db: Connection) -> Result<Self> {
         // A 2 MiB page cache at most (negative = KiB), so the store's memory
-        // stays small however large the file grows.
+        // stays small however large the file grows. Each change is on the
+        // disk before it counts as kept, and the file itself is only written
+        // to once the disk says it has what it is written from: a power cut
+        // loses nothing kept and breaks nothing. Changes come at a person's
+        // pace, so waiting for the disk costs nothing anybody feels.
         db.execute_batch(
             "PRAGMA cache_size = -2048;
              PRAGMA foreign_keys = ON;
-             PRAGMA synchronous = NORMAL;
+             PRAGMA synchronous = FULL;
+             PRAGMA fullfsync = ON;
+             PRAGMA checkpoint_fullfsync = ON;
              PRAGMA busy_timeout = 2000;",
         )?;
+        // One that reads and then writes takes the file as it begins: begun as
+        // a reader it would be refused at once, not wait, where another
+        // copy of the app wrote meanwhile.
+        db.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
         schema::migrate(&mut db)?;
         Ok(Self { db })
     }
@@ -498,9 +520,6 @@ impl Store {
         .collect()
     }
 
-    /// Replaces the cached catalog of `scope`. `fingerprint` identifies the
-    /// catalog version it was read from, so a later connect can tell whether
-    /// it changed without reading it all again.
     /// Saves a connection: a new one when `id` is `None`, else replaces
     /// the settings of `id`. Returns its id. Names are unique.
     pub fn save_connection(
@@ -528,23 +547,18 @@ impl Store {
         } = *settings;
         let tx = self.db.transaction()?;
         let group = group::place(&tx, joining)?;
-        let before: Option<i64> = match id {
+        let before: Option<(i64, String)> = match id {
             Some(id) => tx
                 .query_row(
-                    "SELECT group_id FROM saved_connection WHERE id = ?1",
+                    "SELECT group_id, name FROM saved_connection WHERE id = ?1",
                     [id],
-                    |row| row.get(0),
+                    |row| Ok((row.get(0)?, row.get(1)?)),
                 )
-                .ok(),
+                .optional()?,
             None => None,
         };
         let route = way.and_then(Way::bastion);
-        let key = route.and_then(|route| match &route.key {
-            SshKey::Agent => None,
-            SshKey::File(path) => Some(path.to_string()),
-            SshKey::Kept(name) => Some(format!("{KEPT_KEY}{name}")),
-            SshKey::Password => Some(PASSWORD_KEY.to_owned()),
-        });
+        let key = route.and_then(|route| key_said(&route.key));
         let values = params![
             name,
             engine.key(),
@@ -570,12 +584,13 @@ impl Store {
         let saved = match id {
             None => tx
                 .execute(
-                    // ?14, the id, is NULL here: SQLite picks one.
+                    // ?14, the id, is NULL here: the next never given.
                     "INSERT INTO saved_connection
                      (id, name, engine, host, port, database, login, tls, environment_id, ai_access,
                       ssh_host, ssh_port, ssh_user, ssh_key, group_id, replica, password_from,
                       file, ssh_jump, way, created_at)
-                     VALUES (?14, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?15, ?16,
+                     VALUES (ifnull(?14, (SELECT id + 1 FROM last_id WHERE of = 'saved_connection')),
+                             ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?15, ?16,
                              ?17, ?18, ?19, ?20, unixepoch())",
                     values,
                 )
@@ -602,8 +617,11 @@ impl Store {
             connection_ai::start_new(&tx, saved, environment)?;
         }
         group::forget_empty(&tx)?;
-        if let Some(before) = before {
+        if let Some((before, called)) = before {
             group::carry_knowledge(&tx, before, group)?;
+            if *called != *name {
+                carry_name(&tx, &called, name)?;
+            }
         }
         tx.commit()?;
         Ok(saved)
@@ -1369,7 +1387,39 @@ const KEEP_READINGS: Duration = Duration::from_hours(35 * 24);
 /// Growth is measured against the earliest reading this recent.
 const BASELINE_WITHIN: Duration = Duration::from_hours(8 * 24);
 
-/// Seconds since 1970; a time before it (a clock gone wrong) as 0.
+/// What is kept under a connection's name goes with it as it is renamed:
+/// its history, saved SQL, conversations, pins and what was read of its
+/// structure. The audit log says what a connection was called at the time.
+fn carry_name(tx: &rusqlite::Transaction<'_>, from: &str, to: &str) -> Result<()> {
+    // A table's columns and references point at it: checked at the commit.
+    tx.execute_batch("PRAGMA defer_foreign_keys = ON")?;
+    for kept in [
+        "history",
+        "saved_sql",
+        "thread",
+        "pinned",
+        "recent_object",
+        "reading",
+        "structure_change",
+        "value_column",
+        "value_word",
+        "ctx_meta",
+        "ctx_table",
+        "ctx_column",
+        "ctx_reference",
+    ] {
+        // Left there by one forgotten that had this name before.
+        if kept.starts_with("ctx_") {
+            tx.execute(&format!("DELETE FROM {kept} WHERE connection = ?1"), [to])?;
+        }
+        tx.execute(
+            &format!("UPDATE OR IGNORE {kept} SET connection = ?2 WHERE connection = ?1"),
+            params![from, to],
+        )?;
+    }
+    Ok(())
+}
+
 /// Appends `entry` to the audit log through `db`: the store's connection,
 /// or a transaction on it, so a change and its entry land together.
 fn insert_audit(db: &Connection, entry: &Audit<'_>) -> Result<i64> {
@@ -1390,6 +1440,7 @@ fn insert_audit(db: &Connection, entry: &Audit<'_>) -> Result<i64> {
     Ok(db.last_insert_rowid())
 }
 
+/// Seconds since 1970; a time before it (a clock gone wrong) as 0.
 fn seconds(at: SystemTime) -> i64 {
     at.duration_since(UNIX_EPOCH)
         .ok()

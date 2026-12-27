@@ -253,7 +253,8 @@ pub(crate) fn place(tx: &Transaction<'_>, joining: Joining<'_>) -> Result<i64> {
                 return Err(Error::Unreadable("a database without a name".into()));
             }
             tx.execute(
-                "INSERT INTO database_group (name, created_at) VALUES (?1, unixepoch())",
+                "INSERT INTO database_group (id, name, created_at)
+                 VALUES ((SELECT id + 1 FROM last_id WHERE of = 'database_group'), ?1, unixepoch())",
                 [name],
             )?;
             Ok(tx.last_insert_rowid())
@@ -262,9 +263,9 @@ pub(crate) fn place(tx: &Transaction<'_>, joining: Joining<'_>) -> Result<i64> {
 }
 
 /// When database `from` is gone (its last connection joined `to`), what
-/// was known about it goes with it: every version, and its proposals
-/// where `to` has none waiting. Its questions, dashboards and
-/// events go too.
+/// was known about it goes with it: every version, whose each line is, what
+/// was said to hold on one environment only, and its proposals where `to`
+/// has none waiting. Its questions, dashboards and events go too.
 pub(crate) fn carry_knowledge(tx: &Transaction<'_>, from: i64, to: i64) -> Result<()> {
     let gone: bool = tx.query_row(
         "SELECT NOT EXISTS (SELECT 1 FROM database_group WHERE id = ?1)",
@@ -285,15 +286,30 @@ pub(crate) fn carry_knowledge(tx: &Transaction<'_>, from: i64, to: i64) -> Resul
         "UPDATE knowledge SET connection = ?2 WHERE connection = ?1 AND database = ''",
         params![from, to],
     )?;
-    tx.execute(
-        "UPDATE OR IGNORE knowledge_proposal SET connection = ?2
-         WHERE connection = ?1 AND database = ''",
-        params![from, to],
-    )?;
-    tx.execute(
-        "DELETE FROM knowledge_proposal WHERE connection = ?1 AND database = ''",
-        [from],
-    )?;
+    // One of each a line, a table or a word: where `to` has one, it stays.
+    for one in [
+        "knowledge_proposal",
+        "atlas_mark",
+        "atlas_check",
+        "atlas_guess",
+        "atlas_reading",
+        "fit_choice",
+        "column_stat",
+        "value_column",
+        "value_word",
+        "verified_query",
+    ] {
+        tx.execute(
+            &format!(
+                "UPDATE OR IGNORE {one} SET connection = ?2 WHERE connection = ?1 AND database = ''"
+            ),
+            params![from, to],
+        )?;
+        tx.execute(
+            &format!("DELETE FROM {one} WHERE connection = ?1 AND database = ''"),
+            [&from],
+        )?;
+    }
     Ok(())
 }
 

@@ -436,6 +436,81 @@ fn connections_are_saved_edited_listed_by_use_and_forgotten() {
 }
 
 #[test]
+fn an_id_is_never_given_twice_so_nothing_is_inherited() {
+    let mut store = Store::open_in_memory().unwrap();
+    let first = store.save_connection(None, &settings("orders")).unwrap();
+    let database = store.connections().unwrap()[0].group.id;
+    let key = database_key(database);
+    let scope = Scope {
+        connection: &key,
+        database: "",
+    };
+    let event = sequelizer_store::Event {
+        id: 0,
+        from: "2026-10-04".into(),
+        last: "2026-10-04".into(),
+        words: "Prices went up".into(),
+    };
+    store.keep_event(scope, &event).unwrap();
+    store.forget_connection(first).unwrap();
+
+    let next = store.save_connection(None, &settings("billing")).unwrap();
+    let saved = store.connections().unwrap();
+    assert_ne!(next, first);
+    assert_ne!(saved[0].group.id, database);
+}
+
+#[test]
+fn what_is_kept_goes_with_a_connection_as_it_is_renamed() {
+    let mut store = Store::open_in_memory().unwrap();
+    let id = store.save_connection(None, &settings("old")).unwrap();
+    let was = Scope {
+        connection: "old",
+        database: "orders",
+    };
+    let now = Scope {
+        connection: "new",
+        ..was
+    };
+    store.record(&ran(was, "select 1")).unwrap();
+    store.save_sql(was, "monthly", "select 2").unwrap();
+    store.save_catalog(was, "print", &catalog()).unwrap();
+    store.save_connection(Some(id), &settings("new")).unwrap();
+    assert_eq!(store.history_count(now).unwrap(), 1);
+    assert_eq!(store.history_count(was).unwrap(), 0);
+    assert_eq!(store.saved_sql(now).unwrap().len(), 1);
+    assert!(store.cached_tables(now).unwrap().is_some());
+}
+
+#[test]
+fn every_sections_entry_is_kept_in_the_audit_log() {
+    let store = Store::open_in_memory().unwrap();
+    let all = [
+        Surface::Work,
+        Surface::Converse,
+        Surface::Questions,
+        Surface::Dashboards,
+        Surface::Monitor,
+        Surface::Lake,
+        Surface::Optimise,
+    ];
+    for surface in all {
+        store
+            .audit(&Audit {
+                scope: PROD,
+                actor: Actor::Person,
+                surface,
+                sql: "select 1",
+                question: None,
+                approved_by: None,
+                outcome: "ok",
+            })
+            .unwrap();
+    }
+    assert_eq!(store.audit_log(PROD, 10).unwrap().len(), all.len());
+}
+
+#[test]
 fn a_bastion_is_saved_with_its_key_and_can_be_taken_away() {
     let mut store = Store::open_in_memory().unwrap();
     let agent = Way::Bastion(Route::new("bastion.example.com", "deploy"));

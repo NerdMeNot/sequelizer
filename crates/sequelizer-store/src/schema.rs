@@ -4,7 +4,7 @@
 //! records how far a file has come. A file from a newer build is refused
 //! rather than guessed at.
 
-use rusqlite::Connection;
+use rusqlite::{Connection, TransactionBehavior};
 
 use crate::{Error, Result};
 
@@ -981,10 +981,57 @@ const MIGRATIONS: &[&str] = &[
     "
     ALTER TABLE saved_connection ADD COLUMN way TEXT;
     ",
+    // The audit log takes every section's entries: it knew two of them and
+    // refused the others. And an id once given is never given again, so a
+    // new connection or database can't come into what a forgotten one left.
+    "
+    CREATE TABLE audit_all (
+        id          INTEGER PRIMARY KEY,
+        at          INTEGER NOT NULL DEFAULT (unixepoch()),
+        connection  TEXT    NOT NULL,
+        database    TEXT    NOT NULL,
+        actor       TEXT    NOT NULL CHECK (actor IN ('person', 'ai')),
+        surface     TEXT    NOT NULL,
+        sql         TEXT    NOT NULL,
+        question    TEXT,
+        approved_by TEXT,
+        outcome     TEXT    NOT NULL
+    );
+    INSERT INTO audit_all SELECT id, at, connection, database, actor, surface, sql, question,
+                                 approved_by, outcome FROM audit;
+    DROP TABLE audit;
+    ALTER TABLE audit_all RENAME TO audit;
+    CREATE INDEX audit_newest ON audit (connection, database, at DESC);
+    CREATE TRIGGER audit_no_update BEFORE UPDATE ON audit BEGIN
+        SELECT RAISE(ABORT, 'the audit log is append-only');
+    END;
+    CREATE TRIGGER audit_no_delete BEFORE DELETE ON audit BEGIN
+        SELECT RAISE(ABORT, 'the audit log is append-only');
+    END;
+
+    CREATE TABLE last_id (of TEXT PRIMARY KEY, id INTEGER NOT NULL) WITHOUT ROWID;
+    INSERT INTO last_id SELECT 'saved_connection', ifnull(max(id), 0) FROM saved_connection;
+    INSERT INTO last_id SELECT 'database_group', ifnull(max(id), 0) FROM (
+        SELECT id FROM database_group
+        UNION ALL SELECT CAST(substr(connection, 10) AS INTEGER) FROM (
+            SELECT connection FROM knowledge UNION SELECT connection FROM question
+            UNION SELECT connection FROM dashboard UNION SELECT connection FROM event
+        ) WHERE connection LIKE 'database:%'
+    );
+    CREATE TRIGGER saved_connection_id AFTER INSERT ON saved_connection BEGIN
+        UPDATE last_id SET id = max(id, new.id) WHERE of = 'saved_connection';
+    END;
+    CREATE TRIGGER database_group_id AFTER INSERT ON database_group BEGIN
+        UPDATE last_id SET id = max(id, new.id) WHERE of = 'database_group';
+    END;
+    ",
 ];
 
-/// Brings `db` up to the newest schema this build knows. Each step is one
-/// transaction: a failure leaves the file at the last version that finished.
+/// Brings `db` up to the newest schema this build knows. A file with
+/// anything in it is copied beside itself first ([`copy_before`]). Each step
+/// is one transaction: a failure leaves the file at the last version that
+/// finished. Two copies of the app may start at once after an upgrade: each
+/// step holds the file while it looks at how far it has come.
 pub fn migrate(db: &mut Connection) -> Result<()> {
     let known = i64::try_from(MIGRATIONS.len())
         .map_err(|_| Error::Unreadable("too many migrations".into()))?;
@@ -992,12 +1039,20 @@ pub fn migrate(db: &mut Connection) -> Result<()> {
     if found > known {
         return Err(Error::TooNew { found, known });
     }
+    if found > 0 && found < known {
+        copy_before(db, found)?;
+    }
     MIGRATIONS
         .iter()
         .zip(1_i64..)
         .filter(|&(_, version)| version > found)
         .try_for_each(|(sql, version)| {
-            let tx = db.transaction()?;
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let now: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+            if now >= version {
+                // Another copy of the app did this one meanwhile.
+                return Ok(());
+            }
             tx.execute_batch(sql)?;
             tx.pragma_update(None, "user_version", version)?;
             tx.commit()?;
@@ -1005,11 +1060,73 @@ pub fn migrate(db: &mut Connection) -> Result<()> {
         })
 }
 
+/// Copies the file as it is to `<file>.before-upgrade`, in place of the copy
+/// from the upgrade before, so there is a way back from a step gone wrong or
+/// to the build before. Written whole under another name first. A store in
+/// memory has no file and no copy.
+fn copy_before(db: &Connection, version: i64) -> Result<()> {
+    let Some(path) = db.path().filter(|path| !path.is_empty()) else {
+        return Ok(());
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos());
+    let making = format!("{path}.upgrade-{version}-{}-{now}", std::process::id());
+    db.execute("VACUUM INTO ?1", [&making])?;
+    std::fs::rename(&making, format!("{path}.before-upgrade"))
+        .map_err(|error| Error::Copy(error.to_string().into()))
+}
+
 #[cfg(test)]
 mod tests {
     use rusqlite::Connection;
 
     use super::{MIGRATIONS, migrate};
+
+    #[test]
+    fn a_file_is_copied_before_it_is_upgraded_and_only_then() {
+        let folder = std::env::temp_dir().join(format!("sequelizer-schema-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("store.db");
+        let copy = folder.join("store.db.before-upgrade");
+        let last = MIGRATIONS.len() - 1;
+        let mut db = Connection::open(&path).unwrap();
+        for step in &MIGRATIONS[..last] {
+            db.execute_batch(step).unwrap();
+        }
+        db.pragma_update(None, "user_version", i64::try_from(last).unwrap())
+            .unwrap();
+        db.execute_batch(
+            "INSERT INTO history (connection, database, sql, actor, duration_ms, ran_at)
+             VALUES ('c', 'd', 'select 1', 'person', 1, 1)",
+        )
+        .unwrap();
+        // Another copy of the app upgrades it at the same moment.
+        let mut other = Connection::open(&path).unwrap();
+        other
+            .busy_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+        let racing = std::thread::spawn(move || migrate(&mut other));
+        migrate(&mut db).unwrap();
+        racing.join().unwrap().unwrap();
+
+        let before = Connection::open(&copy).unwrap();
+        let (version, kept): (i64, i64) = before
+            .query_row(
+                "SELECT (SELECT user_version FROM pragma_user_version), (SELECT count(*) FROM history)",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert!(version >= i64::try_from(last).unwrap());
+        assert_eq!(kept, 1);
+        std::fs::remove_file(&copy).unwrap();
+        // Up to date already: nothing to copy.
+        migrate(&mut db).unwrap();
+        assert!(!copy.exists());
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
 
     #[test]
     fn notes_become_each_tables_first_knowledge_in_order() {

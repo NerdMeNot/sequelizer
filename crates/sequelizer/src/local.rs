@@ -174,7 +174,7 @@ fn open(path: Option<&Path>) -> Result<(Store, Option<std::fs::File>), Trouble> 
 /// files beside it the same rights.
 fn only_mine(path: &Path) {
     #[cfg(unix)]
-    for end in ["", "-wal", "-shm"] {
+    for end in ["", "-wal", "-shm", ".before-upgrade"] {
         use std::os::unix::fs::PermissionsExt as _;
         let mut file = path.as_os_str().to_owned();
         file.push(end);

@@ -1072,6 +1072,14 @@ fn copy_before(db: &Connection, version: i64) -> Result<()> {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_nanos());
     let making = format!("{path}.upgrade-{version}-{}-{now}", std::process::id());
+    // Made first, empty, so it is never anyone else's to read.
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options
+        .open(&making)
+        .map_err(|error| Error::Copy(error.to_string().into()))?;
     db.execute("VACUUM INTO ?1", [&making])?;
     std::fs::rename(&making, format!("{path}.before-upgrade"))
         .map_err(|error| Error::Copy(error.to_string().into()))
@@ -1111,6 +1119,12 @@ mod tests {
         migrate(&mut db).unwrap();
         racing.join().unwrap().unwrap();
 
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let rights = std::fs::metadata(&copy).unwrap().permissions().mode();
+            assert_eq!(rights & 0o777, 0o600, "what was run is nobody else's");
+        }
         let before = Connection::open(&copy).unwrap();
         let (version, kept): (i64, i64) = before
             .query_row(

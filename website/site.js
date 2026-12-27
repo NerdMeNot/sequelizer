@@ -79,7 +79,12 @@
   all('[data-clip]').forEach(clip => {
     const video = $('video', clip), button = $('[data-clip-play]', clip);
     let paused = matchMedia('(prefers-reduced-motion: reduce)').matches, seen = false;
-    const go = () => { if (seen && !paused) video.play().catch(() => {}); else video.pause(); };
+    // Fetched whole: Safari plays from an address only where the server sends
+    // parts of a file, and Cloudflare Pages doesn't. Opened as a file, it can't
+    // be fetched and plays from where it is.
+    let whole;
+    const ready = () => whole ??= fetch(video.src).then(got => got.ok ? got.blob() : Promise.reject()).then(clip => { video.src = URL.createObjectURL(clip); }).catch(() => {});
+    const go = async () => { if (seen && !paused) { await ready(); if (seen && !paused) video.play().catch(() => {}); } else video.pause(); };
     video.onplay = video.onpause = () => { button.textContent = video.paused ? 'Play' : 'Pause'; };
     button.onclick = () => { paused = !video.paused; seen = true; go(); };
     new IntersectionObserver(([it]) => { seen = it.isIntersecting; go(); }, { threshold: .35 }).observe(clip);

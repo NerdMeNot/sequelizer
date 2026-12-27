@@ -4,6 +4,9 @@
 #
 #   scripts/bundle.sh [<binary>]
 #
+# SEQUELIZER_SIGN_ID ("Developer ID Application: … (TEAMID)") signs it for
+# other Macs, as scripts/release.sh asks; without it, for this Mac alone.
+#
 # The icon is drawn from assets/brand: the striped swift, and the solid one
 # at the sizes where its bars would run together.
 set -eu
@@ -49,13 +52,21 @@ cat >"$new/Info.plist" <<PLIST
     <key>CFBundleShortVersionString</key><string>$version</string>
     <key>CFBundleVersion</key><string>$version</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
+    <key>LSMinimumSystemVersion</key><string>13.0</string>
     <key>NSHighResolutionCapable</key><true/>
+    <key>NSLocalNetworkUsageDescription</key><string>To connect to databases on your own network.</string>
 </dict>
 </plist>
 PLIST
 plutil -lint "$new/Info.plist" >/dev/null
-# For this Mac alone: a build for others is signed with a Team ID.
-codesign --force --sign - "$work/Sequelizer.app"
+# The hardened runtime either way, so what it forbids is met here and not
+# first on someone else's Mac. It needs no exceptions: DuckDB and its
+# extensions are linked in, and nothing is loaded or compiled as it runs.
+if [ -n "${SEQUELIZER_SIGN_ID:-}" ]; then
+    codesign --force --options runtime --timestamp --sign "$SEQUELIZER_SIGN_ID" "$work/Sequelizer.app"
+else
+    codesign --force --options runtime --sign - "$work/Sequelizer.app"
+fi
 
 # Only ever what this script made before.
 rm -rf "$app"

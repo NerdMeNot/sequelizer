@@ -128,6 +128,7 @@ xcrun ld -r -arch "$arch" -platform_version macos 11.0 "$(xcrun --sdk macosx --s
     -exported_symbols_list "$build/exported" -o "$build/duckdb.o" "$build/loader.o" "$build/autoregister.o" \
     -force_load "$(find "$build" -name libduckdb_static.a)" -filelist "$build/archives"
 rm -f "$out/libduckdb_static.a"
+python3 -I "$root/scripts/duckdb_paths.py" "$build/duckdb.o"
 xcrun libtool -static -o "$out/libduckdb_static.a" "$build/duckdb.o"
 cp "$src/duckdb/src/include/duckdb.h" "$out/"
 echo "$stamp" > "$out/version"

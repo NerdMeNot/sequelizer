@@ -683,6 +683,16 @@ impl Dashboards {
         self.editing()
     }
 
+    /// The dashboard being changed that isn't kept, in a line.
+    pub(super) fn unfinished(&self) -> Option<String> {
+        let open = self.open.as_ref()?;
+        let edit = open.edit.as_ref()?;
+        (open.id.is_none() || edit.differs(&open.board)).then(|| {
+            let name = &open.board.name;
+            format!("The changes to the dashboard \u{201c}{name}\u{201d} aren\u{2019}t kept.")
+        })
+    }
+
     /// One is being changed: leaving it takes Done or Discard.
     pub(super) fn editing(&self) -> bool {
         self.open.as_ref().is_some_and(|open| open.edit.is_some())
@@ -912,9 +922,14 @@ impl Dashboards {
         for (tile, answer) in unasked {
             open.answered(tile, None, answer);
         }
-        let superseded = open.reading.is_some() && !wanted.is_empty();
+        // The last filter picked is the one that counts: what is being read
+        // now was asked for before it.
+        let superseded = open.reading.take().is_some();
+        if superseded {
+            self.reader.update(cx, |reader, cx| reader.stop(cx));
+        }
         if wanted.is_empty() {
-            // One reading goes on: it was asked for by the same tiles.
+            open.awaited.clear();
             cx.notify();
             return;
         }
@@ -925,10 +940,6 @@ impl Dashboards {
             .flat_map(|(_, tiles)| tiles)
             .copied()
             .collect();
-        if superseded {
-            // The last filter picked is the one that counts.
-            self.reader.update(cx, |reader, cx| reader.stop(cx));
-        }
         open.reading = Some(cx.spawn(async move |view, cx| {
             for (asked, tiles) in wanted {
                 let read = match answer_of(&reader, &asked.0, asked.1.as_deref(), MOST, cx).await {

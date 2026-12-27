@@ -1,4 +1,4 @@
-//! Sequelizer: a native PostgreSQL client. macOS first.
+//! Sequelizer: a native database client. macOS first.
 
 mod ai;
 mod ai_reader;
@@ -12,6 +12,7 @@ mod editor;
 mod field;
 mod frame;
 mod grid;
+mod help;
 mod io;
 mod licences;
 mod local;
@@ -53,6 +54,8 @@ actions!(
         Zoom,
         ShowShortcuts,
         ShowLicences,
+        ReportProblem,
+        CheckForUpdates,
         ShowSettings,
         CycleWindows
     ]
@@ -75,6 +78,7 @@ pub struct Listed {
 
 fn main() {
     let launched = std::time::Instant::now();
+    help::note_crashes();
     gpui_platform::application()
         .with_assets(assets::Assets)
         .run(move |cx: &mut App| {
@@ -110,6 +114,7 @@ fn start(cx: &mut App, launched: std::time::Instant) -> anyhow::Result<()> {
     cx.set_global(io::Io::start()?);
     // Sequelizer's own file, opened on its own thread.
     cx.set_global(local::Local::start(local::default_path())?);
+    local::watch(cx);
     ai_switch::start(cx);
     end_well(cx);
     assets::load_fonts(cx)?;
@@ -379,11 +384,13 @@ fn bind_app(cx: &mut App) {
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
     cx.on_action(|_: &NewConnection, cx| launch(Ask::New(None), cx));
     cx.on_action(|_: &ShowConnections, cx| launch(Ask::List, cx));
-    cx.on_action(|_: &CloseWindow, cx| with_window(cx, Window::remove_window));
+    cx.on_action(|_: &CloseWindow, cx| windows::close_front(cx));
     cx.on_action(|_: &Minimize, cx| with_window(cx, |window| window.minimize_window()));
     cx.on_action(|_: &Zoom, cx| with_window(cx, |window| window.zoom_window()));
     cx.on_action(|_: &ShowShortcuts, cx| windows::show_settings(settings::Page::Shortcuts, cx));
     cx.on_action(|_: &ShowLicences, cx| windows::show_settings(settings::Page::Licences, cx));
+    cx.on_action(|_: &ReportProblem, cx| help::report(cx));
+    cx.on_action(|_: &CheckForUpdates, cx| help::updates(cx));
     cx.on_action(|ShowWindow(id): &ShowWindow, cx| windows::bring(*id, cx));
     cx.on_action(|_: &CycleWindows, cx| windows::cycle(cx));
     cx.on_action(|_: &ShowSettings, cx| {
@@ -514,6 +521,7 @@ pub fn menus(open: &[Listed], ai: bool) -> Vec<Menu> {
                 MenuItem::action("Save to a File…", shell::SaveToFile),
                 MenuItem::separator(),
                 MenuItem::action("Close Tab", shell::CloseTab),
+                MenuItem::action("Reopen Closed Tab", shell::ReopenTab),
                 MenuItem::action("Close Window", CloseWindow),
             ])
             .collect(),
@@ -557,13 +565,16 @@ pub fn menus(open: &[Listed], ai: bool) -> Vec<Menu> {
             items: vec![
                 MenuItem::action("Keyboard Shortcuts", ShowShortcuts),
                 MenuItem::action("Licences", ShowLicences),
+                MenuItem::separator(),
+                MenuItem::action("Check for Updates…", CheckForUpdates),
+                MenuItem::action("Report a Problem…", ReportProblem),
             ],
         },
     ]
 }
 
 fn quit(_: &Quit, cx: &mut App) {
-    cx.quit();
+    windows::quit(cx);
 }
 
 #[cfg(test)]

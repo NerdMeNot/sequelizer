@@ -42,6 +42,7 @@ fn sections() -> [Section; 7] {
                 ("Back where you came from", Box::new(shell::GoBack)),
                 ("Forward again", Box::new(shell::GoForward)),
                 ("Close tab", Box::new(shell::CloseTab)),
+                ("Reopen the tab closed last", Box::new(shell::ReopenTab)),
                 ("Next tab", Box::new(shell::NextTab)),
                 ("Previous tab", Box::new(shell::PreviousTab)),
                 (
@@ -183,6 +184,7 @@ pub fn commands(can: Capabilities) -> Vec<(&'static str, Box<dyn Action>)> {
         ("Next tab", Box::new(shell::NextTab)),
         ("Previous tab", Box::new(shell::PreviousTab)),
         ("Close tab", Box::new(shell::CloseTab)),
+        ("Reopen the tab closed last", Box::new(shell::ReopenTab)),
         ("Show history", Box::new(shell::ShowHistory)),
         (
             "Explorer: the database's tables and everything in it",

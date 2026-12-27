@@ -7,6 +7,7 @@ use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 use sequelizer_context::{Catalog, Column, Name, Table};
 use sequelizer_store::Scope;
 
+mod closing;
 mod converse;
 mod dashboards;
 mod diagram;
@@ -1162,7 +1163,7 @@ fn reopen<'a>(
 /// not matter to the next window.
 fn close(shell: Entity<Shell>, cx: &mut VisualTestContext) {
     let closes = shell.update_in(cx, |s, window, cx| {
-        s.may_close(super::Closing::Window, window, cx)
+        s.may_close(crate::frame::Closing::Window, window, cx)
     });
     assert!(closes);
     cx.update(|window, _| window.remove_window());

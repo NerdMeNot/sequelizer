@@ -11,6 +11,7 @@ mod came;
 mod carried;
 mod changed;
 mod chrome;
+mod closing;
 mod columns;
 mod comments;
 mod compare;
@@ -79,7 +80,6 @@ use crate::charts::events::MarkEvent;
 use crate::connect::{Ask, plainly};
 use crate::db::{Connection, Credentials, Password, Target, reads_into};
 use crate::editor::{EditorEvent, Source, SqlEditor};
-use crate::frame::{Closing, PageEvent};
 use crate::grid::{ResultEvent, ResultGrid};
 use crate::io::Io;
 use crate::local::Local;
@@ -130,6 +130,7 @@ actions!(
     [
         NewTab,
         CloseTab,
+        ReopenTab,
         NextTab,
         PreviousTab,
         ToggleList,
@@ -174,6 +175,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-[", GoBack, None),
         KeyBinding::new("cmd-]", GoForward, None),
         KeyBinding::new("cmd-w", CloseTab, None),
+        KeyBinding::new("cmd-shift-t", ReopenTab, None),
         KeyBinding::new("ctrl-tab", NextTab, None),
         KeyBinding::new("cmd-shift-]", NextTab, None),
         KeyBinding::new("ctrl-shift-tab", PreviousTab, None),
@@ -303,6 +305,8 @@ pub struct Shell {
     dragging: bool,
     /// The person's transaction on the window's connection.
     txn: Txn,
+    /// What was closed here, and whether the window goes with its last tab.
+    leaving: closing::Leaving,
     /// Its tabs, kept so it opens where it was left.
     keeping: left_off::Keeping,
     /// Whether something on the server needs a person.
@@ -543,9 +547,15 @@ fn watch_grid(
                     });
                 }
             }
-            // The header's summary of the result changed, or the
-            // pending edits the status bar counts.
-            ResultEvent::Changed | ResultEvent::Edited => {
+            // The pending edits the status bar counts. A tab with some is no
+            // preview: the next table opened mustn't take its place.
+            ResultEvent::Edited => {
+                shell.keep_if_preview(number, cx);
+                shell.reader_follows(cx);
+                cx.notify();
+            }
+            // The header's summary of the result changed.
+            ResultEvent::Changed => {
                 shell.reader_follows(cx);
                 cx.notify();
             }
@@ -973,6 +983,7 @@ impl Shell {
             meaning: None,
             dragging: false,
             txn: Txn::default(),
+            leaving: closing::Leaving::default(),
             keeping: left_off::Keeping::default(),
             watch: watch::Watch::default(),
             chart_beside: beside::Beside::kept(cx),
@@ -1283,15 +1294,12 @@ impl Shell {
             return;
         }
         if self.tabs.len() == 1 {
-            // Closed on purpose: not brought back. (Staying after all, the
-            // next change keeps the tabs again.)
-            if matches!(self.keeping, left_off::Keeping::On { .. }) {
-                self.keeping = left_off::Keeping::Emptied;
-            }
-            self.close_window(window, cx);
+            // Closed on purpose: not brought back.
+            self.close_emptied(window, cx);
             return;
         }
         let tab = self.tabs.remove(index);
+        self.note_closed(&tab, cx);
         // Its inline edit goes with it: the bar lives in its editor.
         if self
             .editing
@@ -1631,7 +1639,7 @@ impl Shell {
             ExplorerEvent::Refresh => self.read_structure(cx),
             ExplorerEvent::Changed => self.open_changed(window, cx),
             ExplorerEvent::Kept(what) => self.open_kept(*what, window, cx),
-            ExplorerEvent::Database(database) => self.switch_database(database, cx),
+            ExplorerEvent::Database(database) => self.change_database(database, window, cx),
             ExplorerEvent::Environments => self.open_database(window, cx),
             ExplorerEvent::Known => self.show_page(window, cx),
             ExplorerEvent::About(schema) => self.open_schema(schema, window, cx),
@@ -2102,7 +2110,7 @@ impl Shell {
             ArrivedEvent::Imported { schema, name } => self.imported(schema, name, window, cx),
             ArrivedEvent::Refresh => self.reload_page(cx),
             ArrivedEvent::Diagram => self.show_diagram(window, cx),
-            ArrivedEvent::Switch(database) => self.switch_database(database, cx),
+            ArrivedEvent::Switch(database) => self.change_database(database, window, cx),
             ArrivedEvent::Changed(saved) => {
                 // The window's own copy of the settings.
                 let saved = SavedConnection::clone(saved);
@@ -3666,6 +3674,9 @@ impl Shell {
                             view.update(cx, TableView::let_go);
                         }
                     }
+                    // Tries at the connection before would take this one's place.
+                    shell.moving.lost = None;
+                    shell.txn.ended();
                     shell.link = Self::connect(target, credentials, label, id, cx);
                     shell.explorer.update(cx, Explorer::clear);
                     cx.notify();
@@ -3969,70 +3980,12 @@ impl Shell {
         self.start_next(number, None, cx);
     }
 
-    /// Whether this workspace may close now, with the window or on its
-    /// own. With a transaction open it asks first, and closes once the
-    /// person agrees.
-    pub fn may_close(
-        &mut self,
-        closing: Closing,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if self.txn.let_go || !self.txn.state().is_open() {
-            self.keep_last(cx);
-            return true;
-        }
-        let Link::Open { label, .. } = &self.link else {
-            self.keep_last(cx);
-            return true;
-        };
-        let label = label.to_string();
-        let what = match closing {
-            Closing::Window => "Closing the window",
-            Closing::Connection => "Closing the connection",
-        };
-        let answer = window.prompt(
-            gpui::PromptLevel::Warning,
-            &format!("A transaction is open on {label}"),
-            Some(&format!(
-                "{what} rolls it back: what it changed is undone, \
-                 and the locks it holds are let go."
-            )),
-            &["Roll Back and Close", "Cancel"],
-            cx,
-        );
-        cx.spawn_in(window, async move |shell, cx| {
-            if answer.await == Ok(0) {
-                shell
-                    .update_in(cx, |shell, window, cx| {
-                        shell.txn.let_go = true;
-                        shell.keep_last(cx);
-                        match closing {
-                            Closing::Window => window.remove_window(),
-                            Closing::Connection => cx.emit(PageEvent::Leave),
-                        }
-                    })
-                    .ok();
-            }
-        })
-        .detach();
-        false
-    }
-
-    /// Closes this connection's workspace, asking first while a
-    /// transaction is open.
-    fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.may_close(Closing::Connection, window, cx) {
-            cx.emit(PageEvent::Leave);
-        }
-    }
-
-    /// What the window calls this workspace: its connection's name.
     /// The connection this window holds, while it is open.
     pub fn connection(&self) -> Option<&Connection> {
         self.link.connection().filter(|c| !c.has_ended())
     }
 
+    /// What the window calls this workspace: its connection's name.
     pub fn label(&self) -> SharedString {
         match &self.link {
             Link::Connecting { label, .. }
@@ -4845,8 +4798,8 @@ impl Shell {
             .on_action(cx.listener(|shell, _: &PreviousEnvironment, _, cx| {
                 shell.step_environment(false, cx);
             }))
-            .on_action(cx.listener(|shell, _: &Reconnect, _, cx| {
-                shell.reconnect_any(cx);
+            .on_action(cx.listener(|shell, _: &Reconnect, window, cx| {
+                shell.reconnect_any(window, cx);
             }))
             .on_action(cx.listener(|shell, _: &CompareTable, window, cx| {
                 shell.compare_active(window, cx);
@@ -4893,6 +4846,9 @@ impl Render for Shell {
                 } else {
                     shell.ask_close(shell.active, window, cx);
                 }
+            }))
+            .on_action(cx.listener(|shell, _: &ReopenTab, window, cx| {
+                shell.reopen_tab(window, cx);
             }))
             .on_action(cx.listener(|shell, _: &NextTab, window, cx| {
                 if shell.step_dashboard(true, cx) {

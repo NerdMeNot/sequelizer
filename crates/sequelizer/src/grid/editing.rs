@@ -52,6 +52,11 @@ pub enum Unchangeable {
 /// A cell being typed into.
 pub(super) struct CellEdit {
     pub(super) at: At,
+    /// The row by its key, the column by its name, and what the row held:
+    /// the rows may be read again, in another order, while one is typed.
+    key: Box<[Box<str>]>,
+    column: Box<str>,
+    held: Option<Box<str>>,
     field: Entity<TextField>,
     _events: [Subscription; 2],
 }
@@ -63,9 +68,27 @@ impl ResultGrid {
         cx.notify();
     }
 
+    /// Whether the column is one the person may change.
+    #[cfg(all(test, feature = "server-tests"))]
+    pub fn can_change(&self, column: &str) -> bool {
+        self.columns().is_some() && self.editable.columns.iter().any(|c| **c == *column)
+    }
+
     /// The changes waiting to be committed.
     pub const fn edits(&self) -> &Edits {
         &self.edits
+    }
+
+    /// How many changes would be lost with the grid: those waiting to be
+    /// committed, and one still being typed.
+    pub fn unkept(&self, cx: &gpui::App) -> usize {
+        let typed = self.editing.as_ref().is_some_and(|editing| {
+            let key: Vec<&str> = editing.key.iter().map(|k| &**k).collect();
+            let shown = self.edits.value(&key, &editing.column);
+            let shown = shown.unwrap_or(editing.held.as_deref());
+            editing.field.read(cx).text() != shown.unwrap_or_default()
+        });
+        self.edits.counts().edits() + usize::from(typed)
     }
 
     /// Drops every change, and any cell being typed into.
@@ -195,11 +218,11 @@ impl ResultGrid {
         let editable = self
             .column_name(at.column)
             .is_some_and(|name| self.editable.columns.iter().any(|c| **c == *name));
-        let Some(key) = self.key_of_row(at.row).filter(|_| editable) else {
+        let Some(row) = self.key_of_row(at.row).filter(|_| editable) else {
             self.refuse(at, Unchangeable::Column, cx);
             return;
         };
-        let key: Vec<&str> = key.iter().map(|k| &**k).collect();
+        let key: Vec<&str> = row.iter().map(|k| &**k).collect();
         if self.edits.deleted(&key) {
             self.refuse(at, Unchangeable::Deleted, cx);
             return;
@@ -211,10 +234,12 @@ impl ResultGrid {
             self.refuse(at, Unchangeable::Cut, cx);
             return;
         }
-        let shown = self
-            .column_name(at.column)
-            .and_then(|name| self.edits.value(&key, name))
-            .unwrap_or(value);
+        let Some(name) = self.column_name(at.column) else {
+            return;
+        };
+        let shown = self.edits.value(&key, name).unwrap_or(value);
+        // The edit's own copies: the page they are from may be let go.
+        let (column, held): (Box<str>, Option<Box<str>>) = (name.into(), value.map(Into::into));
         let field = cx.new(|cx| {
             TextField::new(shown.unwrap_or_default(), cx)
                 .mono()
@@ -234,6 +259,9 @@ impl ResultGrid {
         self.explained = None;
         self.editing = Some(CellEdit {
             at,
+            key: row,
+            column,
+            held,
             field,
             _events: [submitted, left],
         });
@@ -250,15 +278,8 @@ impl ResultGrid {
         window.focus(&self.focus, cx);
         if keep {
             let text = editing.field.read(cx).text();
-            let at = editing.at;
-            let held = self.cell(at.row, at.column).map(|(value, _)| value);
-            let (Some(key), Some(held), Some(name)) =
-                (self.key_of_row(at.row), held, self.column_name(at.column))
-            else {
-                cx.notify();
-                return;
-            };
-            let key: Vec<&str> = key.iter().map(|k| &**k).collect();
+            let (name, held) = (&*editing.column, editing.held.as_deref());
+            let key: Vec<&str> = editing.key.iter().map(|k| &**k).collect();
             let pending = self.edits.value(&key, name).unwrap_or(held);
             // An empty field over NULL leaves it NULL; NULL is set with ⌫.
             let after = if text.is_empty() && pending.is_none() {
@@ -266,12 +287,7 @@ impl ResultGrid {
             } else {
                 Some(text)
             };
-            // The grid's own copies: the edits outlive this borrow of the
-            // page and the field.
-            let (name, held, after): (Box<str>, Option<Box<str>>, Option<Box<str>>) =
-                (name.into(), held.map(Into::into), after.map(Into::into));
-            self.edits
-                .set(&key, &name, held.as_deref(), after.as_deref());
+            self.edits.set(&key, name, held, after);
             cx.emit(ResultEvent::Edited);
         }
         cx.notify();

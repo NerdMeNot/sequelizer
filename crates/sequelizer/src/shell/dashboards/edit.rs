@@ -89,6 +89,11 @@ pub(super) struct Edit {
 }
 
 impl Edit {
+    /// Whether `board` isn't as it was kept.
+    pub fn differs(&self, board: &Board) -> bool {
+        self.was != *board
+    }
+
     fn of(board: Board) -> Self {
         Self {
             was: board,

@@ -45,6 +45,10 @@ pub enum Closing {
     Window,
     /// Only this connection's workspace.
     Connection,
+    /// Every window, with the app.
+    App,
+    /// The database it is on, for another or the same one afresh.
+    Database,
 }
 
 impl EventEmitter<PageEvent> for Shell {}
@@ -327,9 +331,20 @@ impl Frame {
             .update(cx, |_, cx| Connections::reread(window, cx));
     }
 
-    /// The window's close button: a workspace with a transaction open asks
-    /// first.
-    fn may_close(&self, window: &mut Window, cx: &mut App) -> bool {
+    /// Asks before quitting loses anything in this window; `None` where
+    /// nothing would be.
+    pub fn ask_to_quit(
+        &self,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<impl Future<Output = bool> + use<>> {
+        self.shell()?
+            .update(cx, |shell, cx| shell.ask_before(Closing::App, window, cx))
+    }
+
+    /// The window's close button, or ⇧⌘W on Settings: a workspace that
+    /// would lose something asks first.
+    pub fn may_close(&self, window: &mut Window, cx: &mut App) -> bool {
         self.work.as_ref().is_none_or(|open| {
             open.shell
                 .update(cx, |shell, cx| shell.may_close(Closing::Window, window, cx))

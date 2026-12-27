@@ -17,8 +17,8 @@ use std::time::{Duration, SystemTime};
 
 use gpui::{
     AnyElement, Context, Div, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Task, anchored, deferred, div,
-    point, prelude::FluentBuilder as _, px, rgb,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, anchored, deferred,
+    div, point, prelude::FluentBuilder as _, px, rgb,
 };
 use sequelizer_engine::way::Way;
 use sequelizer_engine::{ConnectProblem, TlsMode, Transaction};
@@ -434,7 +434,7 @@ impl Shell {
     /// `SEQUELIZER_DEV_OFFLINE=converse|dashboards|questions`: that
     /// section, with what is newest there opened, in a window opened
     /// without connecting. For development, never in normal use.
-    pub(super) fn dev_offline(&self, window: &gpui::Window, cx: &Context<Self>) {
+    pub(super) fn dev_offline(&self, window: &Window, cx: &Context<Self>) {
         let section = std::env::var("SEQUELIZER_DEV_OFFLINE").unwrap_or_default();
         if !self.is_offline() || section.len() < 2 {
             return;
@@ -634,9 +634,9 @@ impl Shell {
                 Button::new("card-reconnect", "Reconnect")
                     .small()
                     .render(palette)
-                    .on_click(cx.listener(|shell, _, _, cx| {
+                    .on_click(cx.listener(|shell, _, window, cx| {
                         shell.moving.card = None;
-                        shell.connect_afresh(cx);
+                        shell.reconnect_any(window, cx);
                     })),
             )
             .child(
@@ -696,21 +696,21 @@ impl Shell {
     }
 
     /// ⌘K's Reconnect: now, if it dropped; afresh otherwise.
-    pub(super) fn reconnect_any(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn reconnect_any(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.moving.lost.is_some() {
             self.reconnect_now(cx);
         } else {
-            self.connect_afresh(cx);
+            self.connect_afresh(window, cx);
         }
     }
 
     /// Reconnect from the card: the same database, afresh.
-    fn connect_afresh(&mut self, cx: &mut Context<Self>) {
+    fn connect_afresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match &self.link {
             Link::Open { connection, .. } => {
                 // The new connection's own copy of the name.
                 let database: Box<str> = connection.database().into();
-                self.switch_database(&database, cx);
+                self.change_database(&database, window, cx);
             }
             Link::Offline { .. } => self.reconnect(cx),
             Link::Connecting { .. } => {}

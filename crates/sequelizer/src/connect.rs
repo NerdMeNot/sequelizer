@@ -37,6 +37,7 @@ mod steps;
 mod store;
 mod through;
 mod token;
+mod trouble;
 
 pub use form_view::bind_keys;
 
@@ -159,8 +160,15 @@ impl Connections {
         cx.spawn_in(window, async move |page, cx| {
             let (saved, environments, groups, tables) = match loading.await {
                 Some(Ok(read)) => read,
-                // An unreadable file lists nothing; the store said why on stderr.
-                _ => (Vec::new(), Vec::new(), Vec::new(), Vec::new()),
+                // Said on the page, and not taken for a first run.
+                other => {
+                    if let Some(Err(error)) = other {
+                        cx.update(|_, cx| crate::local::unreadable(&error.to_string(), cx))
+                            // The window closed meanwhile.
+                            .ok();
+                    }
+                    return;
+                }
             };
             page.update_in(cx, |page, window, cx| {
                 let keep = select.or(page.selected);
@@ -465,17 +473,20 @@ impl Render for Connections {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = theme::palette(cx);
         let first = self.saved.as_ref().is_some_and(Vec::is_empty);
-        let main: AnyElement = match (&self.form, &self.saved) {
+        let trouble = cx.try_global::<crate::local::Trouble>();
+        let main: AnyElement = match (trouble, &self.form, &self.saved) {
+            (Some(trouble), ..) => Self::trouble_view(trouble, palette, cx).into_any_element(),
             // An entity handle is a cheap reference.
-            (Some(form), _) => form.view.clone().into_any_element(),
-            (None, Some(_)) => self.shown(palette, cx).into_any_element(),
-            (None, None) => div().into_any_element(),
+            (None, Some(form), _) => form.view.clone().into_any_element(),
+            (None, None, Some(_)) => self.shown(palette, cx).into_any_element(),
+            (None, None, None) => div().into_any_element(),
         };
+        let is_troubled = trouble.is_some();
         let body = div()
             .flex_1()
             .min_h_0()
             .flex()
-            .when(!first && self.saved.is_some(), |d| {
+            .when(!first && !is_troubled && self.saved.is_some(), |d| {
                 d.child(self.list(palette, cx))
             })
             .child(

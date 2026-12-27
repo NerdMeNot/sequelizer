@@ -278,7 +278,11 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.open_questions(window, cx);
-        self.questions.view.update(cx, |view, cx| view.show(id, cx));
+        self.questions.view.update(cx, |view, cx| {
+            if !view.must_finish(cx) {
+                view.show(id, cx);
+            }
+        });
     }
 
     /// The question an answer was kept as, with the way back to it.

@@ -37,6 +37,12 @@ pub(in crate::shell) struct Review {
     _typed: Option<Subscription>,
 }
 
+impl Review {
+    pub(super) const fn is_running(&self) -> bool {
+        matches!(self.state, Committing::Running { .. })
+    }
+}
+
 enum Committing {
     Ready,
     Running {
@@ -45,6 +51,8 @@ enum Committing {
     Refused(Refusal),
     /// The connection failed, or the edits couldn't be written.
     Failed(Box<str>),
+    /// The connection was lost before the server said how it ended.
+    Unknown,
 }
 
 /// Triggers that run for the edits, by name, each once.
@@ -139,9 +147,21 @@ impl TableView {
 
     /// Back to the grid, the edits still pending.
     fn close_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // How it ends has to be seen: closed now, it would be missed.
+        if self.is_committing() {
+            return;
+        }
         self.review = None;
         self.grid.read(cx).focus_handle(cx).focus(window, cx);
         cx.notify();
+    }
+
+    /// Whether its changes are on their way to the server.
+    pub(in crate::shell) const fn is_committing(&self) -> bool {
+        match &self.review {
+            Some(review) => review.is_running(),
+            None => false,
+        }
     }
 
     /// Whether Commit may be pressed: nothing running, and on production
@@ -153,7 +173,10 @@ impl TableView {
         };
         typed
             && !review.statements.is_empty()
-            && !matches!(review.state, Committing::Running { .. })
+            && !matches!(
+                review.state,
+                Committing::Running { .. } | Committing::Unknown
+            )
     }
 
     /// Commit: the shell, which holds the connection, runs them.
@@ -202,15 +225,27 @@ impl TableView {
         };
         match applied {
             Ok(Applied::Done { .. }) => {
+                review.state = Committing::Ready;
                 self.grid.update(cx, ResultGrid::discard_edits);
                 self.close_review(window, cx);
                 // The rows as they are now, triggers' work included.
                 cx.emit(TableEvent::Filtered);
             }
             Ok(Applied::Refused(refusal)) => review.state = Committing::Refused(refusal),
+            Err(error) if error.lost() => review.state = Committing::Unknown,
             Err(error) => review.state = Committing::Failed(error.to_string().into()),
         }
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(in crate::shell) fn answer_commit(
+        &mut self,
+        applied: Result<Applied, crate::db::Error>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.committed(applied, window, cx);
     }
 
     /// A refused change explained under the cell: why this column, row
@@ -405,6 +440,11 @@ impl TableView {
                 message.to_string(),
                 None,
             ),
+            Committing::Unknown => (
+                "This may have been committed, or not".to_owned(),
+                "The connection was lost before the server answered. Look at the rows as they are now before you commit again; your changes are kept until you discard them.".to_owned(),
+                Some(("Read the rows again", Next::Look)),
+            ),
             Committing::Refused(refusal) => self.refusal_words(refusal, review.statements.len()),
         };
         let action = next.map(|(label, next)| {
@@ -417,6 +457,7 @@ impl TableView {
                     view.close_review(window, cx);
                     match next {
                         Next::Show(sub) => view.show(sub, cx),
+                        Next::Look => cx.emit(TableEvent::Filtered),
                         Next::ReadAgain => {
                             view.grid.update(cx, ResultGrid::discard_edits);
                             cx.emit(TableEvent::Filtered);
@@ -512,6 +553,8 @@ impl TableView {
 enum Next {
     Show(Sub),
     ReadAgain,
+    /// The rows as they are now, the edits still pending over them.
+    Look,
 }
 
 /// The statements, one line each, their notes muted.

@@ -449,6 +449,9 @@ impl Shell {
     /// Closes the tab at `index` as a person asks: one changed since it was
     /// kept says so first.
     pub(super) fn ask_close(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.ask_about_rows(index, window, cx) {
+            return;
+        }
         let Some(tab) = self.tabs.get(index).filter(|tab| tab.is_changed()) else {
             self.close_tab(index, window, cx);
             return;

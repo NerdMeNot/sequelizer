@@ -773,6 +773,15 @@ impl ResultGrid {
         cx.notify();
     }
 
+    /// Its rows read again: `page` in the place of those held, for tests.
+    #[cfg(test)]
+    pub fn hold_page(&mut self, page: sequelizer_engine::result::Page) {
+        if let State::Rows(rows) = &mut self.state {
+            let len = u64::try_from(page.rows()).ok();
+            rows.pages = Pages::new(page, len);
+        }
+    }
+
     /// The table the rows are read from by key, if they are.
     pub fn table(&self) -> Option<&Arc<TableSource>> {
         match &self.state {
@@ -1283,6 +1292,10 @@ impl ResultGrid {
                 let State::Rows(rows) = &mut grid.state else {
                     return;
                 };
+                // The cursor open now is another tab's.
+                if rows.released.is_some() {
+                    return;
+                }
                 let quiet = rows.active.elapsed();
                 if quiet < IDLE {
                     rows.idle = Self::watch_idle(IDLE.saturating_sub(quiet), cx);
@@ -2300,6 +2313,32 @@ mod server_tests {
             );
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    /// The connection has one cursor: a result whose own is gone must not
+    /// close the one another tab reads from, once it has been quiet a while.
+    #[gpui::test]
+    fn a_result_let_go_never_closes_anothers_cursor(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let io = Io::start().unwrap();
+        let connection = open(&io);
+        let many = "SELECT g FROM generate_series(1, 100000) g";
+        let first = cx.new(|cx| ResultGrid::new(cx));
+        let second = cx.new(|cx| ResultGrid::new(cx));
+        first.update(cx, |grid, cx| grid.run(&connection, many, (1, 1), cx));
+        until(&first, cx, |grid| matches!(grid.state, State::Rows(_)));
+        first.update(cx, ResultGrid::release);
+        second.update(cx, |grid, cx| grid.run(&connection, many, (1, 1), cx));
+        until(&second, cx, |grid| matches!(grid.state, State::Rows(_)));
+        first.update(cx, |grid, _| {
+            if let State::Rows(rows) = &mut grid.state {
+                rows.active = Instant::now().checked_sub(super::IDLE).unwrap();
+            }
+        });
+        cx.executor().advance_clock(super::IDLE);
+        cx.run_until_parked();
+        let page = wait(connection.fetch(50_000, 1, 1)).unwrap();
+        assert_eq!(page.rows(), 1, "the second still reads");
     }
 
     /// Read again through a filter, the rows from before stay (dimmed)

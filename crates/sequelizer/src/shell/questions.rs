@@ -801,6 +801,36 @@ impl Questions {
         }
     }
 
+    /// Whether the one on the page is made or changed and isn't saved: it
+    /// says so there, and stays.
+    pub(super) fn must_finish(&mut self, cx: &mut Context<Self>) -> bool {
+        let waits = self.unfinished().is_some();
+        if waits {
+            self.trouble(
+                "Finish this question first: Save keeps it, Cancel doesn\u{2019}t.".into(),
+            );
+            cx.notify();
+        }
+        waits
+    }
+
+    /// The question being made or changed that isn't saved, in a line.
+    pub(super) fn unfinished(&self) -> Option<String> {
+        let open = self.open.as_ref().filter(|open| open.changing())?;
+        let newest = open.versions.first().map(|newest| &newest.asks);
+        let was = newest.filter(|_| open.kept.is_some());
+        let is_same = was.map_or_else(
+            || open.sheet.asks.sql.trim().is_empty(),
+            |was| *was == open.sheet.asks,
+        );
+        (!is_same).then(|| {
+            format!(
+                "The question \u{201c}{}\u{201d} isn\u{2019}t saved.",
+                open.name()
+            )
+        })
+    }
+
     /// Shows question `id` and answers it.
     pub(super) fn show(&mut self, id: i64, cx: &mut Context<Self>) {
         let Some(question) = self.list.iter().find(|q| q.id == id) else {

@@ -1196,6 +1196,10 @@ fn write_said(stage: Option<&WriteStage>, may_try: bool, palette: &Palette) -> (
         Some(WriteStage::Ran { rows }) => (format!("Ran: {} changed.", rows_said(*rows)), palette.ok),
         Some(WriteStage::Discarded) => ("Discarded. Nothing ran.".to_owned(), palette.muted),
         Some(WriteStage::Failed(why)) => (format!("Not run: {why}"), palette.danger),
+        Some(WriteStage::Unknown) => (
+            "The connection was lost before the server answered: it may have run, or not. Look at the rows before you run it again.".to_owned(),
+            palette.danger,
+        ),
     }
 }
 

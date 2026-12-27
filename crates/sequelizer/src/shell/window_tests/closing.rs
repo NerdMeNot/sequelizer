@@ -1,0 +1,214 @@
+//! What leaving would lose is asked about first, however one leaves.
+
+use sequelizer_engine::ObjectKind;
+
+use super::*;
+use crate::frame::Closing;
+use crate::grid::ResultGrid;
+
+/// A window on a database of its own, with a small table that has a key.
+fn window_with<'a>(
+    database: &'static str,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Shell>, &'a mut VisualTestContext) {
+    cx.executor().allow_parking();
+    cx.update(crate::grid::bind_keys);
+    cx.update(crate::field::bind_keys);
+    let io = Io::start().unwrap();
+    let admin = open(&io, "postgres");
+    for sql in [
+        format!("DROP DATABASE IF EXISTS {database} WITH (FORCE)"),
+        format!("CREATE DATABASE {database}"),
+    ] {
+        wait(admin.run(&sql, 1)).unwrap();
+    }
+    let setup = open(&io, database);
+    let made = "CREATE TABLE orders (id int PRIMARY KEY, status text);
+                CREATE TABLE refunds (id int PRIMARY KEY, status text);
+                INSERT INTO orders VALUES (1, 'new'), (2, 'paid')";
+    wait(setup.run(made, 1)).unwrap();
+    drop(setup);
+    let local = Local::start(None).unwrap();
+    let saved = saved_to(&local, database);
+    cx.update(|cx| {
+        cx.set_global(io);
+        cx.set_global(local);
+        crate::ai_switch::start(cx);
+        crate::shell::bind_keys(cx);
+    });
+    reopen(&saved, cx)
+}
+
+fn grid(shell: &Entity<Shell>, cx: &VisualTestContext) -> Entity<ResultGrid> {
+    shell.read_with(cx, |s, _| Entity::clone(&s.active_tab().unwrap().results))
+}
+
+fn changes(shell: &Entity<Shell>, cx: &VisualTestContext) -> usize {
+    let grid = grid(shell, cx);
+    grid.read_with(cx, |grid, _| grid.edits().counts().edits())
+}
+
+/// Opens `orders` as a click in the list does, and types into a cell.
+fn edit_a_cell(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    shell.update_in(cx, |s, window, cx| {
+        s.open_object(
+            "public",
+            "orders",
+            ObjectKind::Table,
+            false,
+            false,
+            window,
+            cx,
+        );
+    });
+    until(cx, "the table", |cx| cx.debug_bounds("sub-Data").is_some());
+    click("sub-Data", cx);
+    let rows = grid(shell, cx);
+    until(cx, "its rows", |cx| {
+        rows.read_with(cx, |grid, _| grid.can_change("status"))
+    });
+    rows.update_in(cx, |grid, window, cx| {
+        gpui::Focusable::focus_handle(grid, cx).focus(window, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("right right enter cmd-a");
+    cx.simulate_input("cancelled");
+}
+
+fn begin(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    shell.update_in(cx, |s, window, cx| {
+        s.new_tab("BEGIN", window, cx);
+        let tab = s.active_tab().unwrap();
+        let (number, editor) = (tab.number, Entity::clone(&tab.editor));
+        s.run(number, &editor, std::slice::from_ref(&(0..5)), cx);
+    });
+    until(cx, "the transaction", |cx| {
+        shell.read_with(cx, |s, _| s.txn.state().is_open())
+    });
+}
+
+/// A click on another table shows it in the preview's tab: one with changes
+/// is no preview any more, so they are neither lost nor committed there.
+#[gpui::test]
+fn a_tab_with_changes_is_neither_taken_nor_closed_unasked(cx: &mut TestAppContext) {
+    let (shell, cx) = window_with("sqz_window_closing", cx);
+    edit_a_cell(&shell, cx);
+    // Still typed in: closing would lose it too.
+    shell.update_in(cx, |s, window, cx| s.ask_close(s.active, window, cx));
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    let orders = grid(&shell, cx);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(changes(&shell, cx), 1);
+
+    shell.update_in(cx, |s, window, cx| {
+        s.open_object(
+            "public",
+            "refunds",
+            ObjectKind::Table,
+            false,
+            false,
+            window,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    assert_ne!(grid(&shell, cx), orders, "a tab of its own");
+    assert_eq!(changes(&shell, cx), 0);
+
+    let tabs = shell.update_in(cx, |s, window, cx| {
+        let at = s.tabs.iter().position(|tab| tab.results == orders).unwrap();
+        s.ask_close(at, window, cx);
+        s.tabs.len()
+    });
+    let (_, detail) = cx.pending_prompt().unwrap();
+    assert_eq!(detail, "1 change to orders isn\u{2019}t committed yet.");
+    cx.simulate_prompt_answer("Close Anyway");
+    cx.run_until_parked();
+    assert_eq!(shell.read_with(cx, |s, _| s.tabs.len()), tabs - 1);
+}
+
+/// Quitting, closing and another database each ask about the transaction
+/// and the changes; staying keeps both, and going on takes neither along.
+#[gpui::test]
+fn whatever_leaves_asks_first(cx: &mut TestAppContext) {
+    let (shell, cx) = window_with("sqz_window_leaving", cx);
+    let nothing = shell.update_in(cx, |s, window, cx| {
+        s.ask_before(Closing::App, window, cx).is_none()
+    });
+    assert!(nothing, "nothing would be lost");
+    edit_a_cell(&shell, cx);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(changes(&shell, cx), 1);
+    begin(&shell, cx);
+    for closing in [Closing::Window, Closing::App, Closing::Database] {
+        let asked = shell.update_in(cx, |s, window, cx| s.ask_before(closing, window, cx));
+        assert!(asked.is_some());
+        let (title, detail) = cx.pending_prompt().unwrap();
+        assert!(
+            title.contains("loses work on sqz_window_leaving"),
+            "{title}"
+        );
+        assert!(detail.contains("1 change to orders"), "{detail}");
+        assert!(detail.contains("A transaction is open."), "{detail}");
+        cx.simulate_prompt_answer("Cancel");
+    }
+    shell.update_in(cx, |s, window, cx| {
+        s.change_database("postgres", window, cx);
+    });
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    shell.read_with(cx, |s, _| {
+        assert_eq!(
+            s.link.connection().unwrap().database(),
+            "sqz_window_leaving"
+        );
+        assert!(s.txn.state().is_open());
+    });
+    shell.update_in(cx, |s, window, cx| {
+        s.change_database("postgres", window, cx);
+    });
+    cx.simulate_prompt_answer("Go On Anyway");
+    until(cx, "the other database", |cx| {
+        shell.read_with(cx, |s, _| {
+            s.link
+                .connection()
+                .is_some_and(|c| c.database() == "postgres")
+        })
+    });
+    shell.read_with(cx, |s, cx| {
+        assert!(!s.txn.state().is_open());
+        let left = s.tabs.iter().map(|tab| tab.results.read(cx).unkept(cx));
+        assert_eq!(
+            left.sum::<usize>(),
+            0,
+            "never committed to another database"
+        );
+    });
+}
+
+/// Staying after closing the last tab: what is written down is still the
+/// tabs, not that there are none. A closed query comes back as it was.
+#[gpui::test]
+fn a_closed_query_comes_back_and_staying_keeps_the_tabs(cx: &mut TestAppContext) {
+    let (shell, cx) = window_with("sqz_window_reopen", cx);
+    shell.update_in(cx, |s, window, cx| s.new_tab("SELECT 41 + 1", window, cx));
+    cx.simulate_keystrokes("cmd-w cmd-shift-t");
+    cx.run_until_parked();
+    shell.read_with(cx, |s, cx| {
+        let tab = s.active_tab().unwrap();
+        assert_eq!(tab.editor.read(cx).text(), "SELECT 41 + 1");
+        assert!(tab.last.is_none(), "unrun");
+    });
+    begin(&shell, cx);
+    shell.update_in(cx, |s, window, cx| {
+        while s.tabs.len() > 1 {
+            s.close_tab(0, window, cx);
+        }
+        s.close_tab(0, window, cx);
+    });
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    shell.update(cx, |s, _| assert!(!s.was_emptied()));
+}

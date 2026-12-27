@@ -27,8 +27,6 @@ pub(super) struct Txn {
     last: Option<Instant>,
     /// Redraws once a minute while it is open; dropped when it ends.
     pub(super) tick: Option<Task<()>>,
-    /// The person agreed to close the window with it open.
-    pub(super) let_go: bool,
 }
 
 impl Txn {
@@ -59,9 +57,7 @@ impl Txn {
 
     /// The connection was lost or replaced: whatever was open is gone.
     pub(super) fn ended(&mut self) {
-        let let_go = self.let_go;
         *self = Self::default();
-        self.let_go = let_go;
     }
 
     /// The toolbar's words for it at `now`, and whether they warn: "In a

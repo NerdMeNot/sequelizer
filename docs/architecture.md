@@ -19,6 +19,18 @@ The app binary: GPUI views only. Errors are `anyhow`. The SQL editor view is `sr
 
 The app's threads: `io` is the one tokio runtime (all database IO), `db::Connection` is a task per connection that views talk to, `local` owns Sequelizer's own SQLite file. Views never block on any of them.
 
+### `crates/sequelizer/src/local.rs`, `connect/trouble.rs`
+
+The store is one copy of the app's at a time (`<store>.lock`, held while it is open; one opened as another quits waits four seconds for it). Where it can't be opened, `Trouble` is a global and Connections says why in the place of the saved list, never taking it for a first run. Start Afresh only renames it, and the secrets with it: a new store numbers its connections from one again. The store copies itself to `<store>.before-upgrade` before a newer version changes it.
+
+### `crates/sequelizer/src/help.rs`
+
+Help's Report a Problem and Check for Updates: both open a GitHub page in the browser, and the app itself asks nothing of the network. A crash leaves where in the code it was in `last-crash.txt`, never what was said, and a report starts with it.
+
+### `crates/sequelizer/src/shell/closing.rs`
+
+What leaving would lose: an open transaction, changes to rows not committed, a commit under way, a dashboard or a question not saved. A tab, a window, ⌘Q, another database and Reconnect all ask through it (`ask_before`); something new that can be lost is added to `losing`, never asked about in a place of its own. A tab with changes is no preview any more, so another table never takes its place. ⇧⌘T brings back the tab closed last.
+
 ### `crates/sequelizer/src/{windows,frame}.rs`, `connect.rs`, `connect/`
 
 `windows`: the app's windows. Each holds one database connection completely, as an IDE's window holds one project (the person decided, 2026-12-13); a window holding none is Connections (⇧⌘H, New Window ⇧⌘N). Opening a saved connection (`windows::open_saved`, every way in: Connections, the title bar, ⌘O, ⌃⌘↓, Compare; `Then` is what it shows once open) brings its window forward if it has one; else it is connected to on its card in a Connections window, which becomes its workspace only once the server answers (the person decided, 2026-12-25: nobody is taken into an empty workspace), and a Connections window left idle closes; the app quits when the last window closes.

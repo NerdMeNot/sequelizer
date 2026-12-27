@@ -627,6 +627,27 @@ fn cells_take_new_values_and_say_why_when_they_cant(cx: &mut TestAppContext) {
     assert_eq!((counts.edits(), counts.rows()), (2, 2));
 }
 
+/// The rows are read again, in another order, while a value is typed: it is
+/// still for the row it was typed in.
+#[gpui::test]
+fn a_value_goes_to_the_row_it_was_typed_in(cx: &mut TestAppContext) {
+    let (view, _, cx) = editing(cx, None);
+    cx.simulate_keystrokes("right right enter cmd-a");
+    cx.simulate_input("cancelled");
+    let grid = view.read_with(cx, |view, _| Entity::clone(&view.grid));
+    grid.update(cx, |grid, _| {
+        let turned = ["2", "1"].map(|id| [Some(id), Some("paid"), None, Some("20.00")]);
+        let page = sequelizer_engine::result::Page::from_cells(0, 4, turned.into_iter().flatten())
+            .unwrap();
+        grid.hold_page(page);
+    });
+    cx.simulate_keystrokes("enter");
+    grid.read_with(cx, |grid, _| {
+        let value = |key| grid.edits().value(&[key], "status").flatten();
+        assert_eq!((value("1"), value("2")), (Some("cancelled"), None));
+    });
+}
+
 /// ⌘S shows the statements; Commit asks the shell to run them, on
 /// production only once the connection's name is typed; Back keeps the
 /// edits.
@@ -656,6 +677,35 @@ fn edits_are_reviewed_and_committed_on_production_only_when_named(cx: &mut TestA
         view.read_with(cx, |v, cx| v.grid.read(cx).edits().counts().edits()),
         1
     );
+}
+
+/// The connection lost before the server answered says neither yes nor no:
+/// the changes stay, and committing them again takes a look first.
+#[gpui::test]
+fn a_commit_nobody_answered_is_not_called_undone(cx: &mut TestAppContext) {
+    let (view, events, cx) = editing(cx, None);
+    cx.simulate_keystrokes("right right enter cmd-a");
+    cx.simulate_input("cancelled");
+    cx.simulate_keystrokes("enter");
+    view.update_in(cx, TableView::open_review);
+    cx.run_until_parked();
+    let gone = std::io::Error::from(std::io::ErrorKind::ConnectionReset);
+    let lost = crate::db::Error::MySql(sequelizer_mysql::Error::Network(gone.into()));
+    view.update_in(cx, |v, window, cx| v.answer_commit(Err(lost), window, cx));
+    cx.run_until_parked();
+    click("review-commit", cx);
+    assert_eq!(
+        events.read_with(cx, |e, _| e.clone()),
+        [],
+        "not pressed twice"
+    );
+    click("review-next", cx);
+    assert_eq!(
+        events.read_with(cx, |e, _| e.clone()),
+        [TableEvent::Filtered]
+    );
+    let edits = view.read_with(cx, |v, cx| v.grid.read(cx).edits().counts().edits());
+    assert_eq!(edits, 1);
 }
 
 /// A click on a header selects its column; a right-click opens the menu

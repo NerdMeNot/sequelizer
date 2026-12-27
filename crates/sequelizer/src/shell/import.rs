@@ -566,6 +566,10 @@ impl Import {
             Ok(Imported::InTransaction) => Step::Failed(
                 "A query tab began a transaction that hasn't ended. Commit or roll it back there first: importing here would commit it too. Nothing was imported.".into(),
             ),
+            // Its last word was to come: it may have gone in whole.
+            Err(error) if self.commit && error.lost() => Step::Failed(
+                "The connection was lost before the server said how it ended: the rows may be in, or not. Look at the table before you import them again.".into(),
+            ),
             Err(error) => Step::Failed(format!("Nothing was imported: {error}").into()),
         };
         cx.notify();

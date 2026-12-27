@@ -75,7 +75,20 @@ ANTHROPIC_API_KEY=... cargo run -p sequelizer-ai --example ask -- anthropic/clau
 | `docs/architecture.md` | Where things live, and the decisions behind them. |
 | `docs/trying-the-app.md` | Running the app on test databases. |
 
+## Your data, and removing the app
+
+Sequelizer keeps everything on your Mac, in `~/Library/Application Support/Sequelizer`: your connections,
+questions, dashboards and history, and the passwords and keys you gave it. Quit it before you copy that
+folder. A new version copies the file (`sequelizer.db.before-upgrade`) before it changes it.
+
+To remove Sequelizer, quit it and move it to the Bin. To remove what it kept as well, delete that folder
+and `~/Library/Preferences/dev.sequelizer.app.plist`. That can't be undone.
+
 ## Contributing and reporting
+
+Help › Report a Problem… starts a report in your browser, for you to read before you send it. Help › Check
+for Updates… opens the releases: the app never looks by itself.
+
 
 [CONTRIBUTING.md](CONTRIBUTING.md) says how to set up and what a change needs;
 [SECURITY.md](SECURITY.md) how to report a weakness, privately.

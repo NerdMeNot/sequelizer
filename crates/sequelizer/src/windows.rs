@@ -110,6 +110,8 @@ impl Opening {
 /// The app's windows, while they are open.
 pub struct Windows {
     frames: Vec<WindowHandle<Frame>>,
+    /// The windows are being asked whether the app may quit.
+    quitting: bool,
 }
 
 impl gpui::Global for Windows {}
@@ -160,7 +162,10 @@ pub fn in_background() -> bool {
 /// Starts keeping track of the windows. The app quits when the last one
 /// closes.
 pub fn start(cx: &mut App) {
-    cx.set_global(Windows { frames: Vec::new() });
+    cx.set_global(Windows {
+        frames: Vec::new(),
+        quitting: false,
+    });
     cx.on_window_closed(|cx, _| {
         let open = cx.windows();
         cx.update_global::<Windows, _>(|windows, _| {
@@ -176,6 +181,59 @@ pub fn start(cx: &mut App) {
         }
     })
     .detach();
+}
+
+/// ⌘Q: each window that would lose something is brought forward and asked;
+/// the app quits once every one agrees, and stays where one doesn't.
+pub fn quit(cx: &mut App) {
+    let already =
+        cx.update_global::<Windows, _>(|windows, _| std::mem::replace(&mut windows.quitting, true));
+    if already {
+        return;
+    }
+    // Once the key that asked is over: until then the window is in use.
+    cx.spawn(async move |cx| {
+        let open = cx.update(|cx| frames(cx));
+        for frame in open {
+            // One closed meanwhile has nothing left to lose.
+            let asked = frame.update(cx, |frame, window, cx| {
+                let agrees = frame.ask_to_quit(window, cx);
+                if agrees.is_some() {
+                    window.activate_window();
+                }
+                agrees
+            });
+            if let Ok(Some(agrees)) = asked
+                && !agrees.await
+            {
+                cx.update(|cx| {
+                    cx.update_global::<Windows, _>(|windows, _| windows.quitting = false);
+                });
+                return;
+            }
+        }
+        cx.update(|cx| cx.quit());
+    })
+    .detach();
+}
+
+/// ⇧⌘W where no workspace answers it: over Settings, or on Connections.
+pub fn close_front(cx: &mut App) {
+    // Once the key that asked is over: until then the window is in use.
+    cx.defer(|cx| {
+        let front = cx.active_window().and_then(|w| w.downcast::<Frame>());
+        let Some(front) = front else {
+            return;
+        };
+        front
+            .update(cx, |frame, window, cx| {
+                if frame.may_close(window, cx) {
+                    window.remove_window();
+                }
+            })
+            // It closed meanwhile.
+            .ok();
+    });
 }
 
 /// A page's view in a window, to act on later.

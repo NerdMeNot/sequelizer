@@ -47,6 +47,8 @@ pub(in crate::shell) enum WriteStage {
     Discarded,
     /// The server refused it, or it failed; nothing was kept.
     Failed(Box<str>),
+    /// The connection was lost before the server said how it ended.
+    Unknown,
 }
 
 impl WriteStage {
@@ -347,7 +349,9 @@ impl Assistant {
         } else {
             Drafted::Try
         };
-        let ran = place.connection.drafted_write(sql, rules.access, how);
+        // The task's own handle, and what it sends once it is written down.
+        let connection = place.connection.clone();
+        let (sending, access): (Box<str>, _) = (sql.into(), rules.access);
         self.confirm = None;
         let audit = Audited::new(place, question, sql, commit);
         let stage = if commit {
@@ -357,6 +361,12 @@ impl Assistant {
         };
         self.set_stage(id, part, stage, cx);
         self.writing = Some(cx.spawn(async move |this, cx| {
+            if commit {
+                // Written down before it runs: the app may end meanwhile.
+                let begun = "approved, sent to the server".to_owned();
+                cx.update(|cx| audit.record(begun, cx)).await;
+            }
+            let ran = connection.drafted_write(&sending, access, how);
             let result = ran.await;
             let (stage, outcome) = match &result {
                 Ok(wrote) if commit => (
@@ -366,6 +376,10 @@ impl Assistant {
                 Ok(wrote) => (
                     WriteStage::Tried { rows: wrote.rows },
                     format!("trial, rolled back: {} would change", rows_said(wrote.rows)),
+                ),
+                Err(error) if commit && error.lost() => (
+                    WriteStage::Unknown,
+                    format!("unknown, the connection was lost: {error}"),
                 ),
                 Err(error) => (
                     WriteStage::Failed(error.to_string().into()),
@@ -399,6 +413,7 @@ pub(super) fn rows_said(rows: u64) -> String {
 }
 
 /// An audit entry for one drafted write, its outcome to come.
+#[derive(Clone)]
 struct Audited {
     label: Box<str>,
     database: Box<str>,
@@ -421,22 +436,24 @@ impl Audited {
     }
 
     fn record(
-        self,
+        &self,
         outcome: String,
         cx: &gpui::App,
     ) -> impl Future<Output = Option<Option<i64>>> + use<> {
+        // Written on the store's thread.
+        let entry = self.clone();
         cx.global::<Local>().ask(move |store| {
             store
                 .audit(&Audit {
                     scope: Scope {
-                        connection: &self.label,
-                        database: &self.database,
+                        connection: &entry.label,
+                        database: &entry.database,
                     },
                     actor: Actor::Ai,
                     surface: Surface::Work,
-                    sql: &self.sql,
-                    question: Some(&self.question),
-                    approved_by: self.approved_by.as_deref(),
+                    sql: &entry.sql,
+                    question: Some(&entry.question),
+                    approved_by: entry.approved_by.as_deref(),
                     outcome: &outcome,
                 })
                 // The write's own outcome is shown either way; a failed

@@ -603,6 +603,44 @@ fn a_tile_filters_the_others_and_is_looked_into(cx: &mut TestAppContext) {
     assert_eq!(read(&view, 2, cx), before, "nothing read again");
 }
 
+/// A filter changed and put back while its answer was still being read: the
+/// late answer is another value's, and never shows under this one's name.
+#[gpui::test]
+fn a_late_answer_is_never_shown_under_another_filter(cx: &mut TestAppContext) {
+    const SLOW: &str = "SELECT id, note FROM sales.orders \
+                        CROSS JOIN (SELECT pg_sleep(0.4)) s WHERE id <= :most ORDER BY id";
+    let (shell, _sent, cx) = shop_converse("sqz_window_dash_late", cx);
+    let (questions, view) = views(&shell, cx);
+    click("rail-questions", cx);
+    keep(&questions, SLOW, "The first few", cx);
+    click("rail-dashboards", cx);
+    new_blank(cx);
+    cx.simulate_input("Late");
+    click("put-1", cx);
+    let set = |value: &str, cx: &mut VisualTestContext| {
+        view.update_in(cx, |view, window, cx| {
+            view.dev_take("filter", "most", window, cx);
+            view.dev_take("set", value, window, cx);
+        });
+    };
+    set("most=2", cx);
+    until(cx, "two rows", |cx| {
+        view.read_with(cx, |view, _| {
+            view.reads().is_some_and(|(_, rows)| rows == [(1, 2)])
+        })
+    });
+    set("most=1", cx);
+    cx.run_until_parked();
+    set("most=2", cx);
+    let started = std::time::Instant::now();
+    while started.elapsed() < std::time::Duration::from_millis(1500) {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        cx.run_until_parked();
+        let rows = view.read_with(cx, |view, _| view.reads().unwrap().1);
+        assert_eq!(rows, [(1, 2)], "it says 2");
+    }
+}
+
 /// A filter on a column reaches the questions whose rows have it, though
 /// none has a filter of its own, and the picked tile can be left out.
 #[gpui::test]

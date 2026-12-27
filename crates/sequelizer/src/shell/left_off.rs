@@ -130,7 +130,7 @@ impl Shell {
     }
 
     /// A query's tab as it was, unrun.
-    fn bring_back(
+    pub(super) fn bring_back(
         &mut self,
         query: KeptQuery,
         window: &mut Window,
@@ -211,6 +211,9 @@ impl Shell {
     /// still in flight can hold this view past the next window's opening,
     /// which must find what was written here and not be written over.
     pub(super) fn keep_last(&mut self, cx: &gpui::App) {
+        if self.was_emptied() && matches!(self.keeping, Keeping::On { .. }) {
+            self.keeping = Keeping::Emptied;
+        }
         self.keep_tabs(cx);
         self.keeping = Keeping::Off;
     }
@@ -293,7 +296,7 @@ impl QueryTab {
     }
 
     /// The tab as it is kept; `None` for one that isn't.
-    fn kept(&self, home: bool, cx: &gpui::App) -> Option<KeptTab> {
+    pub(super) fn kept(&self, home: bool, cx: &gpui::App) -> Option<KeptTab> {
         // The store's own copies, for its thread.
         if let Some(waiting) = &self.waiting {
             return Some(KeptTab::Object {

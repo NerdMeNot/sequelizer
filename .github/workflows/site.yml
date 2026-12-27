@@ -1,0 +1,42 @@
+name: Site
+
+# Puts website/ on Cloudflare Pages (the project `sequelizer`) when it changes on main, or by hand.
+# It uses the NerdMeNot org's CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID, and does nothing until
+# this repository's variable DEPLOY is "true". The domain, sequelizer.in, is attached to the Pages
+# project in Cloudflare's dashboard, once.
+on:
+  push:
+    branches: [main]
+    paths: [website/**, .github/workflows/site.yml]
+  workflow_dispatch:
+
+concurrency:
+  group: site
+  # A cancelled run can stop a deploy halfway.
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Deploy
+    if: github.ref == 'refs/heads/main' && vars.DEPLOY == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # Its README is for whoever changes it.
+      - run: rm website/README.md
+      # The first deploy creates the project; later ones find it there.
+      - name: Make sure the Pages project exists
+        uses: cloudflare/wrangler-action@v4
+        continue-on-error: true
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages project create sequelizer --production-branch=main
+      - uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy website --project-name=sequelizer --branch=main

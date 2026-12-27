@@ -8,6 +8,9 @@ python3 -m http.server 8123 -d website   # then http://127.0.0.1:8123
 
 Opening `index.html` as a file works too.
 
+`.github/workflows/site.yml` puts it on Cloudflare Pages when it changes on `main`, once the repository's
+variable `DEPLOY` is `true`.
+
 | File | What |
 |---|---|
 | `index.html` | The home page: one idea a section, each on a flat colour, most of them something to press |
@@ -23,7 +26,7 @@ cancelled left out). Its `win-*.webp` pictures are whole windows, in light. The 
 page's head is `https://sequelizer.in/`, the domain the site is for.
 
 Screenshots are of the real app on `scripts/eval/demo.sql`'s invented shop, taken with the
-`SEQUELIZER_DEV_*` variables in `AGENTS.md`. In the one of Converse the model's reply was written by
+`SEQUELIZER_DEV_*` variables in `docs/trying-the-app.md`. In the one of Converse the model's reply was written by
 hand, and the page says so. What the pages play out (a connection that breaks, what the AI may do) uses
 the app's own words and rules: correct it when those change.
 

@@ -78,18 +78,20 @@ fn each_record(
 }
 
 /// Learns `path`'s columns from all its records, telling `read` (bytes
-/// read, the file's size) as it goes. `Ok(None)` when nobody is
-/// listening any more.
+/// read, the file's size) as it goes. Its first record names them where
+/// `header` says so, or with `None` where it looks to. `Ok(None)` when
+/// nobody is listening any more.
 ///
 /// # Errors
 /// When the file can't be opened or read as delimited text.
 pub fn survey(
     path: &Path,
+    header: Option<bool>,
     read: &watch::Sender<(u64, u64)>,
 ) -> Result<Option<(char, Surveyed)>, String> {
     let size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
     read.send_replace((0, size));
-    let mut survey = Survey::default();
+    let mut survey = Survey::told(header);
     let mut told = 0;
     let delimiter = each_record(
         path,
@@ -230,7 +232,7 @@ mod tests {
         });
         let file = temp("batches.csv", &text);
         let (tell, heard) = watch::channel((0, 0));
-        let (delimiter, surveyed) = survey(&file.0, &tell).unwrap().unwrap();
+        let (delimiter, surveyed) = survey(&file.0, None, &tell).unwrap().unwrap();
         assert_eq!(
             (delimiter, surveyed.header, surveyed.records),
             (';', true, 3000)
@@ -279,7 +281,7 @@ mod tests {
         let file = temp("stop.csv", &text);
         let (tell, heard) = watch::channel((0, 0));
         drop(heard);
-        assert_eq!(survey(&file.0, &tell), Ok(None));
+        assert_eq!(survey(&file.0, None, &tell), Ok(None));
         let (batches, queue) = mpsc::channel(1);
         drop(queue);
         let import = ImportFile {
@@ -296,10 +298,13 @@ mod tests {
         let file = temp("bad.csv", "a,b\n1,\"open\n");
         let (tell, _heard) = watch::channel((0, 0));
         assert_eq!(
-            survey(&file.0, &tell),
+            survey(&file.0, None, &tell),
             Err("a quoted field opened on line 2 never closes".to_owned())
         );
         let empty = temp("empty.csv", "");
-        assert_eq!(survey(&empty.0, &tell), Err("the file is empty".to_owned()));
+        assert_eq!(
+            survey(&empty.0, None, &tell),
+            Err("the file is empty".to_owned())
+        );
     }
 }

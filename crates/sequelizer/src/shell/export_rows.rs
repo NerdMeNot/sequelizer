@@ -182,6 +182,11 @@ impl Written {
     }
 }
 
+/// Writes `bytes` to `place`, whole or not at all.
+pub(super) fn write_whole(place: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    Written::new(place.to_path_buf())?.with(bytes)?.finish(None)
+}
+
 impl Drop for Written {
     fn drop(&mut self) {
         if !self.done {

@@ -161,7 +161,7 @@ What needs a person is said at the top with the statement that puts it right, wh
 
 ### `crates/sequelizer/src/shell/import.rs`
 
-Import a CSV: a view of its own that the page it was opened on holds and draws over itself: a table's Data (its rows go into that table, or a new one), or an empty database's page (a new table, in `public` or the first schema the login may make one in). The columns are matched or named, their types guessed and picked, every row tried on the server and rolled back before Import is offered; the shell, which has the connection, runs it, and a table it made opens and is read into the lists.
+Import a CSV: a view of its own that the page it was opened on holds and draws over itself: a table's Data (its rows go into that table, or a new one), or an empty database's page (a new table, in `public` or the first schema the login may make one in). The columns are matched or named, their types guessed and picked, every row tried on the server and rolled back before Import is offered; the shell, which has the connection, runs it, and a table it made opens and is read into the lists. Whether the first line names the columns is guessed (`Survey`), and the person's to put right: the file is read again as they say.
 
 ### `crates/sequelizer/src/shell/uses.rs`
 
@@ -225,7 +225,7 @@ What a result's columns mean: each column's own table and name come from the ser
 
 ### `crates/sequelizer/src/shell/export_rows.rs`
 
-Export, for a query's rows: CSV, Excel or JSON, to a file or the clipboard (up to 16 MiB). Rows all held with no value cut are written as they are; otherwise the query is read again whole, a part at a time (`sequelizer-pg`'s `whole.rs`: a second cursor, read-only, inside a savepoint in the person's transaction, rolled back), so a large result never sits in memory. The file is written beside its place and moved there once complete; stopped or failed, nothing is left. The bytes come from `sequelizer-engine`'s `rows_file.rs` over `export.rs` and `xlsx.rs` (a workbook streamed with no dependency: its sizes are patched in at the end).
+Export, for a query's rows: CSV, Excel or JSON, to a file or the clipboard (up to 16 MiB). Rows all held with no value cut are written as they are; otherwise the query is read again whole, a part at a time (`sequelizer-pg`'s `whole.rs`: a second cursor, read-only, inside a savepoint in the person's transaction, rolled back), so a large result never sits in memory. The file is written beside its place and moved there once complete; stopped or failed, nothing is left. The bytes come from `sequelizer-engine`'s `rows_file.rs` over `export.rs` and `xlsx.rs` (a workbook streamed with no dependency: its sizes are patched in at the end). `write_whole` does the same for a small file (a diagram, a conversation).
 
 ### `crates/sequelizer/src/shell/plan.rs`
 
@@ -391,7 +391,7 @@ MySQL 8.0+ and MariaDB 10.6+, over their own wire protocol written here (`wire.r
 
 DuckLake 1.1 on DuckDB 2.0.1, linked in (`scripts/duckdb.sh`: ducklake, postgres_scanner, sqlite_scanner, httpfs, azure, parquet, json and icu; nothing is downloaded or loaded while the app runs). Blocking: call it from a lake's own thread. Open (never making a lake or upgrading a catalog unless asked; keys are temporary secrets, never on disk), the catalog, queries a page at a time, plans, a table's pages and edits (a lake has no keys: rows go by `rowid`; a file's by its primary key, else by `rowid` and a hash of the row, since a file's rowids move when it is compacted).
 
-`file.rs` is what only a DuckDB file has: keys, indexes, sequences, generated columns, import, whole exports, history and upkeep, how its catalog is doing (`listed.rs`), drafted writes. `ai.rs`: the AI's session, a DuckDB of its own attached read-only and locked, each statement judged from its plan before it runs. `shared.rs`: the catalogs in DuckDB files this program has open, each opened once: the crate's one piece of shared state, since two DuckDBs on one file would corrupt it.
+`file.rs` is what only a DuckDB file has: keys, indexes, sequences, generated columns, import, whole exports, history and upkeep, how its catalog is doing (`listed.rs`), drafted writes. `ai.rs`: the AI's session, a DuckDB of its own attached read-only and locked, each statement judged from its plan before it runs. `shared.rs`: the catalogs in DuckDB files this program has open, each opened once: the crate's one piece of shared state, since two DuckDBs on one file would corrupt it. `shared.rs`: one DuckDB per file in this program; a file its last window is closing is opened again only once it is closed.
 
 ### `crates/sequelizer-sqlite`
 

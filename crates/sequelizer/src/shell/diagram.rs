@@ -17,6 +17,7 @@ use sequelizer_context::Name;
 use sequelizer_engine::ObjectKind;
 use sequelizer_engine::diagram::{Diagram, Inks, Lists, Spot};
 
+use super::export_rows::write_whole;
 use super::meaning::{Meaning, MeaningEvent};
 use super::table::{downloads, shown};
 use super::{ObjectTab, Shell, Shown};
@@ -577,7 +578,7 @@ impl DiagramView {
         };
         let svg = self.drawn.svg(&self.spots, self.lists, &inks);
         let writing = cx.background_spawn(async move {
-            match std::fs::write(&path, svg) {
+            match write_whole(&path, svg.as_bytes()) {
                 Ok(()) => format!("Saved to {}", shown(&path)),
                 Err(error) => format!("Couldn\u{2019}t save it: {error}"),
             }

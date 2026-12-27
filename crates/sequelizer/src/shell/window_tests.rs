@@ -1063,7 +1063,7 @@ fn many_tables_are_said_by_schema(cx: &mut TestAppContext) {
 /// from its columns, which then opens and is in the list.
 #[gpui::test]
 fn a_csv_starts_an_empty_database(cx: &mut TestAppContext) {
-    use super::import::{ImportInto, counts, failure, mapped, reported};
+    use super::import::{ImportInto, counts, failure, mapped, records_of, reported};
     const BARE: &str = "sqz_window_import";
     cx.executor().allow_parking();
     let io = Io::start().unwrap();
@@ -1111,6 +1111,13 @@ fn a_csv_starts_an_empty_database(cx: &mut TestAppContext) {
         cx.debug_bounds("import-existing").is_none(),
         "there is no table to choose"
     );
+    // Its first line is a row if a person says so, and names again.
+    for (choice, records) in [("import-first-line-1", 3), ("import-first-line-0", 2)] {
+        click(choice, cx);
+        until(cx, "the file read as that", |cx| {
+            dialog.read_with(cx, |d, _| records_of(d) == Some(records))
+        });
+    }
     for button in ["import-check", "import-go"] {
         click(button, cx);
         until(cx, "an answer", |cx| {

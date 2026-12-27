@@ -15,6 +15,7 @@ use gpui::{
 };
 use sequelizer_store::{Scope, ThreadSummary, ThreadTurn};
 
+use super::export_rows::write_whole;
 use crate::assets::Icon;
 use crate::field::{FieldEvent, TextField};
 use crate::local::Local;
@@ -403,7 +404,7 @@ impl ConversationList {
             let Ok(writing) = this.update(cx, |_, cx| {
                 cx.global::<Local>().ask(move |store| {
                     let turns = store.thread(id).map_err(|error| error.to_string())?;
-                    std::fs::write(path, markdown(&title, &turns))
+                    write_whole(&path, markdown(&title, &turns).as_bytes())
                         .map_err(|error| error.to_string())
                 })
             }) else {

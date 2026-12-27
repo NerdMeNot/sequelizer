@@ -132,7 +132,12 @@ impl Dashboards {
 
     /// Makes one from a table, its time gathered so its shape shows, and
     /// opens it to be changed.
-    pub(super) fn make(&mut self, begin: &Begin, window: &Window, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn make(
+        &mut self,
+        begin: &Begin,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.making.is_reading() || self.must_finish(cx) {
             return;
         }
@@ -164,14 +169,24 @@ impl Dashboards {
         cx.notify();
     }
 
+    #[cfg(all(test, feature = "server-tests"))]
+    pub(in crate::shell) const fn is_making(&self) -> bool {
+        self.making.is_reading()
+    }
+
     /// Keeps the questions of a dashboard being made, in a folder of its
     /// name, and opens it with each on it, and the filters that suit them.
     fn keep_made(
-        &self,
+        &mut self,
         name: String,
         (made, filters): (Vec<Starts>, Vec<(Blank, Box<str>)>),
-        cx: &Context<Self>,
+        cx: &mut Context<Self>,
     ) {
+        // Another was begun while the table was looked at: it stays.
+        if self.must_finish(cx) {
+            self.making = Making::No;
+            return;
+        }
         let looks: Vec<_> = made.iter().map(|starts| starts.look.chart).collect();
         let folder: Box<str> = name.as_str().into();
         self.keep(
@@ -199,6 +214,11 @@ impl Dashboards {
                         return;
                     }
                 };
+                // The same, while its questions were kept.
+                if view.must_finish(cx) {
+                    view.forget_made(made, &Board::named(&name), cx);
+                    return;
+                }
                 let board =
                     made.iter()
                         .zip(looks)

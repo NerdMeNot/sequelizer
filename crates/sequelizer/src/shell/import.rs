@@ -12,7 +12,7 @@
 //! The page it was opened on holds the dialog and draws it over itself; the
 //! shell, which has the connection, runs what it asks for.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui::{
     AnyElement, Context, Entity, EventEmitter, FocusHandle, IntoElement, KeyDownEvent,
@@ -31,7 +31,7 @@ use crate::theme;
 use crate::theme::Palette;
 use crate::theme::size::{HAIR, ICON_SMALL, RADIUS, RADIUS_LARGE, S1, S2, S3, S4, S6};
 use crate::theme::ty::Type as _;
-use crate::ui::{Button, Kind as ButtonKind, menu_panel, menu_row, popover_shadow};
+use crate::ui::{Button, Kind as ButtonKind, menu_panel, menu_row, popover_shadow, segmented};
 use crate::units;
 
 /// One file column and where it goes.
@@ -146,6 +146,8 @@ pub(super) struct Import {
     picking: Option<Pick>,
     focus: FocusHandle,
     step: Step,
+    /// The file being read again, its first line said to be something else.
+    again: Option<Task<()>>,
     /// Asked of the shell: import (`true`) or only check.
     commit: bool,
     saving: Option<Task<()>>,
@@ -296,36 +298,7 @@ impl Import {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (tell, mut heard) = tokio::sync::watch::channel((0, 0));
-        let (answer, answered) = tokio::sync::oneshot::channel();
-        // The reader's own copy of the path: it outlives this call.
-        let reading = path.clone();
-        cx.background_spawn(async move {
-            answer.send(crate::delimited::survey(&reading, &tell)).ok();
-        })
-        // It stops by itself once nobody hears it: see `survey`.
-        .detach();
-        let task = cx.spawn(async move |view, cx| {
-            while heard.changed().await.is_ok() {
-                let (read, size) = *heard.borrow_and_update();
-                let shown = view.update(cx, |view, cx| {
-                    if let Step::Reading {
-                        read: r, size: s, ..
-                    } = &mut view.step
-                    {
-                        (*r, *s) = (read, size);
-                        cx.notify();
-                    }
-                });
-                if shown.is_err() {
-                    return;
-                }
-            }
-            let surveyed = answered
-                .await
-                .unwrap_or_else(|_| Err("the file couldn't be read".to_owned()));
-            view.update(cx, |view, cx| view.surveyed(surveyed, cx)).ok();
-        });
+        let task = Self::survey(&path, None, cx);
         let name = path.file_name().map_or_else(
             || path.display().to_string(),
             |n| n.to_string_lossy().into_owned(),
@@ -361,9 +334,58 @@ impl Import {
                 size: 0,
                 _task: task,
             },
+            again: None,
             commit: false,
             saving: None,
         }
+    }
+
+    /// Reads the file to learn its columns; dropped, the reading stops.
+    fn survey(path: &Path, header: Option<bool>, cx: &Context<Self>) -> Task<()> {
+        let (tell, mut heard) = tokio::sync::watch::channel((0, 0));
+        let (answer, answered) = tokio::sync::oneshot::channel();
+        // The reader's own copy of the path: it outlives this call.
+        let reading = path.to_path_buf();
+        cx.background_spawn(async move {
+            let surveyed = crate::delimited::survey(&reading, header, &tell);
+            // The dialog closed meanwhile.
+            answer.send(surveyed).ok();
+        })
+        // It stops by itself once nobody hears it: see `survey`.
+        .detach();
+        cx.spawn(async move |view, cx| {
+            while heard.changed().await.is_ok() {
+                let (read, size) = *heard.borrow_and_update();
+                let shown = view.update(cx, |view, cx| {
+                    if let Step::Reading {
+                        read: r, size: s, ..
+                    } = &mut view.step
+                    {
+                        (*r, *s) = (read, size);
+                        cx.notify();
+                    }
+                });
+                if shown.is_err() {
+                    return;
+                }
+            }
+            let surveyed = answered
+                .await
+                .unwrap_or_else(|_| Err("the file couldn't be read".to_owned()));
+            view.update(cx, |view, cx| view.surveyed(surveyed, cx)).ok();
+        })
+    }
+
+    /// The first line names the columns, or is a row, a person says: the
+    /// file is read again as that, with the columns there until it is.
+    fn first_line_is(&mut self, names: bool, cx: &mut Context<Self>) {
+        if self.header == names || !matches!(self.step, Step::Mapping | Step::Failed(_)) {
+            return;
+        }
+        self.header = names;
+        self.picking = None;
+        self.again = Some(Self::survey(&self.path, Some(names), cx));
+        cx.notify();
     }
 
     /// The file read: its columns matched to the table's, or why it
@@ -373,6 +395,7 @@ impl Import {
         surveyed: Result<Option<(char, Surveyed)>, String>,
         cx: &mut Context<Self>,
     ) {
+        self.again = None;
         match surveyed {
             Ok(Some((delimiter, file))) => {
                 let names: Vec<&str> = self.columns().iter().map(|(name, _)| &**name).collect();
@@ -485,6 +508,7 @@ impl Import {
     /// runs it.
     fn press(&mut self, commit: bool, cx: &mut Context<Self>) {
         if (!commit || self.is_named(cx))
+            && self.again.is_none()
             && !matches!(self.step, Step::Checking { .. } | Step::Importing { .. })
         {
             self.commit = commit;
@@ -1021,6 +1045,21 @@ impl Import {
             .flex()
             .flex_col()
             .gap(px(S2))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(S2))
+                    .child(div().caption().text_color(rgb(palette.muted)).child("The first line is"))
+                    .child(segmented(
+                        palette,
+                        "import-first-line",
+                        [(true, "Column names", None), (false, "A row", None)],
+                        self.header,
+                        cx,
+                        |view, names, _, cx| view.first_line_is(names, cx),
+                    )),
+            )
             .children(self.place.table.as_ref().map(|table| {
                 div()
                     .flex()
@@ -1040,9 +1079,8 @@ impl Import {
                 )
             })
             .child(div().caption().text_color(rgb(palette.muted)).child(format!(
-                "{} · UTF-8 · {delimiter} · {} · empty fields are NULL. Check tries every row and writes nothing.",
+                "{} · UTF-8 · {delimiter} · empty fields are NULL. Check tries every row and writes nothing.",
                 units::bytes(self.bytes),
-                if self.header { "header row" } else { "no header row" },
             )))
     }
 
@@ -1087,7 +1125,7 @@ impl Import {
                     format!("Check all {}", units::count(records, "row", "rows")),
                 )
                 .kind(ButtonKind::Primary)
-                .disabled(checking || !plan)
+                .disabled(checking || !plan || self.again.is_some())
                 .render(palette)
                 .debug_selector(|| "import-check".to_owned())
                 .on_click(cx.listener(|view, _, _, cx| view.press(false, cx))),
@@ -1464,6 +1502,16 @@ pub(super) fn state(dialog: &Import) -> String {
 #[cfg(all(test, feature = "server-tests"))]
 pub(super) const fn mapped(dialog: &Import) -> bool {
     matches!(dialog.step, Step::Mapping)
+}
+
+/// The records to import, once the file is read as a person said: for tests.
+#[cfg(all(test, feature = "server-tests"))]
+pub(super) const fn records_of(dialog: &Import) -> Option<u64> {
+    if dialog.again.is_none() && mapped(dialog) {
+        Some(dialog.records)
+    } else {
+        None
+    }
 }
 
 /// A check or an import has answered: for tests.

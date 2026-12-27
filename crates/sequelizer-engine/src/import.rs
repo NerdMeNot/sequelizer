@@ -369,6 +369,8 @@ fn cut(value: &str) -> &str {
 /// records there are. Holds nothing of the records themselves.
 #[derive(Debug, Clone, Default)]
 pub struct Survey {
+    /// Whether the first record names the columns, where a person said.
+    told: Option<bool>,
     header: Option<Vec<Box<str>>>,
     columns: Vec<Learning>,
     records: u64,
@@ -395,9 +397,22 @@ pub struct Surveyed {
 }
 
 impl Survey {
+    /// One that is told whether the first record names the columns, or
+    /// with `None` judges by what it holds.
+    #[must_use]
+    pub fn told(header: Option<bool>) -> Self {
+        Self {
+            told: header,
+            ..Self::default()
+        }
+    }
+
     /// Learns from the file's next record.
     pub fn add(&mut self, record: &Record) {
-        if self.header.is_none() && self.records == 0 && names_columns(record) {
+        if self.header.is_none()
+            && self.records == 0
+            && self.told.unwrap_or_else(|| names_columns(record))
+        {
             self.header = Some(record.fields().map(|n| n.trim().into()).collect());
             return;
         }
@@ -436,6 +451,7 @@ impl Survey {
                 let learning = learnt.next();
                 let name = header
                     .get(i)
+                    .filter(|name| !name.is_empty())
                     .map_or_else(|| format!("column_{}", i + 1).into(), Box::clone);
                 let (guess, sample) = learning.map_or_else(
                     || (Guess::of(std::iter::empty()), String::new()),
@@ -871,7 +887,11 @@ mod tests {
     }
 
     fn surveyed(bytes: &[u8]) -> Result<Surveyed, Unreadable> {
-        let mut survey = Survey::default();
+        told(bytes, None)
+    }
+
+    fn told(bytes: &[u8], header: Option<bool>) -> Result<Surveyed, Unreadable> {
+        let mut survey = Survey::told(header);
         for record in records(bytes, 7)? {
             survey.add(&record);
         }
@@ -937,6 +957,28 @@ mod tests {
             long.columns.first().map(|c| c.sample.chars().count()),
             Some(41)
         );
+    }
+
+    /// Names that look like values, and values that look like names: what
+    /// a person says of the first line stands.
+    #[test]
+    fn the_first_line_is_what_a_person_says_it_is() {
+        let names = |file: &Surveyed| -> Vec<String> {
+            file.columns.iter().map(|c| c.name.to_string()).collect()
+        };
+        let years = b"region,2025,2026,\nnorth,1,2,x\n";
+        let guessed = surveyed(years).unwrap();
+        assert_eq!((guessed.header, guessed.records), (false, 2));
+        let said = told(years, Some(true)).unwrap();
+        assert_eq!((said.header, said.records), (true, 1));
+        assert_eq!(names(&said), ["region", "2025", "2026", "column_4"]);
+        assert_eq!(said.columns.get(1).unwrap().guess.kind, Kind::Integer);
+
+        let words = b"ada,london\ngrace,new york\n";
+        assert!(surveyed(words).unwrap().header);
+        let said = told(words, Some(false)).unwrap();
+        assert_eq!((said.header, said.records), (false, 2));
+        assert_eq!(names(&said), ["column_1", "column_2"]);
     }
 
     #[test]

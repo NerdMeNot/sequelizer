@@ -973,6 +973,24 @@ fn a_first_dashboard_is_made_from_a_table(cx: &mut TestAppContext) {
     });
     assert_eq!(view.read_with(cx, |view, _| view.all().len()), 0);
 
+    // One begun while another is being made stays, with nothing of the
+    // other's left.
+    view.update_in(cx, |view, window, cx| {
+        let begin = questions.read(cx).begins(1, cx).remove(0);
+        view.make(&begin, window, cx);
+        view.start_new(None, window, cx);
+    });
+    cx.simulate_input("Mine");
+    until(cx, "the other to be let go", |cx| {
+        view.read_with(cx, |view, _| !view.is_making())
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
+        assert!(view.unfinished().unwrap().contains("Mine"));
+    });
+    questions.read_with(cx, |view, _| assert_eq!(view.all(), []));
+    click("dashboard-discard", cx);
+
     let tiles = made(cx);
     click("tile-close-1", cx);
     click("dashboard-done", cx);

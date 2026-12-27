@@ -17,8 +17,8 @@ Opening `index.html` as a file works too.
 | `fonts/` | Inter and JetBrains Mono NL from the app's assets, cut to Latin letters and the few signs used here. A new sign needs them cut again |
 | `img/` | The app's own mark and logos, and screenshots |
 
-Before publishing: search the pages for `Placeholder` and `class="todo"`, and give
-`og:url` and `og:image` (`img/og.png`) full addresses once there is a domain.
+Before publishing: search the pages for `Placeholder` and `class="todo"`. The address in each
+page's head is `https://sequelizer.in/`, the domain the site is for.
 
 Screenshots are of the real app on `scripts/eval/demo.sql`'s invented shop, taken with the
 `SEQUELIZER_DEV_*` variables in `AGENTS.md`. Each has a light and a `-dark` version, and most a

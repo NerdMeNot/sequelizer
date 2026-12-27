@@ -3,104 +3,54 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>How AI is kept in bounds – Sequelizer</title>
-<meta name="description" content="AI in Sequelizer can be off. Where it is on, each connection sets how far it goes, what it is told, and who runs what it writes.">
+<title>AI that stays behind your line – Sequelizer</title>
+<meta name="description" content="AI in Sequelizer can be off. Where it’s on, you set how far it goes on each database, every query is checked before it runs, and every change waits for you.">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Sequelizer">
-<meta property="og:title" content="How AI is kept in bounds – Sequelizer">
-<meta property="og:description" content="AI in Sequelizer can be off. Where it is on, each connection sets how far it goes, what it is told, and who runs what it writes.">
+<meta property="og:title" content="AI that stays behind your line">
+<meta property="og:description" content="AI in Sequelizer can be off. Where it’s on, you set how far it goes on each database, every query is checked before it runs, and every change waits for you.">
 <link rel="canonical" href="https://sequelizer.in/ai.html">
 <meta property="og:url" content="https://sequelizer.in/ai.html">
 <meta property="og:image" content="https://sequelizer.in/img/og.png">
-<meta name="color-scheme" content="light dark">
-<meta name="theme-color" content="#f4f4f6" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#202424" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#46204a">
 <link rel="icon" href="img/icon.svg" type="image/svg+xml">
-<link rel="preload" href="fonts/inter-600.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="preload" href="fonts/inter-400.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/archivo.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="site.css">
 </head>
 <body>
 <a class="skip" href="#main">Skip to the content</a>
-<header class="bar">
-<a class="brand" href="index.html"><img src="img/mark.svg" width="19" height="22" alt="">Sequelizer</a>
-<nav aria-label="Pages"><a href="databases.html">Databases</a><a href="ai.html" aria-current="page">AI</a><a class="soon" href="index.html#release">Not released yet</a></nav>
-</header>
-<nav class="rail" aria-label="The app’s sections">
-<a href="index.html#explorer"><svg class="i" viewBox="0 0 256 256" aria-hidden="true"><path d="M224,48H32a8,8,0,0,0-8,8V192a16,16,0,0,0,16,16H216a16,16,0,0,0,16-16V56A8,8,0,0,0,224,48ZM40,112H80v32H40Zm56,0H216v32H96ZM216,64V96H40V64ZM40,160H80v32H40Zm176,32H96V160H216v32Z"/></svg><span>Explorer</span></a>
-<a href="index.html#query"><svg class="i" viewBox="0 0 256 256" aria-hidden="true"><path d="M69.12,94.15,28.5,128l40.62,33.85a8,8,0,1,1-10.24,12.29l-48-40a8,8,0,0,1,0-12.29l48-40a8,8,0,0,1,10.24,12.3Zm176,27.7-48-40a8,8,0,1,0-10.24,12.3L227.5,128l-40.62,33.85a8,8,0,1,0,10.24,12.29l48-40a8,8,0,0,0,0-12.29ZM162.73,32.48a8,8,0,0,0-10.25,4.79l-64,176a8,8,0,0,0,4.79,10.26A8.14,8.14,0,0,0,96,224a8,8,0,0,0,7.52-5.27l64-176A8,8,0,0,0,162.73,32.48Z"/></svg><span>Query</span></a>
-<a href="index.html#converse"><svg class="i" viewBox="0 0 256 256" aria-hidden="true"><path d="M168,112a8,8,0,0,1-8,8H96a8,8,0,0,1,0-16h64A8,8,0,0,1,168,112Zm-8,24H96a8,8,0,0,0,0,16h64a8,8,0,0,0,0-16Zm72-8A104,104,0,0,1,79.12,219.82L45.07,231.17a16,16,0,0,1-20.24-20.24l11.35-34.05A104,104,0,1,1,232,128Zm-16,0A88,88,0,1,0,51.81,172.06a8,8,0,0,1,.66,6.54L40,216,77.4,203.53a7.85,7.85,0,0,1,2.53-.42,8,8,0,0,1,4,1.08A88,88,0,0,0,216,128Z"/></svg><span>Converse</span></a>
-<a href="index.html#dashboards"><svg class="i" viewBox="0 0 256 256" aria-hidden="true"><path d="M104,40H56A16,16,0,0,0,40,56v48a16,16,0,0,0,16,16h48a16,16,0,0,0,16-16V56A16,16,0,0,0,104,40Zm0,64H56V56h48v48Zm96-64H152a16,16,0,0,0-16,16v48a16,16,0,0,0,16,16h48a16,16,0,0,0,16-16V56A16,16,0,0,0,200,40Zm0,64H152V56h48v48Zm-96,32H56a16,16,0,0,0-16,16v48a16,16,0,0,0,16,16h48a16,16,0,0,0,16-16V152A16,16,0,0,0,104,136Zm0,64H56V152h48v48Zm96-64H152a16,16,0,0,0-16,16v48a16,16,0,0,0,16,16h48a16,16,0,0,0,16-16V152A16,16,0,0,0,200,136Zm0,64H152V152h48v48Z"/></svg><span>Dashboards</span></a>
-<a href="index.html#questions"><svg class="i" viewBox="0 0 256 256" aria-hidden="true"><path d="M140,180a12,12,0,1,1-12-12A12,12,0,0,1,140,180ZM128,72c-22.06,0-40,16.15-40,36v4a8,8,0,0,0,16,0v-4c0-11,10.77-20,24-20s24,9,24,20-10.77,20-24,20a8,8,0,0,0-8,8v8a8,8,0,0,0,16,0v-.72c18.24-3.35,32-17.9,32-35.28C168,88.15,150.06,72,128,72Zm104,56A104,104,0,1,1,128,24,104.11,104.11,0,0,1,232,128Zm-16,0a88,88,0,1,0-88,88A88.1,88.1,0,0,0,216,128Z"/></svg><span>Questions</span></a>
-<a href="index.html#optimise"><svg class="i" viewBox="0 0 256 256" aria-hidden="true"><path d="M207.06,72.67A111.24,111.24,0,0,0,128,40h-.4C66.07,40.21,16,91,16,153.13V176a16,16,0,0,0,16,16H224a16,16,0,0,0,16-16V152A111.25,111.25,0,0,0,207.06,72.67ZM224,176H119.71l54.76-75.3a8,8,0,0,0-12.94-9.42L99.92,176H32V153.13c0-3.08.15-6.12.43-9.13H56a8,8,0,0,0,0-16H35.27c10.32-38.86,44-68.24,84.73-71.66V80a8,8,0,0,0,16,0V56.33A96.14,96.14,0,0,1,221,128H200a8,8,0,0,0,0,16h23.67c.21,2.65.33,5.31.33,8Z"/></svg><span>Optimise</span></a>
-<a href="index.html#monitor"><svg class="i" viewBox="0 0 256 256" aria-hidden="true"><path d="M240,128a8,8,0,0,1-8,8H204.94l-37.78,75.58A8,8,0,0,1,160,216h-.4a8,8,0,0,1-7.08-5.14L95.35,60.76,63.28,131.31A8,8,0,0,1,56,136H24a8,8,0,0,1,0-16H50.85L88.72,36.69a8,8,0,0,1,14.76.46l57.51,151,31.85-63.71A8,8,0,0,1,200,120h32A8,8,0,0,1,240,128Z"/></svg><span>Monitor</span></a>
-</nav>
-<main id="main">
-<section class="top">
-<h1>AI that stays inside the lines you draw.</h1>
-<p class="lead">It can be off. Where it is on, each connection says how far it goes, and each query is checked against that before it runs.</p>
+<div class="plum first">
+<header class="w top"><a class="name" href="index.html"><i class="swift"></i>Sequelizer</a>
+<nav aria-label="Pages"><a href="index.html#inside">Inside the app</a><a href="databases.html">Databases</a><a href="ai.html" aria-current=page>AI</a></nav></header>
+<section class="w hero" id="main">
+<h1>You draw the line. AI stays behind it.</h1>
+<div class="lead"><p>It’s good at SQL. That’s no reason to hand it your database. Pick how far it may go, then try to get it to do something it shouldn’t.</p></div>
 </section>
-<section class="ruled" aria-labelledby="off-h">
-<h2 id="off-h">Off means gone</h2>
-<div><p>One switch for the whole app, and one for each connection. With AI off, no request to a model is made and nothing of it is drawn: no greyed-out buttons, no reminders. Everything else works as before.</p>
-<p>It doesn’t start on its own either. Until you add a provider in Settings, there is none.</p></div>
-</section>
-<section class="ruled" aria-labelledby="level-h">
-<h2 id="level-h">Three levels, set for each connection</h2>
-<div class="wide">
-<div class="scroll" tabindex="0" role="region" aria-labelledby="level-h">
-<table class="levels">
-<thead><tr><th scope="col">Level</th><th scope="col">Queries that read</th><th scope="col">Changes to rows</th></tr></thead>
-<tbody>
-<tr><th scope="row">Suggest only</th><td>Written for you. Only you can run them.</td><td>Text only</td></tr>
-<tr><th scope="row">Read</th><td>Run in a read-only session. Each one asks first, unless you say otherwise.</td><td>Text only</td></tr>
-<tr><th scope="row">Draft writes</th><td>As above.</td><td>Drafted. Each one waits for your approval.</td></tr>
-</tbody>
-</table>
-</div>
-<p>A protected environment starts at suggest only, and raising it means typing the database’s name. At no level does AI run a schema change, a grant, a server setting or a vacuum. It can write that SQL; you run it.</p>
-</div>
-</section>
-<figure class="shot mid">
-<picture>
-<source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="img/ask-s-dark.webp" width="1080" height="690">
-<source media="(max-width: 600px)" srcset="img/ask-s.webp" width="1080" height="690">
-<source media="(prefers-color-scheme: dark)" srcset="img/ask-dark.webp">
-<img src="img/ask.webp" width="1470" height="930" loading="lazy" decoding="async" alt="Converse on production: the answer says I don’t run anything on production, shows a guess to confirm, and the SQL with a Run button. Under it: Your rows stay here. The model sees them only if you send them.">
-</picture>
-<figcaption>A connection at suggest only. The model’s reply was written by hand for this picture; the app is real.</figcaption>
-</figure>
-<section class="ruled" aria-labelledby="sent-h">
-<h2 id="sent-h">What a model is told</h2>
-<div><p>Names and types of tables and columns, and what your team has said they mean; the SQL you are working on too, unless you turn that off. Rows are a separate choice for each connection, and a protected one starts by sending none.</p>
-<p>You can hold it to certain schemas or tables: it isn’t told of the others, and a query that reaches one is refused.</p>
-<p>Columns marked personal can be left out, or sent as <code>&lt;redacted&gt;</code>. A query that would work one into something else is refused.</p></div>
-</section>
-<section class="ruled" aria-labelledby="held-h">
-<h2 id="held-h">How it is held to it</h2>
-<div class="wide"><p>A prompt that says “please only read” is not a limit. Each query is checked before it runs, by whatever that database offers, with a time limit and a row limit. Where there is a doubt, it is refused.</p>
-<dl class="list">
-<div><dt>PostgreSQL</dt><dd>A read-only transaction, always rolled back. The server’s own plan says which tables and functions a query reaches.</dd></div>
-<div><dt>MySQL and MariaDB</dt><dd>A session that only reads. Neither server says beforehand what a query would reach, so it is judged from its words and the server’s lists.</dd></div>
-<div><dt>SQLite</dt><dd>The file opened read-only. SQLite names every table, column and function as the query is prepared.</dd></div>
-<div><dt>Turso</dt><dd>The query is first prepared on your Mac against empty copies of the tables, then run in a transaction that is rolled back.</dd></div>
-<div><dt>DuckDB and DuckLake</dt><dd>A read-only transaction for a file; for a lake, a separate DuckDB, attached to read and locked. The plan is checked for both.</dd></div>
-</dl></div>
-</section>
-<section class="ruled" aria-labelledby="write-h">
-<h2 id="write-h">Changes wait for you</h2>
-<div><p>At draft writes, an UPDATE it drafts shows what it would change and about how many rows. Away from production you can try it first and have it rolled back. Then you approve that one statement, or you don’t.</p>
-<p>Every statement AI runs is written to a log in the app that is only ever added to, with who approved it.</p></div>
-</section>
-<section class="ruled" aria-labelledby="who-h">
-<h2 id="who-h">Your provider, your key</h2>
-<div><p>Bring a key for Anthropic, OpenAI, Google Gemini, Azure OpenAI and others, or point it at a server of your own. With Ollama or llama.cpp on your Mac, nothing is sent to a model anywhere else.</p>
-<p>Keys are kept on your Mac and set in one place, Settings. You see each answer’s cost and tokens, and can set a limit for the month.</p></div>
-</section>
+<section class="w play judge" aria-label="Try it" data-judge>
+<div class="names four" role="group" aria-label="How far AI goes"><button type="button" aria-pressed="false">Off</button><button type="button" aria-pressed="true">Suggests</button><button type="button" aria-pressed="false">Reads</button><button type="button" aria-pressed="false">Drafts changes</button></div>
+<div class="bench"><div class="asklist" role="group" aria-label="Ask it to"><button type="button" aria-pressed="true">Count last month’s orders</button><button type="button" aria-pressed="false">List customers with their emails</button><button type="button" aria-pressed="false">Who earns over 90k?</button><button type="button" aria-pressed="false">Mark October’s paid orders shipped</button><button type="button" aria-pressed="false">Drop the old orders table</button></div>
+<div class="verdict" data-verdict="wait" role="status"><b data-word></b><p data-because></p></div></div>
+<p class="note">Drawn here, by the app’s own rules. In this one, emails are marked personal, and the salaries are in a schema the AI isn’t allowed.</p>
+</section></div>
+<main>
+<section class="gold"><div class="w what"><div class="t"><h2>Off means gone.</h2><p>Not greyed out. Not “upgrade to unlock”. With AI off, no request is made to any model and nothing of it is drawn. Everything else works as before.</p><p>One switch for the whole app, and one for each database.</p></div>
+<div class="mini" data-mini data-on="yes"><div class="mbar"><b>shop</b><button type="button" class="sw" role="switch" aria-checked="true"><span>AI</span><i></i></button></div><div class="mbody"><ul><li>Explorer</li><li>Query</li><li class="ai1">Converse</li><li>Dashboards</li><li>Questions</li></ul><div><p><span>Run</span><span>Explain</span><span class="ai1">Ask about it</span><span>Save</span></p><i></i><i></i><i></i><i></i></div></div></div></div></section>
+
+<section class="white"><div class="w stack"><h2>“Please only read” isn’t a limit.</h2><p class="under">A prompt is a request. So each query is checked before it runs, by whatever that database gives us to check it with, under a time limit and a row limit. Where there’s doubt, the answer is no.</p>
+<div class="ins"><div><h3>PostgreSQL</h3><p>A read-only transaction, always rolled back. The server’s own plan says which tables and functions a query would reach.</p></div><div><h3>MySQL and MariaDB</h3><p>A session that can only read. Neither says beforehand what a query would reach, so it’s judged from its words and the server’s lists.</p></div><div><h3>SQLite</h3><p>The file, opened read-only. SQLite names every table, column and function as the query is prepared.</p></div><div><h3>Turso</h3><p>Prepared first on your Mac, against empty copies of the tables. Then run, and rolled back.</p></div><div><h3>DuckDB and DuckLake</h3><p>A read-only transaction for a file. For a lake, a separate DuckDB that’s attached to read, and locked. The plan is checked for both.</p></div></div></div></section>
+
+<section class="coral"><div class="w prod"><div class="t"><h2>Every change waits for your yes.</h2><p>Each one, by itself. You see what it would change and about how many rows. Away from production you can try it first and have it rolled back.</p><p>Schema changes, grants, settings and vacuums it never runs, at any level. It can write that SQL; you run it.</p></div>
+<div class="commit" data-draft><p class="ttl">Drafted, not run</p><pre><code>UPDATE public.orders
+SET status = 'shipped'
+WHERE status = 'paid'
+  AND placed_at &lt; '2025-11-01'</code></pre><p>Updates public.orders: about 170 rows.</p><div class="row"><button type="button" class="btn try">Try it</button><button type="button" class="btn">Approve…</button></div><p class="done" role="status" data-done></p></div></div></section>
+
+<section class="ink"><div class="w stack"><h2>What a model is told.</h2><div class="ins"><div><h3>Always, where AI is on</h3><p>Names and types of tables and columns, and what your team says they mean.</p></div><div><h3>Unless you turn it off</h3><p>The SQL you’re working on.</p></div><div><h3>Only if you turn it on</h3><p>Rows. A protected database starts by sending none.</p></div><div><h3>Only inside the fence</h3><p>Hold it to certain schemas or tables. It isn’t told of the others, and a query that reaches one is refused.</p></div><div><h3>Personal columns</h3><p>Left out, or sent as &lt;redacted&gt;. A query that works one into something else is refused.</p></div><div><h3>A log you can read</h3><p>Every statement it runs is written down, with who approved it. The log is only ever added to.</p></div></div></div></section>
+
+<section class="mint"><div class="w stack"><h2>Your key. Your model. Your limit.</h2><p class="under">Bring a key for Anthropic, OpenAI, Google Gemini, Azure OpenAI and others, or point it at a server of your own. With Ollama or llama.cpp on your Mac, nothing goes to a model anywhere else. Every answer says what it cost, and you can cap the month.</p></div></section>
 </main>
-<footer>
-<p>PostgreSQL, MySQL, MariaDB, SQLite, Turso, DuckDB and DuckLake are names and trademarks of their owners. Sequelizer uses them, and their logos, only to say what it connects to.</p>
-<p>Set in <a href="fonts/Inter-OFL.txt">Inter</a> and <a href="fonts/JetBrainsMono-OFL.txt">JetBrains Mono</a>, both under the SIL Open Font License.</p>
-</footer>
+<footer class="pine"><div class="w"><nav aria-label="More"><a href="index.html#inside">Inside the app</a><a href="databases.html">Databases</a><a href="ai.html">AI</a></nav>
+<p>PostgreSQL, MySQL, MariaDB, SQLite, Turso, DuckDB, DuckLake and the other names here are trademarks of their owners. Sequelizer uses them, and their logos, only to say what it connects to. Set in Archivo, Inter and JetBrains Mono, under the SIL Open Font License.</p></div></footer>
+<script src="site.js"></script>
 </body>
 </html>

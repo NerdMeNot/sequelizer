@@ -3,83 +3,59 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Databases and ways to connect – Sequelizer</title>
-<meta name="description" content="PostgreSQL 14+, MySQL 8.0+, MariaDB 10.6+, SQLite, Turso, DuckDB and DuckLake: what Sequelizer does with each, and the ways it connects.">
+<title>Bring the database you’ve got – Sequelizer</title>
+<meta name="description" content="PostgreSQL 14+, MySQL 8.0+, MariaDB 10.6+, SQLite, Turso, DuckDB and DuckLake: what each one gets in Sequelizer, and every way to reach it.">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Sequelizer">
-<meta property="og:title" content="Databases and ways to connect – Sequelizer">
-<meta property="og:description" content="PostgreSQL 14+, MySQL 8.0+, MariaDB 10.6+, SQLite, Turso, DuckDB and DuckLake: what Sequelizer does with each, and the ways it connects.">
+<meta property="og:title" content="Bring the database you’ve got">
+<meta property="og:description" content="PostgreSQL 14+, MySQL 8.0+, MariaDB 10.6+, SQLite, Turso, DuckDB and DuckLake: what each one gets in Sequelizer, and every way to reach it.">
 <link rel="canonical" href="https://sequelizer.in/databases.html">
 <meta property="og:url" content="https://sequelizer.in/databases.html">
 <meta property="og:image" content="https://sequelizer.in/img/og.png">
-<meta name="color-scheme" content="light dark">
-<meta name="theme-color" content="#f4f4f6" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#202424" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#bdebd8">
 <link rel="icon" href="img/icon.svg" type="image/svg+xml">
-<link rel="preload" href="fonts/inter-600.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="preload" href="fonts/inter-400.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/archivo.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="site.css">
 </head>
 <body>
 <a class="skip" href="#main">Skip to the content</a>
-<header class="bar">
-<a class="brand" href="index.html"><img src="img/mark.svg" width="19" height="22" alt="">Sequelizer</a>
-<nav aria-label="Pages"><a href="databases.html" aria-current="page">Databases</a><a href="ai.html">AI</a><a class="soon" href="index.html#release">Not released yet</a></nav>
-</header>
-<nav class="rail" aria-label="The app’s sections">
-<a href="index.html#explorer"><svg class="i" viewBox="0 0 256 256" aria-hidden="true"><path d="M224,48H32a8,8,0,0,0-8,8V192a16,16,0,0,0,16,16H216a16,16,0,0,0,16-16V56A8,8,0,0,0,224,48ZM40,112H80v32H40Zm56,0H216v32H96ZM216,64V96H40V64ZM40,160H80v32H40Zm176,32H96V160H216v32Z"/></svg><span>Explorer</span></a>
-<a href="index.html#query"><svg class="i" viewBox="0 0 256 256" aria-hidden="true"><path d="M69.12,94.15,28.5,128l40.62,33.85a8,8,0,1,1-10.24,12.29l-48-40a8,8,0,0,1,0-12.29l48-40a8,8,0,0,1,10.24,12.3Zm176,27.7-48-40a8,8,0,1,0-10.24,12.3L227.5,128l-40.62,33.85a8,8,0,1,0,10.24,12.29l48-40a8,8,0,0,0,0-12.29ZM162.73,32.48a8,8,0,0,0-10.25,4.79l-64,176a8,8,0,0,0,4.79,10.26A8.14,8.14,0,0,0,96,224a8,8,0,0,0,7.52-5.27l64-176A8,8,0,0,0,162.73,32.48Z"/></svg><span>Query</span></a>
-<a href="index.html#converse"><svg class="i" viewBox="0 0 256 256" aria-hidden="true"><path d="M168,112a8,8,0,0,1-8,8H96a8,8,0,0,1,0-16h64A8,8,0,0,1,168,112Zm-8,24H96a8,8,0,0,0,0,16h64a8,8,0,0,0,0-16Zm72-8A104,104,0,0,1,79.12,219.82L45.07,231.17a16,16,0,0,1-20.24-20.24l11.35-34.05A104,104,0,1,1,232,128Zm-16,0A88,88,0,1,0,51.81,172.06a8,8,0,0,1,.66,6.54L40,216,77.4,203.53a7.85,7.85,0,0,1,2.53-.42,8,8,0,0,1,4,1.08A88,88,0,0,0,216,128Z"/></svg><span>Converse</span></a>
-<a href="index.html#dashboards"><svg class="i" viewBox="0 0 256 256" aria-hidden="true"><path d="M104,40H56A16,16,0,0,0,40,56v48a16,16,0,0,0,16,16h48a16,16,0,0,0,16-16V56A16,16,0,0,0,104,40Zm0,64H56V56h48v48Zm96-64H152a16,16,0,0,0-16,16v48a16,16,0,0,0,16,16h48a16,16,0,0,0,16-16V56A16,16,0,0,0,200,40Zm0,64H152V56h48v48Zm-96,32H56a16,16,0,0,0-16,16v48a16,16,0,0,0,16,16h48a16,16,0,0,0,16-16V152A16,16,0,0,0,104,136Zm0,64H56V152h48v48Zm96-64H152a16,16,0,0,0-16,16v48a16,16,0,0,0,16,16h48a16,16,0,0,0,16-16V152A16,16,0,0,0,200,136Zm0,64H152V152h48v48Z"/></svg><span>Dashboards</span></a>
-<a href="index.html#questions"><svg class="i" viewBox="0 0 256 256" aria-hidden="true"><path d="M140,180a12,12,0,1,1-12-12A12,12,0,0,1,140,180ZM128,72c-22.06,0-40,16.15-40,36v4a8,8,0,0,0,16,0v-4c0-11,10.77-20,24-20s24,9,24,20-10.77,20-24,20a8,8,0,0,0-8,8v8a8,8,0,0,0,16,0v-.72c18.24-3.35,32-17.9,32-35.28C168,88.15,150.06,72,128,72Zm104,56A104,104,0,1,1,128,24,104.11,104.11,0,0,1,232,128Zm-16,0a88,88,0,1,0-88,88A88.1,88.1,0,0,0,216,128Z"/></svg><span>Questions</span></a>
-<a href="index.html#optimise"><svg class="i" viewBox="0 0 256 256" aria-hidden="true"><path d="M207.06,72.67A111.24,111.24,0,0,0,128,40h-.4C66.07,40.21,16,91,16,153.13V176a16,16,0,0,0,16,16H224a16,16,0,0,0,16-16V152A111.25,111.25,0,0,0,207.06,72.67ZM224,176H119.71l54.76-75.3a8,8,0,0,0-12.94-9.42L99.92,176H32V153.13c0-3.08.15-6.12.43-9.13H56a8,8,0,0,0,0-16H35.27c10.32-38.86,44-68.24,84.73-71.66V80a8,8,0,0,0,16,0V56.33A96.14,96.14,0,0,1,221,128H200a8,8,0,0,0,0,16h23.67c.21,2.65.33,5.31.33,8Z"/></svg><span>Optimise</span></a>
-<a href="index.html#monitor"><svg class="i" viewBox="0 0 256 256" aria-hidden="true"><path d="M240,128a8,8,0,0,1-8,8H204.94l-37.78,75.58A8,8,0,0,1,160,216h-.4a8,8,0,0,1-7.08-5.14L95.35,60.76,63.28,131.31A8,8,0,0,1,56,136H24a8,8,0,0,1,0-16H50.85L88.72,36.69a8,8,0,0,1,14.76.46l57.51,151,31.85-63.71A8,8,0,0,1,200,120h32A8,8,0,0,1,240,128Z"/></svg><span>Monitor</span></a>
-</nav>
-<main id="main">
-<section class="top">
-<h1>What it opens, and how it gets there.</h1>
-<p class="lead">One app and one set of keys for all of them. Where a database lacks something, its screen isn’t shown; where it has something of its own, that has a place.</p>
-</section>
-<div class="engines">
-<section class="engine" id="postgresql" aria-labelledby="postgresql-h"><img src="img/engines.svg#postgres" width="40" height="40" alt=""><div class="name"><h2 id="postgresql-h">PostgreSQL</h2><p>14 and newer</p></div><div class="body"><p>Tested against every major version from 14 to 18.</p><p>Where Sequelizer goes furthest: plans, Optimise, Monitor, replicas, triggers, policies, extensions, publications.</p><p>Optimise reads the statistics of <code>pg_stat_statements</code>, and shows what to run where it is missing.</p></div></section>
-<section class="engine" id="mysql" aria-labelledby="mysql-h"><img src="img/engines.svg#mysql" width="40" height="40" alt=""><div class="name"><h2 id="mysql-h">MySQL</h2><p>8.0 and newer</p></div><div class="body"><p>Tested on 8.0, 8.4 and 9.</p><p>Optimise works from <code>performance_schema</code>, and tries an index on a temporary copy of the table, never on the table.</p></div></section>
-<section class="engine" id="mariadb" aria-labelledby="mariadb-h"><img src="img/engines.svg#mariadb" width="40" height="40" alt=""><div class="name"><h2 id="mariadb-h">MariaDB</h2><p>10.6 and newer</p></div><div class="body"><p>Tested on 10.6, 11.8 and 12.</p><p>Paste a <code>mysql://</code> address of a MariaDB server and it is saved as MariaDB: the server says which it is.</p></div></section>
-<section class="engine" id="sqlite" aria-labelledby="sqlite-h"><img src="img/engines.svg#sqlite" width="40" height="40" alt=""><div class="name"><h2 id="sqlite-h">SQLite</h2><p>Files on your Mac</p></div><div class="body"><p>Open a file by its path, or make a new one. A mistyped path never makes one.</p><p>Its plan says what is read by row and what by index, in the same words as the others.</p></div></section>
-<section class="engine" id="turso" aria-labelledby="turso-h"><img src="img/engines.svg#libsql" width="40" height="40" alt=""><div class="name"><h2 id="turso-h">Turso</h2><p>And libSQL servers of your own</p></div><div class="body"><p>Its URL and a token. The connection’s page says whether that token may change data.</p><p>What is inside is SQLite, and is treated so.</p></div></section>
-<section class="engine" id="duckdb" aria-labelledby="duckdb-h"><img src="img/engines.svg#duckdb" width="40" height="40" alt=""><div class="name"><h2 id="duckdb-h">DuckDB</h2><p>Files here or in a store</p></div><div class="body"><p>DuckDB is built in; there is nothing to install.</p><p>A file may also sit in S3, Cloudflare R2, Google Cloud Storage, Azure or on the web. It is then opened to read.</p></div></section>
-<section class="engine" id="ducklake" aria-labelledby="ducklake-h"><img src="img/engines.svg#ducklake" width="40" height="40" alt=""><div class="name"><h2 id="ducklake-h">DuckLake</h2><p>Version 1.1</p></div><div class="body"><p>The catalog in PostgreSQL, a DuckDB file or a SQLite file; the data in a folder or a store.</p><p>A section of its own, Lake: every snapshot by day, the rows it changed, the table as it was then, and the SQL that undoes it or brings back a dropped table. Upkeep says what is kept only for history.</p></div></section>
-</div>
-<section class="ways" aria-labelledby="ways-h">
-<div class="split">
-<div class="text">
-<h2 id="ways-h">The way in</h2>
-<p class="lead">Paste a URL, or fill it in.</p>
-<p>Nothing is saved until the server has accepted it. When it doesn’t, you see which step failed: the address, what is on the way, the encryption, the password or the database.</p>
-<p>Sequelizer reads only what you give it. It doesn’t scan ports, look through your Docker containers, or open your <code>.env</code> and <code>.pgpass</code> files.</p>
-</div>
-<figure class="shot ">
-<picture>
-<source media="(prefers-color-scheme: dark)" srcset="img/form-dark.webp">
-<img src="img/form.webp" width="1250" height="1700" loading="lazy" decoding="async" alt="The New connection form: seven databases to pick from, host, port, database and user, sign in with a password, AWS, Azure or Google, encryption set to Verify the server, and Reach it with six ways: directly, an SSH bastion (picked), a proxy, Kubernetes, AWS SSM and Cloud SQL.">
-</picture>
-</figure>
-</div>
-<dl class="list">
-<div><dt>Through an SSH bastion</dt><dd>Signed in to with ssh-agent, a key file or a password, and through a second bastion where the first is behind one. You are shown each one’s host key before it is trusted. For PostgreSQL, MySQL and MariaDB.</dd></div>
-<div><dt>Through a proxy</dt><dd>SOCKS 5 or HTTP, with a user and password where it asks for them. For PostgreSQL, MySQL and MariaDB.</dd></div>
-<div><dt>In Kubernetes, or behind AWS SSM or Cloud SQL</dt><dd>Sequelizer runs the tool you already use, <code>kubectl</code>, <code>aws</code> or <code>cloud-sql-proxy</code>, while a connection needs it, and stops it after. For PostgreSQL, MySQL and MariaDB; Cloud SQL for the first two.</dd></div>
-<div><dt>By a socket</dt><dd>A socket’s path where the host goes, on this Mac or on the bastion. For PostgreSQL, MySQL and MariaDB.</dd></div>
-<div><dt>With a cloud login</dt><dd>AWS, Azure or Google vouches for you and no password is kept: one is made for each connection as it opens. All three for PostgreSQL and MySQL; AWS for MariaDB. It uses the AWS profile you name, or the <code>az</code> or <code>gcloud</code> command you have signed in with.</dd></div>
-<div><dt>Encrypted</dt><dd>Off, required, or with the server verified, against the system’s roots or a CA file you choose. Client certificates too.</dd></div>
-<div><dt>To files in a store</dt><dd>For DuckDB and DuckLake: access keys, an AWS profile, <code>az login</code>, service principals, tokens, or nothing where the files are public.</dd></div>
-<div><dt>With the password kept, or not</dt><dd>Kept on this Mac, or asked for each time and never written down.</dd></div>
-<div><dt>With no way in at all</dt><dd>When the server can’t be reached, open the connection anyway. Your questions, dashboards, saved SQL and history are there to read.</dd></div>
-</dl>
-</section>
+<div class="mint first">
+<header class="w top"><a class="name" href="index.html"><i class="swift"></i>Sequelizer</a>
+<nav aria-label="Pages"><a href="index.html#inside">Inside the app</a><a href="databases.html" aria-current=page>Databases</a><a href="ai.html">AI</a></nav></header>
+<section class="w hero" id="main">
+<h1>Bring the one you’ve got.</h1>
+<div class="lead"><p>Seven databases, one app, one set of keys. Each is spoken to in its own dialect, and has a place for what only it can do.</p></div>
+<div class="row7"><a href="#postgresql"><img src="img/engines.svg?pine#postgres" width="56" height="56" alt="">PostgreSQL</a><a href="#mysql"><img src="img/engines.svg?pine#mysql" width="56" height="56" alt="">MySQL</a><a href="#mariadb"><img src="img/engines.svg?pine#mariadb" width="56" height="56" alt="">MariaDB</a><a href="#sqlite"><img src="img/engines.svg?pine#sqlite" width="56" height="56" alt="">SQLite</a><a href="#turso"><img src="img/engines.svg?pine#libsql" width="56" height="56" alt="">Turso</a><a href="#duckdb"><img src="img/engines.svg?pine#duckdb" width="56" height="56" alt="">DuckDB</a><a href="#ducklake"><img src="img/engines.svg?pine#ducklake" width="56" height="56" alt="">DuckLake</a></div>
+</section></div>
+<main>
+<section class="white"><div class="w cards">
+<article class="pine wide2" id="postgresql"><header><img src="img/engines.svg?pine#postgres" width="56" height="56" alt=""><h2>PostgreSQL</h2><b>14 and newer</b></header><p class="hot">Where it goes furthest.</p><p>Plans in plain words, replicas, triggers, policies, extensions and publications. Optimise works from pg_stat_statements, and tells you what to run where it’s missing. Tested on every version from 14 to 18.</p>
+<div class="plan" aria-hidden="true"><div><span>Read every order_events</span><i style="--v:1"></i><b>24,750 rows</b></div><div class="lit"><span>With an index</span><i style="--v:.01"></i><b>2 rows</b></div></div></article>
+<article class="gold" id="mysql"><header><img src="img/engines.svg?pine#mysql" width="56" height="56" alt=""><h2>MySQL</h2><b>8.0 and newer</b></header><p class="hot">Try the index. Not on the table.</p><p>Optimise reads performance_schema, and tries an index on a temporary copy. Your table isn’t touched. Tested on 8.0, 8.4 and 9.</p></article>
+<article class="coral" id="mariadb"><header><img src="img/engines.svg?pine#mariadb" width="56" height="56" alt=""><h2>MariaDB</h2><b>10.6 and newer</b></header><p class="hot">It’s not MySQL. We noticed.</p><p>Paste a mysql:// address, and if a MariaDB server answers, it’s saved as MariaDB. Tested on 10.6, 11.8 and 12.</p></article>
+<article class="grey" id="sqlite"><header><img src="img/engines.svg?pine#sqlite" width="56" height="56" alt=""><h2>SQLite</h2><b>Files on your Mac</b></header><p class="hot">It’s a file. Open it.</p><p>By its path, or make a new one. Its plan says what’s read by row and what by index, in the same words as the others.</p></article>
+<article class="plum" id="turso"><header><img src="img/engines.svg?pine#libsql" width="56" height="56" alt=""><h2>Turso</h2><b>And your own libSQL</b></header><p class="hot">A URL and a token.</p><p>You’re told whether that token may change data before you find out the other way.</p></article>
+<article class="mint" id="duckdb"><header><img src="img/engines.svg?pine#duckdb" width="56" height="56" alt=""><h2>DuckDB</h2><b>Here or in a store</b></header><p class="hot">Already built in.</p><p>Nothing to install. A file can also sit in S3, R2, Google Cloud, Azure or on the web, and is then opened to read.</p></article>
+<article class="ink wide3" id="ducklake"><header><img src="img/engines.svg?pine#ducklake" width="56" height="56" alt=""><h2>DuckLake</h2><b>Version 1.1</b></header><div class="two"><div><p class="hot">Wednesday is still there.</p><p>A lake keeps every version of its tables. Pick a day to see the table as it was, see which rows changed, and get the SQL that undoes it. Even a dropped table can come back. The catalog sits in PostgreSQL, a DuckDB file or a SQLite file.</p></div>
+<div class="lake" data-lake><div class="days" role="group" aria-label="Day"><button type="button" data-rows="9,730 rows" data-did="170 orders added" aria-pressed="false">Mon</button><button type="button" data-rows="9,900 rows" data-did="170 orders added" aria-pressed="false">Tue</button><button type="button" data-rows="8,662 rows" data-did="1,238 cancelled orders deleted. Somebody was tidying." aria-pressed="false">Wed</button><button type="button" data-rows="8,662 rows" data-did="A column added: gift_note" aria-pressed="false">Thu</button><button type="button" data-rows="9,900 rows" data-did="Wednesday undone" aria-pressed="true">Fri</button></div><p class="big2" data-rows-now>9,900 rows</p><p data-did-now role="status">Wednesday undone</p></div></div></article>
+</div></section>
+
+<section class="ink"><div class="w stack"><h2>If it can’t, you won’t see a dead button.</h2>
+<p class="under">What a database doesn’t have, its window doesn’t show.</p><div class="wide" tabindex="0" role="region" aria-label="What each database gets"><table class="gets"><thead><tr><td></td><th scope="col">PostgreSQL</th><th scope="col">MySQL</th><th scope="col">MariaDB</th><th scope="col">SQLite</th><th scope="col">Turso</th><th scope="col">DuckDB</th><th scope="col">DuckLake</th></tr></thead><tbody><tr><th scope="row">Look around, query, edit rows</th><td class="y"><i></i><span>Yes</span></td><td class="y"><i></i><span>Yes</span></td><td class="y"><i></i><span>Yes</span></td><td class="y"><i></i><span>Yes</span></td><td class="y"><i></i><span>Yes</span></td><td class="y"><i></i><span>Yes</span></td><td class="y"><i></i><span>Yes</span></td></tr><tr><th scope="row">Ask in words</th><td class="y"><i></i><span>Yes</span></td><td class="y"><i></i><span>Yes</span></td><td class="y"><i></i><span>Yes</span></td><td class="y"><i></i><span>Yes</span></td><td class="y"><i></i><span>Yes</span></td><td class="y"><i></i><span>Yes</span></td><td class="y"><i></i><span>Yes</span></td></tr><tr><th scope="row">Dashboards and questions</th><td class="y"><i></i><span>Yes</span></td><td class="y"><i></i><span>Yes</span></td><td class="y"><i></i><span>Yes</span></td><td class="y"><i></i><span>Yes</span></td><td class="y"><i></i><span>Yes</span></td><td class="y"><i></i><span>Yes</span></td><td class="y"><i></i><span>Yes</span></td></tr><tr><th scope="row">Optimise</th><td class="y"><i></i><span>Yes</span></td><td class="y"><i></i><span>Yes</span></td><td class="y"><i></i><span>Yes</span></td><td><span>No</span></td><td><span>No</span></td><td><span>No</span></td><td><span>No</span></td></tr><tr><th scope="row">Monitor</th><td class="y"><i></i><span>Yes</span></td><td class="y"><i></i><span>Yes</span></td><td class="y"><i></i><span>Yes</span></td><td><span>No</span></td><td><span>No</span></td><td><span>No</span></td><td><span>No</span></td></tr><tr><th scope="row">SSH, proxy, Kubernetes, SSM</th><td class="y"><i></i><span>Yes</span></td><td class="y"><i></i><span>Yes</span></td><td class="y"><i></i><span>Yes</span></td><td><span>No</span></td><td><span>No</span></td><td><span>No</span></td><td><span>No</span></td></tr><tr><th scope="row">Files in S3, R2, Google Cloud or Azure</th><td><span>No</span></td><td><span>No</span></td><td><span>No</span></td><td><span>No</span></td><td><span>No</span></td><td class="y"><i></i><span>Yes</span></td><td class="y"><i></i><span>Yes</span></td></tr><tr><th scope="row">Every past version of a table</th><td><span>No</span></td><td><span>No</span></td><td><span>No</span></td><td><span>No</span></td><td><span>No</span></td><td><span>No</span></td><td class="y"><i></i><span>Yes</span></td></tr></tbody></table></div></div></section>
+
+<section class="coral"><div class="w prod"><div class="t"><h2>When it won’t connect, you’ll know why.</h2><p>“Connection failed” helps nobody. Sequelizer goes one step at a time and stops at the one that broke. Nothing is saved until the server has said yes.</p><p>Go on, break something.</p></div>
+<div class="commit trip" data-trip><p class="ttl">Connecting to shop</p><ol><li><button type="button" data-ok="Signed in to the bastion" data-now="Signing in to the bastion" data-why="Nothing is answering at bastion.example.com:22. Is the bastion running?" aria-pressed="false"><i></i><span>Signed in to the bastion</span><small>Break it</small></button></li><li><button type="button" data-ok="Reached db.internal:5432" data-now="Reaching db.internal:5432" data-why="The bastion opened the way, but db.internal:5432 doesn’t answer at its end. Check the host and port, and that the database is running." aria-pressed="false"><i></i><span>Reached db.internal:5432</span><small>Break it</small></button></li><li><button type="button" data-ok="Encrypted with TLSv1.3" data-now="Encrypting" data-why="The server’s certificate couldn’t be verified. Sequelizer never falls back to an unencrypted connection by itself." aria-pressed="false"><i></i><span>Encrypted with TLSv1.3</span><small>Break it</small></button></li><li><button type="button" data-ok="Signed in as reporting" data-now="Signing in as reporting" data-why="The database turned this password down for reporting." aria-pressed="false"><i></i><span>Signed in as reporting</span><small>Break it</small></button></li></ol><p class="done" role="status" data-why>It connects: PostgreSQL 17.10.</p></div></div></section>
+
+<section class="mint"><div class="w stack"><h2>Every way in.</h2><div class="ins"><div><h3>An SSH bastion</h3><p>ssh-agent, a key file or a password. Two of them, where one is behind another.</p></div><div><h3>A proxy</h3><p>SOCKS 5 or HTTP.</p></div><div><h3>Kubernetes, AWS SSM, Cloud SQL</h3><p>It runs the kubectl, aws or cloud-sql-proxy you already have, and stops it after. Cloud SQL is for PostgreSQL and MySQL.</p></div><div><h3>A socket</h3><p>On this Mac, or on the bastion.</p></div><div><h3>Your cloud login</h3><p>AWS, Azure or Google vouches for you, so there’s no password to keep. MariaDB takes AWS.</p></div><div><h3>Certificates</h3><p>Verify the server with your system’s roots or a CA file. Client certificates too.</p></div><div><h3>A store’s keys</h3><p>For DuckDB and DuckLake: access keys, an AWS profile, az login, tokens, or nothing where the files are public.</p></div><div><h3>A password, or not</h3><p>Kept on this Mac, or asked for each time and never written down.</p></div></div><p class="fine">Unless one says otherwise, these are for PostgreSQL, MySQL and MariaDB. <a href="index.html#far">Draw the route to yours</a></p></div></section>
+
+<section class="plum"><div class="w stack"><h2>It doesn’t go through your drawers.</h2>
+<ul class="no"><li>Scan your ports</li><li>Look through Docker</li><li>Open your .env</li><li>Read your .pgpass</li></ul>
+<p class="under">It reads what you give it, and nothing it found by itself.</p></div></section>
+
+<section class="gold"><div class="w stack"><h2>And when the server’s down?</h2><p class="under">Open it anyway. Your questions, dashboards, saved SQL and history are on your Mac, so they’re all there to read.</p></div></section>
 </main>
-<footer>
-<p>PostgreSQL, MySQL, MariaDB, SQLite, Turso, DuckDB and DuckLake are names and trademarks of their owners. Sequelizer uses them, and their logos, only to say what it connects to.</p>
-<p>Set in <a href="fonts/Inter-OFL.txt">Inter</a> and <a href="fonts/JetBrainsMono-OFL.txt">JetBrains Mono</a>, both under the SIL Open Font License.</p>
-</footer>
+<footer class="pine"><div class="w"><nav aria-label="More"><a href="index.html#inside">Inside the app</a><a href="databases.html">Databases</a><a href="ai.html">AI</a></nav>
+<p>PostgreSQL, MySQL, MariaDB, SQLite, Turso, DuckDB, DuckLake and the other names here are trademarks of their owners. Sequelizer uses them, and their logos, only to say what it connects to. Set in Archivo, Inter and JetBrains Mono, under the SIL Open Font License.</p></div></footer>
+<script src="site.js"></script>
 </body>
 </html>

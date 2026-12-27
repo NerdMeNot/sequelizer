@@ -10,11 +10,11 @@ Opening `index.html` as a file works too.
 
 | File | What |
 |---|---|
-| `index.html`, `home.css`, `home.js` | The home page: one idea a section, each on a flat colour, most of them something to press. No library |
-| `databases.html` | Each database, and the ways to connect |
+| `index.html` | The home page: one idea a section, each on a flat colour, most of them something to press |
+| `databases.html` | Each database, what it gets, and the ways to connect |
 | `ai.html` | How AI is kept in bounds |
-| `site.css` | The other two pages, still in the first look. Colours and radii are the app's (`crates/sequelizer/src/theme`) |
-| `fonts/` | Archivo (from Google Fonts, SIL Open Font License) for the home page's headlines; Inter and JetBrains Mono NL from the app's assets, cut to Latin letters and the few signs used here. A new sign needs them cut again |
+| `site.css`, `site.js` | All three pages. No library; each part of the script starts only on the page that has it |
+| `fonts/` | Archivo (from Google Fonts, SIL Open Font License) for headlines; Inter and JetBrains Mono NL from the app's assets, cut to Latin letters and the few signs used here. A new sign needs them cut again |
 | `img/` | The app's own mark and logos, and screenshots |
 
 The figures in the home page's drawn window are the demo shop's own (November 2026, refunded and
@@ -22,8 +22,9 @@ cancelled left out). Its `win-*.webp` pictures are whole windows, in light. The 
 page's head is `https://sequelizer.in/`, the domain the site is for.
 
 Screenshots are of the real app on `scripts/eval/demo.sql`'s invented shop, taken with the
-`SEQUELIZER_DEV_*` variables in `AGENTS.md`. Each has a light and a `-dark` version, and most a
-`-s` crop for phones. In the two of Converse the model's reply was written by hand, and the
-page says so. Change a picture's size and its `width` and `height` change too.
+`SEQUELIZER_DEV_*` variables in `AGENTS.md`. In the one of Converse the model's reply was written by
+hand, and the page says so. What the pages play out (a connection that breaks, what the AI may do) uses
+the app's own words and rules: correct it when those change. The pictures without `win-` in their name
+are the first site's; no page uses them.
 
 "Light enough to leave open" repeats the limits in `scripts/baseline.sh`: correct it when they change.

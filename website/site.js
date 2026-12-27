@@ -5,6 +5,7 @@
   const make = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; };
   const press = (list, on) => list.forEach(b => b.setAttribute('aria-pressed', String(b === on)));
 
+  if ($('[data-play]')) {
   // An answer from start to finish. It plays while it is in view, until somebody touches it.
   const play = $('[data-play]'), steps = all('.steps button', play), typed = $('[data-typed]', play), hold = $('[data-hold]', play);
   const words = typed.textContent, lasts = [3400, 3000, 6000, 6500];
@@ -72,4 +73,35 @@
   const names = all('.names button');
   const set = i => { press(names, names[i]); $('[data-told]').replaceChildren(...told.map((t, n) => make('li', n < does[i][0] ? '' : 'no', t))); $('[data-does]').textContent = does[i][1]; };
   names.forEach((b, i) => b.onclick = () => set(i)); set(1);
+  }
+
+  // Databases: a lake's days, and a connection that breaks where you break it
+  const lake = $('[data-lake]');
+  if (lake) {
+    const days = all('button', lake);
+    days.forEach(b => b.onclick = () => { press(days, b); $('[data-rows-now]').textContent = b.dataset.rows; $('[data-did-now]').textContent = b.dataset.did; });
+    const trip = $('[data-trip]'), parts = all('li button', trip), why = $('p[data-why]', trip), fine = why.textContent;
+    parts.forEach((b, i) => b.onclick = () => {
+      const mend = b.classList.contains('bad');
+      press(parts, mend ? null : b);
+      parts.forEach((p, n) => { p.className = mend || n < i ? '' : n === i ? 'bad' : 'not'; $('span', p).textContent = mend || n < i ? p.dataset.ok : p.dataset.now; $('small', p).textContent = !mend && n === i ? 'Mend it' : 'Break it'; });
+      why.textContent = mend ? fine : b.dataset.why;
+    });
+  }
+
+  // AI: what it may do, the switch, and a change that waits
+  const judge = $('[data-judge]');
+  if (judge) {
+    const ran = ['ok', 'It asks, then runs.', 'In a session that can only read, with a time limit and a row limit. You can let reads run without asking.'], wrote = ['wait', 'Written. Not run.', 'You get the SQL. You run it, or you don’t. What comes back stays on your Mac until you send it.'], text = ['wait', 'Just words.', 'It can write the UPDATE. At this level nobody runs it but you.'], never = ['no', 'Never.', 'Not at any level. It can write the SQL for you to read, and running it is up to you.'], fence = ['no', 'Refused.', 'It was never told those tables exist. If a query reaches one anyway, it’s stopped before it runs.'];
+    const rules = [[wrote, ran, ran], [wrote, ['ok', 'Yes, minus the emails.', 'You see them. The model gets <redacted> in their place, or no column at all, as you’ve set it.'], 1], [fence, fence, fence], [text, text, ['wait', 'It waits for you.', 'It shows what would change and about how many rows: 170. Then you approve that one statement, or you don’t.']], [never, never, never]];
+    rules[1][2] = rules[1][1];
+    const levels = all('.names button', judge), asks = all('.asklist button', judge), box = $('.verdict', judge); let level = 1, ask = 0;
+    const say = () => { press(levels, levels[level]); press(asks, asks[ask]); const [k, word, because] = level ? rules[ask][level - 1] : ['off', 'Nobody’s there.', 'With AI off there’s nothing to ask. No request is made, and its buttons are gone.']; box.dataset.verdict = k; $('[data-word]').textContent = word; $('[data-because]').textContent = because; };
+    levels.forEach((b, i) => b.onclick = () => { level = i; say(); }); asks.forEach((b, i) => b.onclick = () => { ask = i; say(); }); say();
+    const mini = $('[data-mini]'), sw = $('.sw', mini);
+    sw.onclick = () => { const on = mini.dataset.on !== 'yes'; mini.dataset.on = on ? 'yes' : 'no'; sw.setAttribute('aria-checked', String(on)); };
+    const draft = $('[data-draft]'), [attempt, approve] = all('button', draft), said = $('[data-done]', draft), name = $('.ttl', draft);
+    attempt.onclick = () => { said.textContent = 'It changed 170 rows, and all of it was rolled back.'; };
+    approve.onclick = () => { attempt.disabled = approve.disabled = true; name.textContent = 'Approved by you'; said.textContent = 'In the app it would run now, and the log would say you said yes.'; };
+  }
 }

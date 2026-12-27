@@ -162,7 +162,7 @@ impl Turso {
                 rows: changes(sql).then_some(gave.changed),
             });
         }
-        // It ran once, whatever it did: its rows are all kept.
+        // It ran once, whatever it did: its rows are kept, up to `KEPT_ONCE`.
         let rows = OpenRows::once(server, u64::MAX, |takes| {
             takes.columns(server.columns(sql, gave.columns));
             for row in &gave.rows {

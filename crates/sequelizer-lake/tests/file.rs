@@ -674,3 +674,32 @@ fn a_json_member_is_read_as_a_column() {
     let rest = file.table_page(&query, Some(&key), 0, 2, 2).unwrap();
     assert_eq!((rest.rows(), rest.cell(0, 2)), (1, Some(Cell::Null)));
 }
+
+/// 80 MB returned by a statement that can't run again: it finishes, its
+/// rows are counted, and only so many are kept.
+#[test]
+fn what_a_statement_returns_is_kept_up_to_a_limit() {
+    let (_folder, file) = made();
+    file.run("CREATE TABLE wide (a VARCHAR)").unwrap();
+    let sql = "INSERT INTO wide SELECT repeat('x', 4000) FROM range(20000) RETURNING a";
+    let Ran::Rows(mut rows) = file.run(sql).unwrap() else {
+        panic!("rows");
+    };
+    assert_eq!(rows.count().unwrap(), 20_000);
+    assert_eq!(rows.known_len(), Some(20_000));
+    let first = rows.fetch(0, 200).unwrap();
+    assert_eq!(first.rows(), 200);
+    let error = rows.fetch(19_000, 200).unwrap_err();
+    assert!(error.to_string().contains("ran once"), "{error}");
+    // What was kept is still here.
+    assert_eq!(rows.fetch(0, 200).unwrap().rows(), 200);
+    drop(rows);
+    let Ran::Rows(mut counted) = file.run("SELECT count(*) FROM wide").unwrap() else {
+        panic!("rows");
+    };
+    let page = counted.fetch(0, 1).unwrap();
+    let Some(Cell::Text { text, .. }) = page.cell(0, 0) else {
+        panic!("a count");
+    };
+    assert_eq!(text, "20000");
+}

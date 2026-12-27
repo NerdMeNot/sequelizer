@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 use duckdb::arrow::array::{Array, ArrayRef, StringArray, StructArray};
 use duckdb::arrow::util::display::{ArrayFormatter, FormatOptions};
 use sequelizer_engine::filter::Family;
-use sequelizer_engine::result::{CELL_LIMIT, Cell, Page, ResultColumn};
+use sequelizer_engine::result::{CELL_LIMIT, Cell, KEPT_ONCE, Page, ResultColumn, past_kept};
 
 use crate::catalog::Row;
 use crate::sql::{body, first_word};
@@ -43,6 +43,8 @@ pub struct OpenRows<'c> {
     kept_bytes: usize,
     /// Rows taken from the statement so far.
     taken: u64,
+    /// How many of them were kept, where it was too much for all.
+    held: Option<u64>,
     len: Option<u64>,
 }
 
@@ -157,6 +159,7 @@ impl<'c> OpenRows<'c> {
             kept: VecDeque::new(),
             kept_bytes: 0,
             taken: 0,
+            held: None,
             len: None,
         })
     }
@@ -182,6 +185,7 @@ impl<'c> OpenRows<'c> {
             kept: VecDeque::new(),
             kept_bytes: 0,
             taken: 0,
+            held: None,
             len: None,
         };
         let only = match &*rows.columns {
@@ -236,6 +240,9 @@ impl<'c> OpenRows<'c> {
                 break;
             }
         }
+        if let Some(held) = self.held.filter(|held| end.min(self.taken) > *held) {
+            return Err(Error::Unexpected(past_kept(held)));
+        }
         let cells = (start..end.min(self.taken)).flat_map(|row| self.row(row));
         Ok(Page::of_held(start, self.columns.len(), cells)?)
     }
@@ -279,7 +286,7 @@ impl<'c> OpenRows<'c> {
     }
 
     /// Lets go of what is before `start`, while there is too much. What a
-    /// statement gave that can't run again is all kept.
+    /// statement gave that can't run again stays, up to [`KEPT_ONCE`].
     fn forget_before(&mut self, start: u64) {
         while self.query.is_some()
             && self.kept_bytes > KEPT_BYTES
@@ -305,6 +312,13 @@ impl<'c> OpenRows<'c> {
             self.statement = None;
             return Ok(false);
         };
+        // It can't run again: read to its end all the same.
+        if self.query.is_none() && self.kept_bytes > KEPT_ONCE {
+            self.held.get_or_insert(self.taken);
+            let more = u64::try_from(batch.len()).unwrap_or(u64::MAX);
+            self.taken = self.taken.saturating_add(more);
+            return Ok(true);
+        }
         let page = page_of(&batch, self.taken)?;
         self.taken = self.taken.saturating_add(rows_in(&page));
         self.kept_bytes = self.kept_bytes.saturating_add(page.weight());

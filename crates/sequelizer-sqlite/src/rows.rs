@@ -14,7 +14,7 @@ use rusqlite::{Connection, OptionalExtension as _, Statement};
 use sequelizer_context::Name;
 use sequelizer_engine::Dialect;
 use sequelizer_engine::filter::Family;
-use sequelizer_engine::result::{Cell, Origin, Page, ResultColumn};
+use sequelizer_engine::result::{Cell, KEPT_ONCE, Origin, Page, ResultColumn, past_kept};
 
 use crate::error::refused;
 use crate::here::give;
@@ -54,6 +54,8 @@ pub struct OpenRows<'c, S = File> {
     kept_bytes: usize,
     /// Rows read so far, from the first.
     taken: u64,
+    /// How many of them were kept, where it was too much for all.
+    held: Option<u64>,
     len: Option<u64>,
 }
 
@@ -152,7 +154,7 @@ fn open<'c>(file: &'c File, sql: &str) -> Result<Ran<'c>> {
             rows: changes(sql).then(|| rows.try_into().unwrap_or(u64::MAX)),
         });
     }
-    // It ran once, whatever it did: its rows are all kept.
+    // It ran once, whatever it did: its rows are kept, up to `KEPT_ONCE`.
     let rows = OpenRows::once(file, u64::MAX, |takes| {
         give(&file.person, &mut statement, 0, takes)
     })?;
@@ -277,6 +279,9 @@ struct Reading {
     /// Read at least this far.
     end: u64,
     read: usize,
+    /// It may run only once: read to its end, keeping what there is room for.
+    is_once: bool,
+    held: Option<u64>,
     started: Instant,
     spare: String,
 }
@@ -289,6 +294,10 @@ impl Takes for Reading {
     }
 
     fn row(&mut self, values: &dyn Values) -> Result<bool> {
+        if self.held.is_some() {
+            self.at += 1;
+            return Ok(self.at < self.end);
+        }
         for (column, seen) in self.seen.iter_mut().enumerate() {
             let value = values.value(column)?;
             let shown = text(value, false, &mut self.spare);
@@ -304,6 +313,9 @@ impl Takes for Reading {
         self.read = self.read.saturating_add(self.page.weight());
         let next = Page::new(self.at, self.seen.len());
         self.pages.push(std::mem::replace(&mut self.page, next));
+        if self.is_once && self.read > KEPT_ONCE {
+            self.held = Some(self.at);
+        }
         Ok(!(is_enough && (self.started.elapsed() > AHEAD || self.read > AHEAD_BYTES)))
     }
 }
@@ -317,6 +329,7 @@ impl<'c, S: Source> OpenRows<'c, S> {
             kept: VecDeque::new(),
             kept_bytes: 0,
             taken: 0,
+            held: None,
             len: None,
         }
     }
@@ -364,6 +377,9 @@ impl<'c, S: Source> OpenRows<'c, S> {
     /// Rows `start..start + count`: fewer at the end.
     pub fn fetch(&mut self, start: u64, count: u32) -> Result<Page> {
         let end = start.saturating_add(count.into());
+        if let Some(held) = self.held.filter(|held| end.min(self.taken) > *held) {
+            return Err(Error::Unexpected(past_kept(held)));
+        }
         if self.kept.front().map_or(self.taken, |page| page.start) > start {
             self.kept.clear();
             self.kept_bytes = 0;
@@ -415,6 +431,8 @@ impl<'c, S: Source> OpenRows<'c, S> {
             at: self.taken,
             end,
             read: 0,
+            is_once: self.query.is_none(),
+            held: None,
             started: Instant::now(),
             spare: String::new(),
         };
@@ -424,6 +442,7 @@ impl<'c, S: Source> OpenRows<'c, S> {
         }
         self.keep(reading.page);
         self.taken = reading.at;
+        self.held = reading.held;
         if ended {
             self.len = Some(self.taken);
         }

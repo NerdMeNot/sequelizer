@@ -408,6 +408,29 @@ fn a_deadlock_ends_the_transaction_and_it_is_known() {
     }
 }
 
+/// 80 MB from a statement that can't run again: it finishes, its rows are
+/// counted, and only so many are kept.
+#[test]
+fn what_a_procedure_returns_is_kept_up_to_a_limit() {
+    let shop = Shop::with(
+        "CREATE PROCEDURE wide() BEGIN \
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 142) \
+         SELECT REPEAT('x', 4000) AS a FROM n CROSS JOIN n AS m; END",
+    );
+    let Ran::Rows(mut rows) = shop.server.run("CALL wide()").unwrap() else {
+        panic!("rows");
+    };
+    assert_eq!(rows.known_len(), Some(20_164));
+    let first = rows.fetch(0, 200).unwrap();
+    assert_eq!(first.rows(), 200);
+    let error = rows.fetch(19_000, 200).unwrap_err();
+    assert!(error.to_string().contains("ran once"), "{error}");
+    // What was kept is still here.
+    assert_eq!(rows.fetch(0, 200).unwrap().rows(), 200);
+    drop(rows);
+    assert_eq!(shop.run("SET @a = 1"), None);
+}
+
 #[test]
 fn a_procedure_and_other_statements_answer() {
     let shop = Shop::with(

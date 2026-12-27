@@ -163,6 +163,30 @@ fn rows_are_read_a_page_at_a_time_and_the_file_let_go() {
     assert_eq!((last.rows(), last.start), (1, 3_000_000));
 }
 
+/// 80 MB returned by a statement that can't run again: it finishes, its
+/// rows are counted, and only so many are kept.
+#[test]
+fn what_a_statement_returns_is_kept_up_to_a_limit() {
+    let made = shop("returned");
+    let file = &made.file;
+    file.run("CREATE TABLE t (a)").unwrap();
+    let sql = "INSERT INTO t WITH RECURSIVE n(i) AS \
+               (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20000) \
+               SELECT printf('%4000d', i) FROM n RETURNING a";
+    let Ran::Rows(mut rows) = file.run(sql).unwrap() else {
+        panic!("rows");
+    };
+    assert_eq!(rows.known_len(), Some(20_000));
+    let first = rows.fetch(0, 200).unwrap();
+    assert_eq!(first.rows(), 200);
+    let error = rows.fetch(19_000, 200).unwrap_err();
+    assert!(error.to_string().contains("ran once"), "{error}");
+    // What was kept is still here.
+    assert_eq!(rows.fetch(0, 200).unwrap().rows(), 200);
+    drop(rows);
+    assert_eq!(one(file, "SELECT count(*) FROM t"), "20000");
+}
+
 #[test]
 fn what_a_statement_did_is_told() {
     let made = shop("told");

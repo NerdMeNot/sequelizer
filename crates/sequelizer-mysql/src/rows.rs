@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use sequelizer_context::Name;
 use sequelizer_engine::Dialect;
-use sequelizer_engine::result::{Cell, Origin, Page, ResultColumn};
+use sequelizer_engine::result::{Cell, KEPT_ONCE, Origin, Page, ResultColumn, past_kept};
 
 use crate::line::{Answer, Heard, Line, Lot};
 use crate::sql::{body, first_word, is_query};
@@ -52,6 +52,8 @@ pub struct OpenRows<'c> {
     kept_bytes: usize,
     /// Rows read so far, from the first.
     taken: u64,
+    /// How many of them were kept, where it was too much for all.
+    held: Option<u64>,
     len: Option<u64>,
     spare: String,
 }
@@ -96,7 +98,7 @@ impl MySql {
                 let is_once = query.is_none();
                 let mut rows = OpenRows::over(self, &self.person, (said, answer), query);
                 if is_once {
-                    // It ran once, whatever it did: its rows are all kept.
+                    // It ran once, whatever it did: its rows are kept, up to `KEPT_ONCE`.
                     rows.take(u64::MAX)?;
                 }
                 Ok(Ran::Rows(Box::new(rows)))
@@ -193,6 +195,7 @@ impl<'c> OpenRows<'c> {
             kept: VecDeque::new(),
             kept_bytes: 0,
             taken: 0,
+            held: None,
             len: None,
             spare: String::new(),
         }
@@ -220,6 +223,9 @@ impl<'c> OpenRows<'c> {
     /// Rows `start..start + count`: fewer at the end.
     pub fn fetch(&mut self, start: u64, count: u32) -> Result<Page> {
         let end = start.saturating_add(count.into());
+        if let Some(held) = self.held.filter(|held| end.min(self.taken) > *held) {
+            return Err(Error::Unexpected(past_kept(held)));
+        }
         if self.kept.front().map_or(self.taken, |page| page.start) > start {
             self.kept.clear();
             self.kept_bytes = 0;
@@ -323,6 +329,12 @@ impl<'c> OpenRows<'c> {
         for mut row in lot.rows() {
             if *skip > 0 {
                 *skip -= 1;
+                continue;
+            }
+            // It can't run again: read to its end all the same.
+            if self.query.is_none() && self.kept_bytes > KEPT_ONCE {
+                self.held.get_or_insert(self.taken);
+                self.taken += 1;
                 continue;
             }
             let has_room = |page: &Page| rows_in(page) < PIECE;

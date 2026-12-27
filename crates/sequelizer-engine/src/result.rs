@@ -12,6 +12,20 @@ use crate::filter::Family;
 /// value is read on demand.
 pub const CELL_LIMIT: usize = 4096;
 
+/// Bytes kept of what a statement gave that may run only once: it can't
+/// give them again. The rest is read, so it finishes, and counted.
+pub const KEPT_ONCE: usize = 64 * 1024 * 1024;
+
+/// Said of rows past [`KEPT_ONCE`], where `held` were kept.
+#[must_use]
+pub fn past_kept(held: u64) -> Box<str> {
+    format!(
+        "the statement ran once and gave more than is kept: its first {held} rows are here. \
+         Give it fewer to return, or read them from the table"
+    )
+    .into()
+}
+
 /// What a result column's values are, for formats that tell them apart.
 #[must_use]
 pub fn kind(column: &ResultColumn) -> Kind {

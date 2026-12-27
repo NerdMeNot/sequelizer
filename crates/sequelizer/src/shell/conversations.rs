@@ -307,7 +307,8 @@ impl ConversationList {
         let asked = cx.global::<Local>().ask(move |store| {
             // Gone from the list already; a failure leaves it in the file,
             // and it comes back the next time the list is read.
-            store.forget_thread(id).ok();
+            let done = store.forget_thread(id);
+            store.noted(done);
         });
         cx.background_spawn(asked).detach();
         cx.notify();
@@ -330,7 +331,8 @@ impl ConversationList {
         self.change(
             move |store| {
                 // Left as it was, the list says so when it is read again.
-                store.pin_thread(id, pinned).ok();
+                let done = store.pin_thread(id, pinned);
+                store.noted(done);
             },
             cx,
         );
@@ -368,7 +370,8 @@ impl ConversationList {
             self.change(
                 move |store| {
                     // A name not written comes back as it was.
-                    store.rename_thread(id, &title).ok();
+                    let done = store.rename_thread(id, &title);
+                    store.noted(done);
                 },
                 cx,
             );

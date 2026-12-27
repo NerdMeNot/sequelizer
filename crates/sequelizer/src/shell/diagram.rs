@@ -295,7 +295,8 @@ impl DiagramView {
             cx.update(|cx| {
                 cx.global::<Local>().send(move |store| {
                     // Not kept, they hold as long as the tab.
-                    store.set_setting(&key, &text).ok();
+                    let done = store.set_setting(&key, &text);
+                    store.noted(done);
                 });
             });
         }));

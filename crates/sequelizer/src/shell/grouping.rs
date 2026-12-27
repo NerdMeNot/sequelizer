@@ -189,7 +189,8 @@ impl Shell {
         let id = saved.id;
         // A failure only means being asked again next time.
         local.send(move |store| {
-            store.keep_apart(id, found.group.id).ok();
+            let done = store.keep_apart(id, found.group.id);
+            store.noted(done);
         });
         cx.notify();
     }

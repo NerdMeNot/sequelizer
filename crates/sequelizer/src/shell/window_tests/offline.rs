@@ -329,3 +329,21 @@ fn the_system_quits_it_only_once_nothing_is_lost_unasked(cx: &TestAppContext) {
     cx.run_until_parked();
     assert!(may_quit(cx), "agreed to");
 }
+
+/// Something not kept in Sequelizer's own file is said, until it is read.
+#[gpui::test]
+fn what_could_not_be_kept_is_said(cx: &TestAppContext) {
+    let (_, cx) = opening(1, false, Then::default(), cx);
+    cx.update(|_, cx| crate::local::watch(cx));
+    assert!(cx.debug_bounds("unkept").is_none());
+    cx.update(|_, cx| {
+        cx.global::<Local>().send(|store| {
+            store.noted::<()>(Err(sequelizer_store::Error::NameTaken("shop".into())));
+        });
+    });
+    until(cx, "it to be said", |cx| {
+        cx.debug_bounds("unkept").is_some()
+    });
+    click("unkept-read", cx);
+    assert!(cx.debug_bounds("unkept").is_none());
+}

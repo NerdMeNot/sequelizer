@@ -1956,7 +1956,8 @@ impl Shell {
             };
             // What it records is already done (the file is written):
             // a failed write here can't undo or stop it.
-            store.audit(&entry).ok();
+            let done = store.audit(&entry);
+            store.noted(done);
         });
     }
 
@@ -3994,7 +3995,8 @@ impl Shell {
                     error: error.as_deref(),
                 };
                 // History is a convenience: a failed write must not stop work.
-                store.record(&ran).ok();
+                let done = store.record(&ran);
+                store.noted(done);
             });
             // The store's jobs run in order, so this reads the new entry.
             if self.history_shown() {
@@ -4223,7 +4225,8 @@ impl Shell {
                 what: "You added a line",
                 at: SystemTime::now(),
             };
-            store.write_knowledge(scope, Some(&name), write).ok();
+            let done = store.write_knowledge(scope, Some(&name), write);
+            store.noted(done);
         });
     }
 
@@ -4826,7 +4829,8 @@ fn record_opened(id: i64, connection: &Connection, cx: &App) {
         store.connection_opened(id, &version).ok();
         if let Some(changes) = token {
             let kept = if changes { "changes" } else { "reads" };
-            store.set_setting(&crate::db::token_key(id), kept).ok();
+            let done = store.set_setting(&crate::db::token_key(id), kept);
+            store.noted(done);
         }
     });
 }

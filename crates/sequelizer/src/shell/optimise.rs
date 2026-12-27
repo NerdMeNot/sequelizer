@@ -426,7 +426,8 @@ impl Optimise {
         };
         let asking = cx.global::<Local>().ask(move |store| {
             // One that can't be kept is still listed as it was.
-            job(store, &server).ok();
+            let done = job(store, &server);
+            store.noted(done);
             decided(store, &server)
         });
         cx.spawn(async move |view, cx| {

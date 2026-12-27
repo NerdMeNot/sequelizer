@@ -21,7 +21,7 @@ The app's threads: `io` is the one tokio runtime (all database IO), `db::Connect
 
 ### `crates/sequelizer/src/local.rs`, `connect/trouble.rs`
 
-The store is one copy of the app's at a time (`<store>.lock`, held while it is open; one opened as another quits waits four seconds for it). Where it can't be opened, `Trouble` is a global and Connections says why in the place of the saved list, never taking it for a first run. Start Afresh only renames it, and the secrets with it: a new store numbers its connections from one again. The store copies itself to `<store>.before-upgrade` before a newer version changes it.
+The store is one copy of the app's at a time (`<store>.lock`, held while it is open; one opened as another quits waits four seconds for it). Where it can't be opened, `Trouble` is a global and Connections says why in the place of the saved list, never taking it for a first run. Start Afresh only renames it, and the secrets with it: a new store numbers its connections from one again. The store copies itself to `<store>.before-upgrade` before a newer version changes it. A change nobody waits for goes through `Store::noted`, never a bare `.ok()`: where it isn't kept, `watch` says so over whatever is shown (`Unkept`).
 
 ### `crates/sequelizer/src/help.rs`
 

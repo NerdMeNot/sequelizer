@@ -262,7 +262,8 @@ impl HistoryList {
             };
             // Gone from the list already; a failure leaves it in the file,
             // and it comes back the next time the list is read.
-            store.forget_history(scope, id).ok();
+            let done = store.forget_history(scope, id);
+            store.noted(done);
         });
         cx.background_spawn(asked).detach();
         cx.notify();

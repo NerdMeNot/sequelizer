@@ -435,7 +435,8 @@ impl Assistant {
                 outcome: &outcome,
             };
             // The rows were read either way; the log is Sequelizer's own.
-            store.audit(&audit).ok();
+            let done = store.audit(&audit);
+            store.noted(done);
         });
     }
 

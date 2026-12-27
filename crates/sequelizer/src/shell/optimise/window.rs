@@ -215,7 +215,8 @@ impl Shell {
                             outcome: &outcome,
                         };
                         // The trial is over: a failed write can't undo it.
-                        store.audit(&entry).ok();
+                        let done = store.audit(&entry);
+                        store.noted(done);
                     });
                 }
                 None => self.audit(sql, outcome, Surface::Optimise, cx),

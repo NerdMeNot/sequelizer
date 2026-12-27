@@ -78,7 +78,8 @@ impl Shell {
             let (id, group) = (saved.id, saved.group.id);
             cx.global::<Local>().send(move |store| {
                 // A failure only means it is asked about next time.
-                store.insist(id, group).ok();
+                let done = store.insist(id, group);
+                store.noted(done);
             });
         }
         cx.notify();

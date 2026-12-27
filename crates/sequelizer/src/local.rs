@@ -15,6 +15,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use gpui::{App, BorrowAppContext as _};
 use sequelizer_store::Store;
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio::sync::oneshot;
 
 type Job = Box<dyn FnOnce(&mut Store) + Send>;
@@ -25,6 +26,8 @@ pub struct Local {
     thread: Option<JoinHandle<()>>,
     /// Told why the file couldn't be opened, where it couldn't.
     trouble: Option<oneshot::Receiver<Trouble>>,
+    /// Told why a change nobody waited for wasn't kept.
+    unkept: Option<UnboundedReceiver<Box<str>>>,
 }
 
 /// Why there is no store: held as a global while it is so.
@@ -37,6 +40,13 @@ pub enum Trouble {
 }
 
 impl gpui::Global for Trouble {}
+
+/// Something a person did wasn't kept, and why: held as a global until
+/// they have read it.
+#[derive(Debug)]
+pub struct Unkept(pub Box<str>);
+
+impl gpui::Global for Unkept {}
 
 /// How long another copy is given to end: one quitting closes its
 /// connections first, and the person may have opened this one at once.
@@ -61,6 +71,7 @@ impl Local {
     pub fn start(path: Option<PathBuf>) -> std::io::Result<Self> {
         let (jobs, queue) = mpsc::channel::<Job>();
         let (tell, trouble) = oneshot::channel();
+        let (missed, unkept) = unbounded_channel();
         let thread = std::thread::Builder::new()
             .name("sequelizer-store".into())
             .spawn(move || {
@@ -79,12 +90,17 @@ impl Local {
                 // Ends when every sender is gone, after the queue is empty.
                 for job in queue {
                     job(&mut store);
+                    if let Some(why) = store.take_unkept() {
+                        // The app is closing: nobody is left to tell.
+                        missed.send(why).ok();
+                    }
                 }
             })?;
         Ok(Self {
             jobs: Some(jobs),
             thread: Some(thread),
             trouble: Some(trouble),
+            unkept: Some(unkept),
         })
     }
 
@@ -176,8 +192,22 @@ fn broken(why: &dyn std::fmt::Display, path: &Path) -> Trouble {
     }
 }
 
-/// Says why the store couldn't be opened, once it couldn't.
+/// Says why the store couldn't be opened, once it couldn't, and why
+/// something wasn't kept in it, each time.
 pub fn watch(cx: &mut App) {
+    let unkept = cx.update_global::<Local, _>(|local, _| local.unkept.take());
+    if let Some(mut unkept) = unkept {
+        cx.spawn(async move |cx| {
+            // Ends with the store's thread.
+            while let Some(why) = unkept.recv().await {
+                cx.update(|cx| {
+                    cx.set_global(Unkept(why));
+                    cx.refresh_windows();
+                });
+            }
+        })
+        .detach();
+    }
     let trouble = cx.update_global::<Local, _>(|local, _| local.trouble.take());
     let Some(trouble) = trouble else { return };
     cx.spawn(async move |cx| {

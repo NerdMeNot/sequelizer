@@ -300,7 +300,8 @@ impl Connections {
             let key = key.clone();
             cx.global::<Local>().send(move |store| {
                 // A key that couldn't be stored is asked about again.
-                store.trust_host_key(&key).ok();
+                let done = store.trust_host_key(&key);
+                store.noted(done);
             });
             // The store's jobs run in order: the next try reads it.
             page.card.state = State::Idle;

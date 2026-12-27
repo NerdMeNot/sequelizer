@@ -16,12 +16,13 @@ use gpui::{
 
 use crate::assets::Icon;
 use crate::connect::{Ask, Connections};
+use crate::local::Unkept;
 use crate::settings::{self, Settings};
 use crate::shell::Shell;
-use crate::theme::size::{S3, TITLE_BAR};
+use crate::theme::size::{RADIUS_LARGE, S3, S4, TITLE_BAR};
 use crate::theme::ty::Type as _;
 use crate::theme::{self, Palette};
-use crate::ui::{Button, Kind};
+use crate::ui::{Button, Kind, popover_shadow};
 use crate::windows::Opening;
 
 actions!(frame, [GoBack]);
@@ -415,6 +416,47 @@ impl Frame {
     }
 }
 
+impl Frame {
+    /// Something wasn't kept in Sequelizer's own file: said over whatever
+    /// is shown, until it is read.
+    fn unkept(palette: &Palette, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let Unkept(why) = cx.try_global::<Unkept>()?;
+        let said = format!(
+            "Sequelizer couldn\u{2019}t write to its own file, so the last thing you did there \
+             isn\u{2019}t kept: {why}."
+        );
+        Some(
+            div()
+                .debug_selector(|| "unkept".to_owned())
+                .absolute()
+                .right(px(S4))
+                .bottom(px(S4))
+                .w(px(420.))
+                .p(px(S3))
+                .flex()
+                .items_center()
+                .gap(px(S3))
+                .rounded(px(RADIUS_LARGE))
+                .border_1()
+                .border_color(rgb(palette.border))
+                .bg(rgb(palette.work))
+                .shadow(popover_shadow(palette))
+                .child(div().flex_1().min_w_0().small().child(said))
+                .child(
+                    Button::new("unkept-read", "OK")
+                        .render(palette)
+                        .debug_selector(|| "unkept-read".to_owned())
+                        .on_click(|_, _, cx| {
+                            if cx.has_global::<Unkept>() {
+                                cx.remove_global::<Unkept>();
+                            }
+                            cx.refresh_windows();
+                        }),
+                ),
+        )
+    }
+}
+
 impl Render for Frame {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Entity handles are cheap references.
@@ -423,16 +465,18 @@ impl Render for Frame {
             Page::Work => self.shell().map(|shell| shell.clone().into()),
             Page::Settings => self.settings.clone().map(Into::into),
         };
-        let root = div().ui().size_full().flex().flex_col();
-        if !self.page.over() {
-            return root.children(page);
-        }
         let palette = theme::palette(cx);
+        let root = div().ui().relative().size_full().flex().flex_col();
+        let unkept = Self::unkept(palette, cx);
+        if !self.page.over() {
+            return root.children(page).children(unkept);
+        }
         root.key_context("Over")
             .track_focus(&self.focus)
             .on_action(cx.listener(|frame, _: &GoBack, window, cx| frame.go_back(window, cx)))
             .bg(rgb(palette.work))
             .child(self.bar(palette, cx))
             .child(div().flex_1().min_h_0().children(page))
+            .children(unkept)
     }
 }

@@ -195,7 +195,8 @@ async fn run(
                     outcome: &outcome,
                 };
                 // The answer stands whether or not it could be noted.
-                store.audit(&entry).ok();
+                let done = store.audit(&entry);
+                store.noted(done);
             });
         })
         .ok();

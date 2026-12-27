@@ -119,8 +119,8 @@ pub fn change(
             connection,
             database,
         };
-        // What isn't kept isn't there when they are read again.
-        job(store, scope).ok();
+        let done = job(store, scope);
+        store.noted(done);
     });
     read(place, cx);
 }

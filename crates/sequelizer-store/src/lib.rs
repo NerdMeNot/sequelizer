@@ -337,6 +337,8 @@ impl SavedConnection {
 #[derive(Debug)]
 pub struct Store {
     db: Connection,
+    /// Why the last change nobody waited for wasn't kept, until it is told.
+    unkept: Option<Box<str>>,
 }
 
 /// How a bastion's key is written in its column; an agent's is nothing.
@@ -384,7 +386,30 @@ impl Store {
         // copy of the app wrote meanwhile.
         db.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
         schema::migrate(&mut db)?;
-        Ok(Self { db })
+        Ok(Self { db, unkept: None })
+    }
+
+    /// What `done` gave. A change that failed is remembered, to be told by
+    /// whoever runs the store: for one whose asker doesn't wait.
+    pub fn noted<T>(&mut self, done: Result<T>) -> Option<T> {
+        match done {
+            Ok(gave) => Some(gave),
+            // Of a connection forgotten meanwhile: there is nothing to keep it for.
+            Err(Error::Sqlite(error)) if is_of_nothing(&error) => None,
+            Err(error) => {
+                let why = match error {
+                    Error::Sqlite(error) => error.to_string(),
+                    error => error.to_string(),
+                };
+                self.unkept = Some(why.into());
+                None
+            }
+        }
+    }
+
+    /// Why a change wasn't kept, once, where one wasn't since last asked.
+    pub fn take_unkept(&mut self) -> Option<Box<str>> {
+        self.unkept.take()
     }
 
     /// Adds a statement to the history. Returns its id.
@@ -1523,9 +1548,39 @@ fn unsigned(count: i64) -> u64 {
     u64::try_from(count).unwrap_or(0)
 }
 
+/// Whether what a change belongs to is no longer there.
+fn is_of_nothing(error: &rusqlite::Error) -> bool {
+    error
+        .sqlite_error()
+        .is_some_and(|said| said.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_change_that_is_not_kept_is_told_once() {
+        let mut store = Store::open_in_memory().unwrap();
+        let done = store.set_setting("a", "1");
+        assert_eq!(store.noted(done), Some(()));
+        // Its connection was forgotten: nobody misses it.
+        let left = LeftOff {
+            tabs: vec![KeptTab::Page],
+            active: 0,
+        };
+        let done = store.keep_tabs(99, &left);
+        assert!(done.is_err());
+        assert_eq!(store.noted(done), None);
+        assert_eq!(store.take_unkept(), None);
+
+        store.db.execute_batch("PRAGMA query_only = ON").unwrap();
+        let done = store.set_setting("a", "2");
+        assert_eq!(store.noted(done), None);
+        let why = store.take_unkept().unwrap();
+        assert_eq!(&*why, "attempt to write a readonly database");
+        assert_eq!(store.take_unkept(), None);
+    }
 
     #[test]
     fn typed_search_cannot_break_fts_syntax() {

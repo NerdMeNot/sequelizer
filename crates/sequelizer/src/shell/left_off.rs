@@ -203,7 +203,8 @@ impl Shell {
         };
         cx.global::<Local>().send(move |store| {
             // Not written, the window opens as it was a moment before.
-            store.keep_tabs(id, &left).ok();
+            let done = store.keep_tabs(id, &left);
+            store.noted(done);
         });
     }
 

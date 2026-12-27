@@ -418,6 +418,9 @@ pub struct Server {
     dialer: sequelizer_net::dial::Dialer,
     /// The result being browsed, if any: see [`results`].
     open: Option<results::Open>,
+    /// The last query wrote, so it was finished: only its first rows are
+    /// here.
+    finished: bool,
     /// The person's session is inside a transaction block they began, as
     /// of their last statement: reads the app makes on its own then go in
     /// a savepoint, so their failure never aborts the person's work.
@@ -453,6 +456,7 @@ impl Server {
             host: options.host.into(),
             dialer: opened.dialer,
             open: None,
+            finished: false,
             in_transaction: false,
             failed: false,
             driver: opened.driver,

@@ -11,6 +11,10 @@
 //! after a quiet spell); [`Server::close_rows`] ends the transaction if it
 //! was ours. Inside a transaction the person began, the cursor sits in a
 //! savepoint, so an error while reading never aborts their transaction.
+//!
+//! A query that writes, through a function it calls, is run to its end and
+//! committed at once: a cursor would have called it for the first page
+//! alone. Inside the person's own transaction it still does.
 
 use std::fmt::Write as _;
 
@@ -45,6 +49,9 @@ pub(crate) fn inside_of(messages: &[SimpleQueryMessage]) -> bool {
     })
 }
 const SAVEPOINT: &str = "sequelizer_rows";
+
+/// Whether our transaction wrote anything: only then has it a number.
+const WROTE: &str = "SELECT pg_catalog.pg_current_xact_id_if_assigned() IS NOT NULL";
 
 /// How the open cursor was made, so closing it undoes exactly that.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -253,6 +260,7 @@ impl Server {
     /// else runs as written. Opening a result closes the one before.
     pub async fn run(&mut self, sql: &str, first_page: u32) -> Result<Outcome> {
         self.close_rows().await?;
+        self.finished = false;
         if !is_query(sql) {
             return self.run_plain(sql).await;
         }
@@ -267,7 +275,7 @@ impl Server {
         // goes through the extended protocol, which takes exactly one
         // statement: `SELECT 1; DROP TABLE t` is refused, never half run.
         // BEGIN inside the person's transaction is only a warning.
-        let (checked, described, begun, declared, first) = tokio::join!(
+        let (checked, described, begun, declared, first, wrote) = tokio::join!(
             // Simple protocol: one message, so outside a transaction block
             // the two timestamps are equal. (Under the extended protocol the
             // implicit transaction starts at Parse and they differ.)
@@ -282,6 +290,7 @@ impl Server {
             self.client.batch_execute(&start_transaction),
             self.client.execute_typed(&declare, &[]),
             self.client.simple_query(&fetch),
+            self.client.simple_query(WROTE),
         );
         let inside = match &checked {
             Ok(messages) => messages.iter().find_map(|m| match m {
@@ -354,16 +363,56 @@ impl Server {
                 return Err(error.into());
             }
         };
-        let columns = result_columns(&described);
-        let first = page_of(&messages, 0, columns.len())?;
+        let wrote = wrote.is_ok_and(|messages| inside_of(&messages));
+        self.opened(open, (&described, &messages), first_page, wrote)
+            .await
+    }
+
+    /// The cursor is open and gave its first page, `messages`.
+    async fn opened(
+        &mut self,
+        open: Open,
+        (described, messages): (&Statement, &[SimpleQueryMessage]),
+        first_page: u32,
+        wrote: bool,
+    ) -> Result<Outcome> {
+        let columns = result_columns(described);
+        let first = page_of(messages, 0, columns.len())?;
         let len = (first.rows() < usize::try_from(first_page).unwrap_or(usize::MAX))
             .then(|| u64::try_from(first.rows()).unwrap_or(u64::MAX));
         self.open = Some(open);
+        let len = if len.is_none() && wrote && open == Open::OurTransaction {
+            let rest = self.finish(open).await?;
+            Some(rest.saturating_add(first_page.into()))
+        } else {
+            len
+        };
         Ok(Outcome::Rows(RowsOpen {
             columns,
             first,
             len,
         }))
+    }
+
+    /// Runs the open query to its end and commits it: how many rows came
+    /// after those read. A cursor calls a function only for the rows asked
+    /// for, so one that writes would have written for the first page alone.
+    async fn finish(&mut self, open: Open) -> Result<u64> {
+        let rest = format!("MOVE FORWARD ALL IN {CURSOR}");
+        let moved = match self.client.simple_query(&rest).await {
+            Ok(messages) => messages,
+            Err(error) => {
+                self.undo(open).await;
+                return Err(error.into());
+            }
+        };
+        self.close_rows().await?;
+        self.finished = true;
+        let rest = moved.iter().find_map(|message| match message {
+            SimpleQueryMessage::CommandComplete(rows) => Some(*rows),
+            _ => None,
+        });
+        Ok(rest.unwrap_or(0))
     }
 
     /// `sql`'s first `count` rows, read in a read-only transaction with
@@ -427,7 +476,13 @@ impl Server {
     /// the end. An error closes the result; the connection stays usable.
     pub async fn fetch(&mut self, start: u64, count: u32, columns: usize) -> Result<Page> {
         let Some(open) = self.open else {
-            return Err(Error::Unexpected("a fetch with no open result".into()));
+            return Err(Error::Unexpected(if self.finished {
+                "the query wrote something, so it was finished and committed: \
+                 only its first rows are here"
+                    .into()
+            } else {
+                "a fetch with no open result".into()
+            }));
         };
         let mut sql = String::with_capacity(96);
         // MOVE ABSOLUTE n leaves the cursor on row n (from 1), so the next

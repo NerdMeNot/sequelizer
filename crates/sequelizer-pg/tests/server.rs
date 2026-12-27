@@ -1240,6 +1240,59 @@ async fn a_query_a_cursor_cannot_hold_runs_once_as_written() {
     );
 }
 
+/// A function that writes is called for every row, not for the first page
+/// alone, and what it wrote is there at once for anyone.
+#[tokio::test]
+async fn a_query_that_writes_runs_to_its_end_and_is_kept() {
+    let mut server = server().await;
+    for sql in [
+        "DROP TABLE IF EXISTS public.sqz_noted",
+        "CREATE TABLE public.sqz_noted (n int)",
+        "CREATE OR REPLACE FUNCTION public.sqz_note(n int, most int) RETURNS int \
+         LANGUAGE plpgsql AS $$ BEGIN \
+         IF n > most THEN RAISE EXCEPTION 'too many'; END IF; \
+         INSERT INTO public.sqz_noted VALUES (n); RETURN n; END $$",
+    ] {
+        server.run(sql, 10).await.unwrap();
+    }
+    let other = self::server().await;
+    let noted = async || {
+        let rows = other.read_only_rows("SELECT count(*) FROM public.sqz_noted", 1);
+        let (_, page) = rows.await.unwrap();
+        match page.cell(0, 0) {
+            Some(Cell::Text { text, .. }) => text.to_owned(),
+            _ => panic!("a count"),
+        }
+    };
+    let asked = "SELECT public.sqz_note(g, 1000) FROM generate_series(1, 1000) g";
+    let Outcome::Rows(rows) = server.run(asked, 10).await.unwrap() else {
+        panic!("rows");
+    };
+    assert_eq!((rows.first.rows(), rows.len), (10, Some(1000)));
+    assert_eq!(noted().await, "1000");
+    let error = server.fetch(10, 10, 1).await.unwrap_err();
+    assert!(error.to_string().contains("wrote"), "{error}");
+    // Past the first page all the same: none of it is kept.
+    let fails = "SELECT public.sqz_note(g, 500) FROM generate_series(1, 1000) g";
+    let error = server.run(fails, 10).await.unwrap_err();
+    assert!(error.to_string().contains("too many"), "{error}");
+    assert_eq!(noted().await, "1000");
+    // One that only reads stays on the server, as before.
+    let reads = "SELECT n FROM public.sqz_noted ORDER BY n";
+    let Outcome::Rows(rows) = server.run(reads, 10).await.unwrap() else {
+        panic!("rows");
+    };
+    assert_eq!(rows.len, None);
+    assert_eq!(server.fetch(990, 20, 1).await.unwrap().rows(), 10);
+    server.close_rows().await.unwrap();
+    for sql in [
+        "DROP FUNCTION public.sqz_note(int, int)",
+        "DROP TABLE public.sqz_noted",
+    ] {
+        server.run(sql, 10).await.unwrap();
+    }
+}
+
 #[tokio::test]
 async fn a_running_statement_can_be_cancelled_from_another_task() {
     let mut server = server().await;

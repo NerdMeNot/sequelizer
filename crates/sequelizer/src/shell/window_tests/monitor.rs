@@ -161,8 +161,10 @@ fn a_wait_on_a_table_just_read_is_noticed(cx: &mut TestAppContext) {
     });
 
     super::asks(&shell, "SELECT count(*) FROM sales.refunds", cx);
-    until(cx, "what was noticed", |cx| {
-        cx.debug_bounds("noticed-end").is_some()
+    // Noticed as the rows land; the answer over it grows until it is whole.
+    let assistant = shell.read_with(cx, |s, _| Entity::clone(&s.assistant));
+    until(cx, "what was noticed, and the answer", |cx| {
+        cx.debug_bounds("noticed-end").is_some() && !assistant.read_with(cx, |a, _| a.busy())
     });
     click("noticed-see", cx);
     assert_eq!(shown(&shell, cx), Surface::Monitor);

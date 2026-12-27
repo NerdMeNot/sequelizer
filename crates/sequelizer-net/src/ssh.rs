@@ -26,26 +26,8 @@ use sequelizer_engine::address::is_socket;
 use sequelizer_engine::{ConnectProblem, HostKey, SshKey};
 use tokio::sync::{mpsc, oneshot};
 
+use crate::WayFailure;
 use crate::dial::Wire;
-
-/// Why the bastion could not be used.
-#[derive(Debug)]
-pub struct SshFailure {
-    pub problem: ConnectProblem,
-    pub message: Box<str>,
-    /// The bastion's key, when it is the problem.
-    pub host_key: Option<HostKey>,
-}
-
-impl SshFailure {
-    pub(crate) fn new(problem: ConnectProblem, message: impl Into<Box<str>>) -> Self {
-        Self {
-            problem,
-            message: message.into(),
-            host_key: None,
-        }
-    }
-}
 
 /// How the bastion's host key compared with what is recorded.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -110,15 +92,15 @@ pub struct Tunnel {
 
 impl Tunnel {
     /// A stream to `host:port`, or to the socket `host` is on the bastion.
-    pub async fn open(&self, host: Arc<str>, port: u16) -> Result<Box<dyn Wire>, SshFailure> {
+    pub async fn open(&self, host: Arc<str>, port: u16) -> Result<Box<dyn Wire>, WayFailure> {
         let (reply, answer) = oneshot::channel();
-        let gone = || SshFailure::new(ConnectProblem::SshTunnel, "the SSH session has closed");
+        let gone = || WayFailure::new(ConnectProblem::SshTunnel, "the SSH session has closed");
         self.requests
             .send(Open { host, port, reply })
             .await
             .map_err(|_| gone())?;
         answer.await.map_err(|_| gone())?.map_err(|error| {
-            SshFailure::new(
+            WayFailure::new(
                 ConnectProblem::SshTunnel,
                 format!("the bastion could not open the tunnel: {error}"),
             )
@@ -159,7 +141,7 @@ pub async fn open(
     door: &Door<'_>,
     stream: Box<dyn Wire>,
     through: Option<Tunnel>,
-) -> Result<(Tunnel, String), SshFailure> {
+) -> Result<(Tunnel, String), WayFailure> {
     let config = Arc::new(client::Config {
         // A tunnel sits idle between statements; keep NAT and the bastion
         // from dropping it.
@@ -195,7 +177,7 @@ pub async fn open(
 }
 
 /// Why the session could not be opened: the host key, or the network.
-fn refused(door: &Door<'_>, error: &russh::Error, verdict: Option<Verdict>) -> SshFailure {
+fn refused(door: &Door<'_>, error: &russh::Error, verdict: Option<Verdict>) -> WayFailure {
     let own = |fingerprint| {
         Some(HostKey {
             host: door.host.into(),
@@ -204,12 +186,12 @@ fn refused(door: &Door<'_>, error: &russh::Error, verdict: Option<Verdict>) -> S
         })
     };
     match verdict {
-        Some(Verdict::Unknown(fingerprint)) => SshFailure {
+        Some(Verdict::Unknown(fingerprint)) => WayFailure {
             problem: ConnectProblem::SshHostUnknown,
             message: format!("the bastion's host key {fingerprint} isn't known yet").into(),
             host_key: own(fingerprint),
         },
-        Some(Verdict::Changed(fingerprint)) => SshFailure {
+        Some(Verdict::Changed(fingerprint)) => WayFailure {
             problem: ConnectProblem::SshHostChanged,
             message: format!(
                 "the bastion's host key is now {fingerprint}, not the one trusted for it"
@@ -217,7 +199,7 @@ fn refused(door: &Door<'_>, error: &russh::Error, verdict: Option<Verdict>) -> S
             .into(),
             host_key: own(fingerprint),
         },
-        Some(Verdict::Certificate) => SshFailure::new(
+        Some(Verdict::Certificate) => WayFailure::new(
             ConnectProblem::SshHostUnknown,
             "the bastion presents a host certificate, which Sequelizer can't check yet",
         ),
@@ -229,13 +211,13 @@ fn refused(door: &Door<'_>, error: &russh::Error, verdict: Option<Verdict>) -> S
                 }
                 _ => ConnectProblem::Other,
             };
-            SshFailure::new(problem, format!("SSH: {error}"))
+            WayFailure::new(problem, format!("SSH: {error}"))
         }
     }
 }
 
 /// Signs in as the door says. Returns how, for the test.
-async fn sign_in(handle: &mut Handle<Bastion>, door: &Door<'_>) -> Result<String, SshFailure> {
+async fn sign_in(handle: &mut Handle<Bastion>, door: &Door<'_>) -> Result<String, WayFailure> {
     // RSA keys sign with the strongest hash the bastion accepts.
     let rsa_hash = handle
         .best_supported_rsa_hash()
@@ -252,13 +234,13 @@ async fn sign_in(handle: &mut Handle<Bastion>, door: &Door<'_>) -> Result<String
     match door.key {
         SshKey::Agent => {
             let mut agent = AgentClient::connect_env().await.map_err(|_| {
-                SshFailure::new(
+                WayFailure::new(
                     ConnectProblem::SshNoKeys,
                     "no ssh-agent to ask: SSH_AUTH_SOCK isn't set",
                 )
             })?;
             let identities = agent.request_identities().await.map_err(|error| {
-                SshFailure::new(ConnectProblem::SshNoKeys, format!("ssh-agent: {error}"))
+                WayFailure::new(ConnectProblem::SshNoKeys, format!("ssh-agent: {error}"))
             })?;
             let mut offered = 0_usize;
             for identity in identities {
@@ -279,12 +261,12 @@ async fn sign_in(handle: &mut Handle<Bastion>, door: &Door<'_>) -> Result<String
                 }
             }
             Err(if offered == 0 {
-                SshFailure::new(
+                WayFailure::new(
                     ConnectProblem::SshNoKeys,
                     "ssh-agent holds no keys: add one with ssh-add",
                 )
             } else {
-                SshFailure::new(
+                WayFailure::new(
                     ConnectProblem::SshRefused,
                     format!("the bastion refused all {offered} keys ssh-agent holds, as {user}"),
                 )
@@ -302,13 +284,13 @@ async fn sign_in(handle: &mut Handle<Bastion>, door: &Door<'_>) -> Result<String
                     .and_then(|text| unlock(&text, passphrase.as_deref()))
             })
             .await
-            .map_err(|error| SshFailure::new(ConnectProblem::SshNoKeys, error.to_string()))?
+            .map_err(|error| WayFailure::new(ConnectProblem::SshNoKeys, error.to_string()))?
             .map_err(|failure| failure.explain(path))?;
             sign_with(handle, user, key, rsa_hash, path).await
         }
         SshKey::Password => {
             let password = passphrase.ok_or_else(|| {
-                SshFailure::new(
+                WayFailure::new(
                     ConnectProblem::SshPasswordNeeded,
                     format!("the bastion wants the password of {user}"),
                 )
@@ -317,7 +299,7 @@ async fn sign_in(handle: &mut Handle<Bastion>, door: &Door<'_>) -> Result<String
         }
         SshKey::Kept(name) => {
             let text = kept.ok_or_else(|| {
-                SshFailure::new(
+                WayFailure::new(
                     ConnectProblem::SshNoKeys,
                     format!("the key {name} copied into Sequelizer is missing: choose it again"),
                 )
@@ -328,7 +310,7 @@ async fn sign_in(handle: &mut Handle<Bastion>, door: &Door<'_>) -> Result<String
                 (text.into(), passphrase.map(Into::into));
             let key = tokio::task::spawn_blocking(move || unlock(&text, passphrase.as_deref()))
                 .await
-                .map_err(|error| SshFailure::new(ConnectProblem::SshNoKeys, error.to_string()))?
+                .map_err(|error| WayFailure::new(ConnectProblem::SshNoKeys, error.to_string()))?
                 .map_err(|failure| failure.explain(name))?;
             sign_with(handle, user, key, rsa_hash, name).await
         }
@@ -342,7 +324,7 @@ async fn sign_with(
     key: russh::keys::PrivateKey,
     rsa_hash: Option<HashAlg>,
     name: &str,
-) -> Result<String, SshFailure> {
+) -> Result<String, WayFailure> {
     let hash = if key.algorithm().is_rsa() {
         rsa_hash
     } else {
@@ -351,11 +333,11 @@ async fn sign_with(
     let result = handle
         .authenticate_publickey(user, PrivateKeyWithHashAlg::new(Arc::new(key), hash))
         .await
-        .map_err(|error| SshFailure::new(ConnectProblem::SshRefused, error.to_string()))?;
+        .map_err(|error| WayFailure::new(ConnectProblem::SshRefused, error.to_string()))?;
     if result.success() {
         Ok(format!("key {name}"))
     } else {
-        Err(SshFailure::new(
+        Err(WayFailure::new(
             ConnectProblem::SshRefused,
             format!("the bastion refused {name} for {user}"),
         ))
@@ -368,9 +350,9 @@ async fn tell_password(
     handle: &mut Handle<Bastion>,
     user: &str,
     password: &str,
-) -> Result<String, SshFailure> {
+) -> Result<String, WayFailure> {
     let broke = |error: russh::Error| {
-        SshFailure::new(ConnectProblem::SshPasswordRefused, format!("SSH: {error}"))
+        WayFailure::new(ConnectProblem::SshPasswordRefused, format!("SSH: {error}"))
     };
     let takes = match handle
         .authenticate_password(user, password)
@@ -452,22 +434,22 @@ fn asked(prompts: &[Prompt], told: bool) -> Asked {
     }
 }
 
-fn wants_more() -> SshFailure {
-    SshFailure::new(
+fn wants_more() -> WayFailure {
+    WayFailure::new(
         ConnectProblem::SshCodeNeeded,
         "the bastion asks for more than the password",
     )
 }
 
 /// `checked`: whether it takes a password at all.
-fn turned_down(user: &str, checked: bool) -> SshFailure {
+fn turned_down(user: &str, checked: bool) -> WayFailure {
     if checked {
-        SshFailure::new(
+        WayFailure::new(
             ConnectProblem::SshPasswordRefused,
             format!("the bastion turned the password down for {user}"),
         )
     } else {
-        SshFailure::new(
+        WayFailure::new(
             ConnectProblem::SshKeysOnly,
             format!("the bastion takes no password from {user}"),
         )
@@ -485,21 +467,21 @@ enum KeyFile {
 }
 
 impl KeyFile {
-    fn explain(self, path: &str) -> SshFailure {
+    fn explain(self, path: &str) -> WayFailure {
         match self {
-            Self::Unreadable(error) => SshFailure::new(
+            Self::Unreadable(error) => WayFailure::new(
                 ConnectProblem::SshNoKeys,
                 format!("couldn't read {path}: {error}"),
             ),
-            Self::Unknown(error) => SshFailure::new(
+            Self::Unknown(error) => WayFailure::new(
                 ConnectProblem::SshNoKeys,
                 format!("{path} isn't a private key Sequelizer can read: {error}"),
             ),
-            Self::Locked => SshFailure::new(
+            Self::Locked => WayFailure::new(
                 ConnectProblem::SshPassphraseNeeded,
                 format!("{path} is locked with a passphrase"),
             ),
-            Self::WrongPassphrase => SshFailure::new(
+            Self::WrongPassphrase => WayFailure::new(
                 ConnectProblem::SshPassphraseRefused,
                 format!(
                     "the passphrase doesn't unlock {path}. A PKCS#8 file locked with \

@@ -16,6 +16,21 @@ pub enum Protection {
     Personal,
 }
 
+/// `host` without the domain every name in a Kubernetes cluster ends in,
+/// which says nothing of whose it is: `cluster.local` isn't this machine.
+#[must_use]
+pub fn told_by(host: &str) -> &str {
+    let ends = ".cluster.local";
+    match host
+        .len()
+        .checked_sub(ends.len())
+        .and_then(|at| host.split_at_checked(at))
+    {
+        Some((name, end)) if end.eq_ignore_ascii_case(ends) => name,
+        _ => host,
+    }
+}
+
 impl Protection {
     /// Strictest first: the order a person picks from.
     pub const ALL: [Self; 3] = [Self::Protected, Self::Shared, Self::Personal];
@@ -27,7 +42,7 @@ impl Protection {
     /// `None` when the names say nothing.
     #[must_use]
     pub fn guess(host: &str, database: &str) -> Option<Self> {
-        let host = host.trim().to_ascii_lowercase();
+        let host = told_by(host.trim()).to_ascii_lowercase();
         if matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1")
             || host.ends_with(".localhost")
         {

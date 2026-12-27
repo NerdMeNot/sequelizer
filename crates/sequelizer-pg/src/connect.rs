@@ -41,7 +41,8 @@ pub async fn open(options: &ConnectOptions<'_>, report: Report<'_>) -> Result<Op
     let road = Road {
         host: &at,
         port: options.port,
-        route: options.route,
+        way: options.way,
+        helpers: options.helpers,
         trusted_hosts: options.trusted_hosts,
         ssh_passphrase: options.ssh_passphrase,
         ssh_key: options.ssh_key,
@@ -49,7 +50,13 @@ pub async fn open(options: &ConnectOptions<'_>, report: Report<'_>) -> Result<Op
     };
     let (stream, dialer) = road.reach(report).await?;
 
-    let (client, driver, ended) = sign_in(options, stream, report).await?;
+    let (client, driver, ended) = match sign_in(options, stream, report).await {
+        Ok(signed) => signed,
+        Err(error) => {
+            let better = dialer.knows_why(error.connect_problem()).await;
+            return Err(better.map_or(error, |why| Error::Way(Box::new(why))));
+        }
+    };
 
     let started = Instant::now();
     let version = async {
@@ -363,7 +370,7 @@ impl From<DialError> for Error {
     fn from(error: DialError) -> Self {
         match error {
             DialError::Network(error) => Self::Network(Box::new(error)),
-            DialError::Ssh(failure) => Self::Ssh(Box::new(failure)),
+            DialError::Way(failure) => Self::Way(Box::new(failure)),
         }
     }
 }

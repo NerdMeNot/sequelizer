@@ -13,8 +13,13 @@ tokio-rustls.workspace = true
 rustls-platform-verifier.workspace = true
 russh.workspace = true
 # `net` and `time` to dial and time each step; `rt` for the bastion's session,
-# on a task of its own; `sync` to ask it for tunnels.
-tokio = { workspace = true, features = ["net", "rt", "sync", "time"] }
+# on a task of its own; `sync` to ask it for tunnels; `io-util` to speak to a
+# proxy, and to read what a helper program says, which `process` runs (both
+# already built, for aws-config).
+tokio = { workspace = true, features = ["io-util", "net", "process", "rt", "sync", "time"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros"] }
 
 [lints]
 workspace = true

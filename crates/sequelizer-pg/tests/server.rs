@@ -9,6 +9,7 @@
 use std::time::Duration;
 
 use sequelizer_context::{Name, TableKind};
+use sequelizer_engine::way::{Proxy, ProxyKind, Way};
 use sequelizer_engine::{
     AiAccess, AiScope, ConnectProblem, Level, Listing, Marked, MarkedColumn, ObjectKind, Personal,
     Step, Transaction, Version,
@@ -1445,13 +1446,13 @@ async fn an_unknown_host_stops_at_dns() {
 
 #[tokio::test]
 async fn connects_through_the_bastion_and_cancels_through_it_too() {
-    let route = bastion::route();
+    let way = Way::Bastion(bastion::route());
     let trusted = bastion::trusted();
     let options =
         sequelizer_pg::ConnectOptions::new(bastion::database_host(), "postgres", "postgres")
             .with_password("sqz")
             .with_tls(Tls::Off)
-            .with_route(&route)
+            .with_way(&way)
             .with_trusted_hosts(&trusted);
     let mut steps = Vec::new();
     sequelizer_pg::test(&options, &mut |c| steps.push(c))
@@ -1493,7 +1494,8 @@ async fn a_bastion_behind_another_is_reached_through_it() {
         bastion::at("sequelizer-ssh", 22),
     ];
     let host = bastion::database_host();
-    let mut server = Server::connect(&behind(host, &route, &both)).await.unwrap();
+    let way = Way::Bastion(route.clone());
+    let mut server = Server::connect(&behind(host, &way, &both)).await.unwrap();
     // A cancel goes the same way.
     let canceller = server.canceller();
     let (ran, stopped) = tokio::join!(server.run("SELECT pg_sleep(30)", 10), async {
@@ -1504,22 +1506,22 @@ async fn a_bastion_behind_another_is_reached_through_it() {
     assert_eq!(ran.unwrap_err().sql_state(), Some("57014"));
     // Each is trusted by itself, and asked about by its own name.
     for (trusted, unknown) in [(&both[1..], &both[0]), (&both[..1], &both[1])] {
-        let error = Server::connect(&behind(host, &route, trusted))
+        let error = Server::connect(&behind(host, &way, trusted))
             .await
             .unwrap_err();
         assert_eq!(error.connect_problem(), ConnectProblem::SshHostUnknown);
         assert_eq!(error.unknown_host_key(), Some(unknown));
     }
-    let nowhere = sequelizer_engine::Route {
+    let nowhere = Way::Bastion(sequelizer_engine::Route {
         host: "nowhere.invalid".into(),
         ..route.clone()
-    };
+    });
     let error = Server::connect(&behind(host, &nowhere, &both))
         .await
         .unwrap_err();
     assert_eq!(error.connect_problem(), ConnectProblem::SshJump);
     // The second's password is never told to the first.
-    let typed = route.with_key(SshKey::Password);
+    let typed = Way::Bastion(route.with_key(SshKey::Password));
     let options = behind(host, &typed, &both).with_ssh_passphrase("sqz tunnel");
     let error = Server::connect(&options).await.unwrap_err();
     assert_eq!(error.connect_problem(), ConnectProblem::SshKeysOnly);
@@ -1527,25 +1529,25 @@ async fn a_bastion_behind_another_is_reached_through_it() {
 
 fn behind<'a>(
     host: &'a str,
-    route: &'a sequelizer_engine::Route,
+    way: &'a Way,
     trusted: &'a [sequelizer_engine::HostKey],
 ) -> sequelizer_pg::ConnectOptions<'a> {
     sequelizer_pg::ConnectOptions::new(host, "postgres", "postgres")
         .with_password("sqz")
         .with_tls(Tls::Require)
-        .with_route(route)
+        .with_way(way)
         .with_trusted_hosts(trusted)
 }
 
 #[tokio::test]
 async fn tls_works_inside_the_tunnel() {
-    let route = bastion::route();
+    let way = Way::Bastion(bastion::route());
     let trusted = bastion::trusted();
     let options =
         sequelizer_pg::ConnectOptions::new(bastion::database_host(), "postgres", "postgres")
             .with_password("sqz")
             .with_tls(Tls::Require)
-            .with_route(&route)
+            .with_way(&way)
             .with_trusted_hosts(&trusted);
     let server = Server::connect(&options).await.unwrap();
     assert!(server.is_open());
@@ -1554,13 +1556,15 @@ async fn tls_works_inside_the_tunnel() {
 #[tokio::test]
 async fn a_key_copied_into_sequelizer_signs_in_without_its_file() {
     let key = std::fs::read_to_string(bastion::dir().join("id_ed25519")).unwrap();
-    let route = bastion::route().with_key(sequelizer_engine::SshKey::Kept("id_ed25519".into()));
+    let way = Way::Bastion(
+        bastion::route().with_key(sequelizer_engine::SshKey::Kept("id_ed25519".into())),
+    );
     let trusted = bastion::trusted();
     let options =
         sequelizer_pg::ConnectOptions::new(bastion::database_host(), "postgres", "postgres")
             .with_password("sqz")
             .with_tls(Tls::Off)
-            .with_route(&route)
+            .with_way(&way)
             .with_trusted_hosts(&trusted);
     let server = Server::connect(&options.with_ssh_key(&key)).await.unwrap();
     assert!(server.is_open());
@@ -1571,12 +1575,12 @@ async fn a_key_copied_into_sequelizer_signs_in_without_its_file() {
 
 #[tokio::test]
 async fn an_unknown_bastion_is_refused_with_its_fingerprint() {
-    let route = bastion::route();
+    let way = Way::Bastion(bastion::route());
     let options =
         sequelizer_pg::ConnectOptions::new(bastion::database_host(), "postgres", "postgres")
             .with_password("sqz")
             .with_tls(Tls::Off)
-            .with_route(&route);
+            .with_way(&way);
     let mut steps = Vec::new();
     let error = sequelizer_pg::test(&options, &mut |c| steps.push(c))
         .await
@@ -1593,7 +1597,7 @@ async fn an_unknown_bastion_is_refused_with_its_fingerprint() {
 
 #[tokio::test]
 async fn a_bastion_unlike_the_one_trusted_is_refused_as_changed() {
-    let route = bastion::route();
+    let way = Way::Bastion(bastion::route());
     // Another key was trusted for this bastion: this one is not it.
     let trusted = [sequelizer_engine::HostKey {
         fingerprint: "SHA256:not-this-bastions-key".into(),
@@ -1603,7 +1607,7 @@ async fn a_bastion_unlike_the_one_trusted_is_refused_as_changed() {
         sequelizer_pg::ConnectOptions::new(bastion::database_host(), "postgres", "postgres")
             .with_password("sqz")
             .with_tls(Tls::Off)
-            .with_route(&route)
+            .with_way(&way)
             .with_trusted_hosts(&trusted);
     let error = Server::connect(&options).await.unwrap_err();
     assert_eq!(error.connect_problem(), ConnectProblem::SshHostChanged);
@@ -1634,15 +1638,15 @@ async fn a_key_file_locked_with_a_passphrase_signs_in_with_it() {
         .status()
         .unwrap();
     assert!(locked.success());
-    let route = bastion::route().with_key(sequelizer_engine::SshKey::File(
+    let way = Way::Bastion(bastion::route().with_key(sequelizer_engine::SshKey::File(
         key.to_str().unwrap().into(),
-    ));
+    )));
     let trusted = bastion::trusted();
     let options =
         sequelizer_pg::ConnectOptions::new(bastion::database_host(), "postgres", "postgres")
             .with_password("sqz")
             .with_tls(Tls::Off)
-            .with_route(&route)
+            .with_way(&way)
             .with_trusted_hosts(&trusted);
 
     let without = Server::connect(&options).await.unwrap_err();
@@ -1674,16 +1678,15 @@ async fn a_password_signs_in_to_a_bastion_that_takes_one() {
 
     let trusted = bastion::trusted();
     let as_whom = |user| {
-        Route::new("127.0.0.1", user)
-            .with_port(2222)
-            .with_key(SshKey::Password)
+        let route = Route::new("127.0.0.1", user).with_port(2222);
+        Way::Bastion(route.with_key(SshKey::Password))
     };
     let (typed, keyed) = (as_whom("typed"), as_whom("tunnel"));
-    let through = |route| {
+    let through = |way| {
         sequelizer_pg::ConnectOptions::new(bastion::database_host(), "postgres", "postgres")
             .with_password("sqz")
             .with_tls(Tls::Off)
-            .with_route(route)
+            .with_way(way)
             .with_trusted_hosts(&trusted)
     };
     let options = through(&typed);
@@ -1708,6 +1711,78 @@ async fn a_password_signs_in_to_a_bastion_that_takes_one() {
         server.run("SELECT 1", 10).await.unwrap(),
         Outcome::Rows(_)
     ));
+}
+
+/// A SOCKS 5 proxy that connects to this test's server, whatever name it is
+/// asked for: the port it is at, and the names.
+async fn proxy() -> std::io::Result<(u16, tokio::sync::mpsc::UnboundedReceiver<String>)> {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+    let port = listener.local_addr()?.port();
+    let (names, asked) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Ok((mut here, _)) = listener.accept().await {
+            let names = names.clone();
+            tokio::spawn(async move {
+                here.read_exact(&mut [0; 3]).await?;
+                here.write_all(&[5, 0]).await?;
+                let mut head = [0; 5];
+                here.read_exact(&mut head).await?;
+                let mut name = vec![0; usize::from(head[4]) + 2];
+                here.read_exact(&mut name).await?;
+                name.truncate(usize::from(head[4]));
+                names.send(String::from_utf8_lossy(&name).into()).ok();
+                let mut there =
+                    tokio::net::TcpStream::connect(("127.0.0.1", setup::port())).await?;
+                here.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
+                tokio::io::copy_bidirectional(&mut here, &mut there).await
+            });
+        }
+    });
+    Ok((port, asked))
+}
+
+#[tokio::test]
+async fn a_server_only_a_proxy_can_find_is_reached_and_stopped_through_it() {
+    let (port, mut asked) = proxy().await.unwrap();
+    let way = |port| {
+        Way::Proxy(Proxy {
+            kind: ProxyKind::Socks,
+            host: "127.0.0.1".into(),
+            port,
+            user: None,
+        })
+    };
+    let through = way(port);
+    let options = sequelizer_pg::ConnectOptions::new("db.shop.internal", "postgres", "postgres")
+        .with_password("sqz")
+        .with_tls(Tls::Require)
+        .with_way(&through);
+    let mut steps = Vec::new();
+    sequelizer_pg::test(&options, &mut |checked| steps.push(checked))
+        .await
+        .unwrap();
+    let order: Vec<Step> = steps.iter().take(4).map(|c| c.step).collect();
+    assert_eq!(order, [Step::Dns, Step::Through, Step::Tcp, Step::Tls]);
+
+    let mut server = Server::connect(&options).await.unwrap();
+    let cancel = server.canceller();
+    let (ran, ()) = tokio::join!(server.run("SELECT pg_sleep(30)", 1), async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        cancel.cancel().await.unwrap();
+    });
+    assert!(ran.unwrap_err().to_string().contains("cancel"));
+    // Each went to it by the server's own name, never looked up here.
+    while let Ok(name) = asked.try_recv() {
+        assert_eq!(name, "db.shop.internal");
+    }
+    let nobody = way(1);
+    let error = Server::connect(&options.with_way(&nobody)).await;
+    assert_eq!(
+        error.unwrap_err().connect_problem(),
+        ConnectProblem::Unreachable
+    );
 }
 
 /// The server's socket, here and on the bastion. Encryption asked for is
@@ -1761,10 +1836,10 @@ async fn a_socket_is_connected_to_here_and_through_a_bastion() {
     std::fs::remove_dir_all(&folder).unwrap();
 
     let on_bastion = format!("/run/pg{}", setup::port() - 5500);
-    let (route, trusted) = (bastion::route(), bastion::trusted());
+    let (way, trusted) = (Way::Bastion(bastion::route()), bastion::trusted());
     let options = sequelizer_pg::ConnectOptions::new(&on_bastion, "postgres", "postgres")
         .with_password("sqz")
-        .with_route(&route)
+        .with_way(&way)
         .with_trusted_hosts(&trusted);
     let mut server = Server::connect(&options).await.unwrap();
     assert!(matches!(
@@ -1784,14 +1859,14 @@ async fn a_key_the_bastion_does_not_know_is_refused() {
         .status()
         .unwrap();
     assert!(made.success());
-    let route = bastion::route().with_key(sequelizer_engine::SshKey::File(
+    let way = Way::Bastion(bastion::route().with_key(sequelizer_engine::SshKey::File(
         key.to_str().unwrap().into(),
-    ));
+    )));
     let trusted = bastion::trusted();
     let options =
         sequelizer_pg::ConnectOptions::new(bastion::database_host(), "postgres", "postgres")
             .with_tls(Tls::Off)
-            .with_route(&route)
+            .with_way(&way)
             .with_trusted_hosts(&trusted);
     let error = Server::connect(&options).await.unwrap_err();
     std::fs::remove_dir_all(&dir).unwrap();

@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant};
 
 use crate::common::{Shop, options};
-use sequelizer_engine::health::Statements;
+use sequelizer_engine::health::{Statement, Statements};
 use sequelizer_engine::optimise::{Same, Trial, TrialStep, What, check, findings};
 use sequelizer_engine::sessions::{Session, State};
 use sequelizer_mysql::MySql;
@@ -81,6 +81,26 @@ fn a_wait_is_seen_with_whom_it_waits_on() {
     assert_eq!(idle.activity.sessions.iter().find(is_ours), None);
 }
 
+/// These servers live through many runs, and their list of statements fills
+/// up: a full one is emptied, or nothing new would be in it. False where a
+/// full one doesn't say that it misses more.
+fn has_room(shop: &Shop) -> bool {
+    let missed = || match shop.server.health().map(|health| health.statements) {
+        Ok(Statements::Ready(totals)) => Some(totals.missed),
+        _ => None,
+    };
+    match missed() {
+        None => false,
+        Some(0) => true,
+        Some(before) => {
+            shop.rows("SELECT 'a statement the list has no room for'");
+            let counted = missed().is_some_and(|after| after >= before);
+            let emptied = "TRUNCATE TABLE performance_schema.events_statements_summary_by_digest";
+            counted && shop.server.run(emptied).is_ok()
+        }
+    }
+}
+
 #[test]
 fn an_index_is_found_tried_and_leaves_nothing() {
     let shop = Shop::with(
@@ -95,20 +115,7 @@ fn an_index_is_found_tried_and_leaves_nothing() {
            FROM n a JOIN n b ON b.i <= 20;
          ANALYZE TABLE visits, people",
     );
-    // These servers live through many runs, and their list of statements
-    // fills up: a full one is emptied, or nothing new would be in it.
-    let Statements::Ready(before) = shop.server.health().unwrap().statements else {
-        panic!("performance_schema is on in these servers")
-    };
-    if before.missed > 0 {
-        shop.rows("SELECT 'a statement the list has no room for'");
-        let Statements::Ready(after) = shop.server.health().unwrap().statements else {
-            panic!("performance_schema is on in these servers")
-        };
-        assert!(after.missed >= before.missed);
-        let emptied = "TRUNCATE TABLE performance_schema.events_statements_summary_by_digest";
-        shop.server.run(emptied).map(drop).unwrap();
-    }
+    assert!(has_room(&shop), "what the list missed is counted");
     let sql = |n: usize| format!("SELECT COUNT(*) FROM visits v WHERE v.code = 'c{n}-3'");
     for n in 0..30 {
         shop.rows(&sql(n));
@@ -121,7 +128,7 @@ fn an_index_is_found_tried_and_leaves_nothing() {
     let Statements::Ready(totals) = &health.statements else {
         panic!("performance_schema is on in these servers: {health:?}")
     };
-    let same = |s: &&sequelizer_engine::health::Statement| s.query.contains("v.code = $1");
+    let same = |s: &&Statement| s.query.contains("v.code = $1");
     let one = totals.statements.iter().find(same).unwrap();
     assert_eq!(one.calls, 30, "{one:?}");
     assert_eq!(totals.missed, 0);
@@ -145,10 +152,8 @@ fn an_index_is_found_tried_and_leaves_nothing() {
         change_sql(index).unwrap(),
         "CREATE INDEX visits_code_idx\nON visits (code);"
     );
-    let hidden = totals
-        .statements
-        .iter()
-        .find(|s| s.query.to_lowercase().contains("(at) = $1"));
+    let by_day = |s: &&Statement| s.query.to_lowercase().contains("(at) = $1");
+    let hidden = totals.statements.iter().find(by_day);
     let hidden = facts.query(hidden.unwrap().id).unwrap();
     assert!(!hidden.scans.is_empty(), "{hidden:#?}");
     assert_eq!(&*hidden.scans[0].hidden[0].column, "at", "{hidden:#?}");

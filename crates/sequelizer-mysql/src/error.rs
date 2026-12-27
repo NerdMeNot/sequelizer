@@ -5,9 +5,9 @@ use std::io;
 use sequelizer_engine::optimise::CantTry;
 use sequelizer_engine::result::PageTooLarge;
 use sequelizer_engine::{ConnectProblem, Dialect, Unsupported};
+use sequelizer_net::WayFailure;
 use sequelizer_net::dial::DialError;
 use sequelizer_net::from_io;
-use sequelizer_net::ssh::SshFailure;
 use sequelizer_sql::{TokenKind, tokens};
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -42,7 +42,7 @@ pub enum Error {
     #[error("{0}")]
     Network(Box<io::Error>),
     #[error("{}", .0.message)]
-    Ssh(Box<SshFailure>),
+    Way(Box<WayFailure>),
     /// It took longer than it was given.
     #[error("stopped after {0} s, the most it was given")]
     TooLong(u64),
@@ -68,7 +68,7 @@ impl From<DialError> for Error {
     fn from(error: DialError) -> Self {
         match error {
             DialError::Network(error) => error.into(),
-            DialError::Ssh(failure) => Self::Ssh(Box::new(failure)),
+            DialError::Way(failure) => Self::Way(Box::new(failure)),
         }
     }
 }
@@ -145,7 +145,7 @@ impl Error {
     #[must_use]
     pub fn unknown_host_key(&self) -> Option<&sequelizer_engine::HostKey> {
         match self {
-            Self::Ssh(failure) => failure.host_key.as_ref(),
+            Self::Way(failure) => failure.host_key.as_ref(),
             _ => None,
         }
     }
@@ -158,7 +158,7 @@ impl Error {
             Self::Tls(_) => ConnectProblem::Tls,
             Self::SignIn { problem, .. } => *problem,
             Self::Network(error) => from_io(error),
-            Self::Ssh(failure) => failure.problem,
+            Self::Way(failure) => failure.problem,
             Self::Server { code, .. } => match code {
                 &code::ACCESS_DENIED => ConnectProblem::PasswordRefused,
                 1049 => ConnectProblem::NoSuchDatabase,

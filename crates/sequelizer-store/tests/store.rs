@@ -5,6 +5,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sequelizer_context::{Catalog, Column, Name, Reference, Table, TableKind};
 use sequelizer_engine::cloud::CloudLogin;
+use sequelizer_engine::way::{Proxy, ProxyKind, Way};
 use sequelizer_engine::{
     AiAccess, AiPrivacy, AiScope, Engine, HostKey, Hue, Jump, ObjectKind, Personal, Protection,
     Route, SAMPLE_ROWS, STARTING_ENVIRONMENTS, SshKey, Surface, TlsMode,
@@ -361,7 +362,7 @@ fn settings(name: &str) -> ConnectionSettings<'_> {
         tls: TlsMode::Verify,
         environment: PRODUCTION,
         ai_access: AiAccess::SuggestOnly,
-        route: None,
+        way: None,
         joining: Joining::New("orders"),
         replica: false,
         password: &PasswordFrom::System,
@@ -437,37 +438,54 @@ fn connections_are_saved_edited_listed_by_use_and_forgotten() {
 #[test]
 fn a_bastion_is_saved_with_its_key_and_can_be_taken_away() {
     let mut store = Store::open_in_memory().unwrap();
-    let agent = Route::new("bastion.example.com", "deploy");
+    let agent = Way::Bastion(Route::new("bastion.example.com", "deploy"));
     let filed = Route::new("bastion.example.com", "deploy")
         .with_port(2222)
         .with_key(SshKey::File("/Users/me/.ssh/id_ed25519".into()))
         .with_jump(Jump::from_key("ana@gate.example.com:22"));
+    let filed = Way::Bastion(filed);
     let id = store
         .save_connection(
             None,
             &ConnectionSettings {
-                route: Some(&agent),
+                way: Some(&agent),
                 ..settings("behind")
             },
         )
         .unwrap();
-    assert_eq!(store.connections().unwrap()[0].route.as_ref(), Some(&agent));
+    assert_eq!(store.connections().unwrap()[0].way.as_ref(), Some(&agent));
 
     store
         .save_connection(
             Some(id),
             &ConnectionSettings {
-                route: Some(&filed),
+                way: Some(&filed),
                 ..settings("behind")
             },
         )
         .unwrap();
-    assert_eq!(store.connections().unwrap()[0].route.as_ref(), Some(&filed));
+    assert_eq!(store.connections().unwrap()[0].way.as_ref(), Some(&filed));
 
     store
         .save_connection(Some(id), &settings("behind"))
         .unwrap();
-    assert_eq!(store.connections().unwrap()[0].route, None);
+    assert_eq!(store.connections().unwrap()[0].way, None);
+
+    // Another way takes the bastion's place, whole.
+    let proxy = Way::Proxy(Proxy {
+        kind: ProxyKind::Http,
+        host: "proxy.corp".into(),
+        port: 3128,
+        user: Some("ana".into()),
+    });
+    for way in [&filed, &proxy] {
+        let with = ConnectionSettings {
+            way: Some(way),
+            ..settings("behind")
+        };
+        store.save_connection(Some(id), &with).unwrap();
+        assert_eq!(store.connections().unwrap()[0].way.as_ref(), Some(way));
+    }
 }
 
 #[test]
@@ -1982,12 +2000,12 @@ fn a_key_copied_in_is_told_from_a_key_file_and_a_password() {
         ("typed", SshKey::Password),
     ];
     for (name, key) in keys {
-        let route = Route::new("bastion", "sam").with_key(key);
+        let way = Way::Bastion(Route::new("bastion", "sam").with_key(key));
         store
             .save_connection(
                 None,
                 &ConnectionSettings {
-                    route: Some(&route),
+                    way: Some(&way),
                     ..settings(name)
                 },
             )
@@ -1997,7 +2015,7 @@ fn a_key_copied_in_is_told_from_a_key_file_and_a_password() {
         .connections()
         .unwrap()
         .into_iter()
-        .filter_map(|saved| saved.route.map(|route| route.key))
+        .filter_map(|saved| saved.way?.bastion().map(|route| route.key.clone()))
         .collect();
     assert!(keys.contains(&SshKey::Kept("id_ed25519".into())));
     assert!(keys.contains(&SshKey::File("/Users/me/.ssh/id".into())));

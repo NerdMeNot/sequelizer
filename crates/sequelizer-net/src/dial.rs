@@ -1,5 +1,5 @@
-//! A byte stream to the server: TCP to an address found once, or a tunnel
-//! through the SSH bastion. Connecting and cancelling both dial here, so a
+//! A byte stream to the server: TCP to an address found once, or through
+//! what is on the way: an SSH bastion, a proxy, a helper program's port. Connecting and cancelling both dial here, so a
 //! cancel request takes the same road as the connection it stops.
 
 use std::io;
@@ -10,7 +10,13 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpSocket, TcpStream};
 
-use crate::ssh::{SshFailure, Tunnel};
+use sequelizer_engine::ConnectProblem;
+use sequelizer_engine::way::ProxyKind;
+
+use crate::WayFailure;
+use crate::helper::Held;
+use crate::proxy::{self, Login};
+use crate::ssh::Tunnel;
 
 /// Anything a connection can run over.
 pub trait Wire: AsyncRead + AsyncWrite + Unpin + Send + 'static {}
@@ -29,20 +35,46 @@ pub enum Dialer {
         host: Arc<str>,
         port: u16,
     },
+    /// Through the proxy at an address, which finds `host` itself.
+    Proxy {
+        kind: ProxyKind,
+        at: SocketAddr,
+        login: Option<Arc<Login>>,
+        host: Arc<str>,
+        port: u16,
+    },
+    /// The port a program opened, which runs for as long as this is held.
+    Helper(Held),
+}
+
+impl Dialer {
+    /// Why a connection it made ended before the server let anyone in
+    /// (`problem`), where what is on the way knows better.
+    pub async fn knows_why(&self, problem: ConnectProblem) -> Option<WayFailure> {
+        let may = matches!(
+            problem,
+            ConnectProblem::HungUp | ConnectProblem::Unreachable | ConnectProblem::Tls
+        );
+        match self {
+            Self::Helper(held) if may => held.complaint().await,
+            _ => None,
+        }
+    }
 }
 
 /// Why dialling failed.
 #[derive(Debug)]
 pub enum DialError {
     Network(io::Error),
-    Ssh(SshFailure),
+    /// What is on the way to the server.
+    Way(WayFailure),
 }
 
 impl std::fmt::Display for DialError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Network(error) => error.fmt(f),
-            Self::Ssh(failure) => f.write_str(&failure.message),
+            Self::Way(failure) => f.write_str(&failure.message),
         }
     }
 }
@@ -70,9 +102,30 @@ impl Dialer {
                     .map_err(DialError::Network),
                 Self::Tunnel { tunnel, host, port } => {
                     match tokio::time::timeout(timeout, tunnel.open(host, port)).await {
-                        Ok(opened) => opened.map_err(DialError::Ssh),
+                        Ok(opened) => opened.map_err(DialError::Way),
                         Err(_) => Err(DialError::Network(timed_out())),
                     }
+                }
+                Self::Proxy {
+                    kind,
+                    at,
+                    login,
+                    host,
+                    port,
+                } => {
+                    let stream = within(timeout, tcp(at)).await.map_err(DialError::Network)?;
+                    let to = (&*host, port);
+                    let through = proxy::through(kind, login.as_deref(), Box::new(stream), to);
+                    tokio::time::timeout(timeout, through)
+                        .await
+                        .unwrap_or_else(|_| Err(DialError::Network(timed_out())))
+                }
+                Self::Helper(held) => {
+                    let addresses = held.addresses();
+                    let (stream, _) = first_answering(&addresses, timeout)
+                        .await
+                        .map_err(DialError::Network)?;
+                    Ok(Box::new(stream) as Box<dyn Wire>)
                 }
             }
         }

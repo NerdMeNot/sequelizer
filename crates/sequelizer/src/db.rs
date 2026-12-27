@@ -28,11 +28,13 @@ use sequelizer_engine::optimise::{Comparison, Facts, Query, Trial, TrialStep, Tr
 use sequelizer_engine::plan::{Explain, Plan};
 use sequelizer_engine::profile::Profile;
 use sequelizer_engine::trouble::Trouble;
+use sequelizer_engine::way::Way;
 use sequelizer_engine::{
     AiAccess, Capabilities, Checked, ConnectProblem, DdlOptions, Dialect, Engine, HostKey, Level,
-    Listing, ObjectDetails, ObjectKind, Route, Script, SshKey, Step, TableDetails, Transaction,
+    Listing, ObjectDetails, ObjectKind, Script, SshKey, Step, TableDetails, Transaction,
     TriggerDetails, Version, address,
 };
+use sequelizer_net::helper::Helpers;
 pub use sequelizer_pg::edit::script;
 pub use sequelizer_pg::owner::Owner;
 
@@ -291,8 +293,10 @@ pub struct Target {
     pub user: Box<str>,
     pub database: Box<str>,
     pub tls: Tls,
-    /// The SSH bastion the server is reached through, if any.
-    pub route: Option<Route>,
+    /// What the server is reached through, if anything.
+    pub way: Option<Way>,
+    /// The programs that open a way and run already (`windows::prepared`).
+    pub helpers: Option<Helpers>,
     /// The bastion's host keys the person trusted in Sequelizer.
     pub trusted_hosts: Box<[HostKey]>,
     /// The TLS files the person chose, copied in.
@@ -1372,10 +1376,11 @@ pub fn unused_accounts(
     client_certificate: bool,
 ) -> Vec<Box<str>> {
     let id = saved.id;
-    let key = saved.route.as_ref().map(|route| &route.key);
+    let way = saved.way.as_ref();
+    let key = way.and_then(Way::bastion).map(|route| &route.key);
     [
         (saved.password != sequelizer_store::PasswordFrom::System).then(|| account_for(id)),
-        matches!(key, None | Some(SshKey::Agent)).then(|| passphrase_account_for(id)),
+        (!way.is_some_and(Way::has_secret)).then(|| passphrase_account_for(id)),
         (!matches!(key, Some(SshKey::Kept(_)))).then(|| key_file_account_for(id)),
         (!client_certificate).then(|| tls_key_account_for(id)),
         saved
@@ -1451,17 +1456,13 @@ pub(crate) async fn read_password(
 }
 
 /// The key's passphrase, when the route signs in with a key file or a key
-/// copied in, or the bastion's password; for ssh-agent the secrets aren't
-/// asked.
+/// copied in, or the bastion's or the proxy's password; for ssh-agent the
+/// secrets aren't asked.
 pub(crate) async fn read_passphrase(
     target: &Target,
     passphrase: Password,
 ) -> Result<(Option<Box<str>>, Option<Box<str>>), Error> {
-    let key_file = target
-        .route
-        .as_ref()
-        .is_some_and(|route| !matches!(route.key, SshKey::Agent));
-    if key_file {
+    if target.way.as_ref().is_some_and(Way::has_secret) {
         read_password(passphrase).await
     } else {
         Ok((None, None))
@@ -1548,8 +1549,9 @@ impl Read {
         let (passphrase, remember_passphrase) =
             read_passphrase(target, credentials.passphrase).await?;
         let kept_key = target
-            .route
+            .way
             .as_ref()
+            .and_then(Way::bastion)
             .is_some_and(|route| matches!(route.key, SshKey::Kept(_)));
         let (key_file, remember_key) = if kept_key {
             read_password(credentials.key_file).await?
@@ -1634,7 +1636,8 @@ impl Read {
             fresh: self.fresh.as_ref(),
             tls: target.tls,
             tls_files: self.tls.as_ref(),
-            route: target.route.as_ref(),
+            way: target.way.as_ref(),
+            helpers: target.helpers.as_ref(),
             trusted_hosts: &target.trusted_hosts,
             ssh_passphrase: self.passphrase.as_deref(),
             ssh_key: self.key_file.as_deref(),
@@ -1672,8 +1675,12 @@ pub(crate) fn options<'a>(
         .with_port(target.port)
         .with_tls(target.tls)
         .with_trusted_hosts(&target.trusted_hosts);
-    let options = match &target.route {
-        Some(route) => options.with_route(route),
+    let options = match &target.way {
+        Some(way) => options.with_way(way),
+        None => options,
+    };
+    let options = match &target.helpers {
+        Some(helpers) => options.with_helpers(helpers),
         None => options,
     };
     let options = match passphrase {
@@ -2904,7 +2911,8 @@ pub(crate) mod server_tests {
             user: "postgres".into(),
             database: "postgres".into(),
             tls: Tls::Require,
-            route: None,
+            way: None,
+            helpers: None,
             trusted_hosts: Box::default(),
             tls_files: super::TlsCopies::default(),
             lake: None,
@@ -3077,7 +3085,7 @@ mod tests {
     use sequelizer_engine::{Route, SshKey};
     use sequelizer_pg::Tls;
 
-    use super::{Password, Target, read_passphrase};
+    use super::{Password, Target, Way, read_passphrase};
 
     fn target(route: Option<Route>) -> Target {
         Target {
@@ -3087,7 +3095,8 @@ mod tests {
             user: "me".into(),
             database: "app".into(),
             tls: Tls::VerifyFull,
-            route,
+            way: route.map(Way::Bastion),
+            helpers: None,
             trusted_hosts: Box::default(),
             tls_files: super::TlsCopies::default(),
             lake: None,
@@ -3153,7 +3162,7 @@ mod tests {
             tls: TlsMode::Verify,
             environment: Environment::starting("staging").unwrap(),
             ai_access: AiAccess::Read,
-            route,
+            way: route.map(Way::Bastion),
             server_version: None,
             last_used_at: None,
             group: Group {

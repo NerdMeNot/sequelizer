@@ -64,6 +64,9 @@ pub fn dialled(engine: Engine, host: &str, port: u16) -> Cow<'_, str> {
 pub fn place(engine: Engine, host: &str, port: u16) -> String {
     if is_socket(host) {
         dialled(engine, host, port).into_owned()
+    } else if crate::way::is_instance(host) {
+        // Google's name for it: its proxy knows the port.
+        host.to_owned()
     } else {
         format!("{host}:{port}")
     }
@@ -82,6 +85,7 @@ mod tests {
             (Engine::Postgres, "/a/.s.PGSQL.5", "/a/.s.PGSQL.5"),
             (Engine::MySql, "/tmp/mysql.sock", "/tmp/mysql.sock"),
             (Engine::Postgres, "db.eu", "db.eu:5433"),
+            (Engine::Postgres, "shop:eu-w1:a", "shop:eu-w1:a"),
         ] {
             assert_eq!(said(engine, host), path);
         }

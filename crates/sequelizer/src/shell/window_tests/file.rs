@@ -52,7 +52,7 @@ pub(super) fn saved(
                     tls: TlsMode::Off,
                     environment,
                     ai_access: AiAccess::Read,
-                    route: None,
+                    way: None,
                     joining: Joining::New("shop"),
                     replica: false,
                     password: &PasswordFrom::System,

@@ -20,6 +20,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Task, anchored, deferred, div,
     point, prelude::FluentBuilder as _, px, rgb,
 };
+use sequelizer_engine::way::Way;
 use sequelizer_engine::{ConnectProblem, TlsMode, Transaction};
 
 use super::{Link, Shell, dev_target};
@@ -670,7 +671,7 @@ impl Shell {
                 windows::place_of(saved),
                 // A file has no wire to encrypt.
                 (!saved.host.is_empty()).then_some(saved.tls),
-                saved.route.as_ref().map(|r| &*r.host),
+                saved.way.as_ref().map(Way::described),
             ),
             (None, Some(target)) => (target.place(), None, None),
             (None, None) => return None,

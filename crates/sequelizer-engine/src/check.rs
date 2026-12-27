@@ -14,7 +14,9 @@ pub enum Step {
     Dns,
     /// Opening the SSH session and signing in to the bastion.
     Ssh,
-    /// Reaching the database's port, directly or from the bastion.
+    /// Reaching the proxy, or starting the program that opens the way.
+    Through,
+    /// Reaching the database's port, directly or from what is on the way.
     Tcp,
     /// Agreeing on encryption and checking the server's certificate.
     Tls,

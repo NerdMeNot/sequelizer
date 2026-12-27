@@ -13,6 +13,7 @@ use gpui::{
     Subscription, Task, WeakEntity, Window, div, prelude::*, px, rgb,
 };
 use sequelizer_engine::lake::LakeCatalog;
+use sequelizer_engine::way::Way;
 use sequelizer_engine::{AiAccess, ConnectProblem, TlsMode};
 use sequelizer_store::{
     ConnectionSettings, HistoryEntry, Joining, PasswordFrom, SavedConnection, Scope,
@@ -170,7 +171,7 @@ fn kept(saved: &SavedConnection) -> ConnectionSettings<'_> {
         tls: saved.tls,
         environment: saved.environment.id,
         ai_access: saved.ai_access,
-        route: saved.route.as_ref(),
+        way: saved.way.as_ref(),
         joining: Joining::Group(saved.group.id),
         replica: saved.replica,
         password: &PasswordFrom::System,
@@ -1061,11 +1062,7 @@ fn details(saved: &SavedConnection, changes: Option<bool>, palette: &Palette) ->
         TlsMode::Require => "Required",
         TlsMode::Verify => "Required, and the server verified",
     };
-    let tunnel = saved.route.as_ref().map(|r| {
-        let jump = r.jump.as_ref();
-        let first = jump.map_or_else(String::new, |jump| format!(", through {}", jump.host));
-        format!("{}@{}:{}{first}", r.user, r.host, r.port)
-    });
+    let tunnel = saved.way.as_ref().map(Way::described);
     let server = saved
         .server_version
         .as_ref()
@@ -1101,8 +1098,8 @@ fn details(saved: &SavedConnection, changes: Option<bool>, palette: &Palette) ->
             Some(keys) => fact(files, keys.described(), false, false),
             None => fact(files, "No key needed".to_owned(), false, true),
         }),
-        Some(tunnel) => Some(fact("SSH tunnel", tunnel, true, false)),
-        None => Some(fact("SSH tunnel", "None".to_owned(), false, true)),
+        Some(way) => Some(fact("Through", way, false, false)),
+        None => Some(fact("Through", "Nothing: directly".to_owned(), false, true)),
     };
     let (left, right) = match saved.path() {
         Some(path) => (

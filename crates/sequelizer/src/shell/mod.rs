@@ -838,7 +838,8 @@ pub fn dev_target() -> Option<(Target, Password)> {
         file: None,
         login: None,
         tls,
-        route: None,
+        way: None,
+        helpers: None,
         trusted_hosts: Box::default(),
         tls_files: crate::db::TlsCopies::default(),
     };

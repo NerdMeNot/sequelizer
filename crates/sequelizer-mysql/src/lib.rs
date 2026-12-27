@@ -12,9 +12,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use sequelizer_engine::address::is_socket;
+use sequelizer_engine::way::Way;
 use sequelizer_engine::{
-    Capabilities, Checked, Engine, HostKey, Level, Reach, Route, Step, Transaction, Version,
+    Capabilities, Checked, Engine, HostKey, Level, Reach, Step, Transaction, Version,
 };
+use sequelizer_net::helper::Helpers;
 use sequelizer_net::tls::{Tls, TlsFiles};
 use sequelizer_net::{Report, Road, finish};
 use tokio::runtime::Handle;
@@ -77,8 +79,10 @@ pub struct ConnectOptions<'a> {
     pub tls: Tls,
     /// The CA file and client certificate chosen for TLS, if any.
     pub tls_files: Option<&'a TlsFiles>,
-    /// Through an SSH bastion, if set.
-    pub route: Option<&'a Route>,
+    /// What it goes through, if anything.
+    pub way: Option<&'a Way>,
+    /// The helper programs that run already, to share one with.
+    pub helpers: Option<&'a Helpers>,
     pub trusted_hosts: &'a [HostKey],
     pub ssh_passphrase: Option<&'a str>,
     pub ssh_key: Option<&'a str>,
@@ -108,7 +112,8 @@ impl<'a> ConnectOptions<'a> {
             database,
             tls: Tls::VerifyFull,
             tls_files: None,
-            route: None,
+            way: None,
+            helpers: None,
             trusted_hosts: &[],
             ssh_passphrase: None,
             ssh_key: None,
@@ -213,7 +218,8 @@ async fn open(options: &ConnectOptions<'_>, report: Report<'_>) -> Result<(Door,
     let road = Road {
         host: options.host,
         port: options.port,
-        route: options.route,
+        way: options.way,
+        helpers: options.helpers,
         trusted_hosts: options.trusted_hosts,
         ssh_passphrase: options.ssh_passphrase,
         ssh_key: options.ssh_key,
@@ -232,7 +238,13 @@ async fn open(options: &ConnectOptions<'_>, report: Report<'_>) -> Result<(Door,
         is_sure: options.tls == Tls::VerifyFull,
         patience: options.timeout,
     };
-    let opened = door.enter(stream, report).await?;
+    let opened = match door.enter(stream, report).await {
+        Ok(opened) => opened,
+        Err(error) => {
+            let better = door.dialer.knows_why(error.connect_problem()).await;
+            return Err(better.map_or(error, |why| Error::Way(Box::new(why))));
+        }
+    };
     let started = Instant::now();
     let (engine, version) = read_version(&opened.hello.version);
     let checked = engine.check(version).map_err(Error::from);

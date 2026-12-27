@@ -118,13 +118,12 @@ impl Form {
 
     /// Why this environment, and which database it joins.
     fn saving_words(&self, cx: &App) -> String {
-        let host = self.server(cx);
         let database = self.called(cx);
         let environment = &self.environment;
         let why = if self.chosen.environment {
             format!("{}.", environment.name)
         } else {
-            match guess::naming_word(host, database, &environment.name) {
+            match guess::naming_word(&self.names_there(cx), database, &environment.name) {
                 Some(word) => format!("{}, from “{word}” in its names.", environment.name),
                 None => format!("{}, until you pick another.", environment.name),
             }
@@ -152,9 +151,9 @@ impl Form {
     pub(super) fn environment_menu(&self, palette: &Palette, cx: &Context<Self>) -> Stateful<Div> {
         let (typed, exact) = self.environment_typed(cx);
         let needle = typed.to_lowercase();
-        let host = self.server(cx);
         let database = self.called(cx);
-        let suggested = guess::environment(&self.environments, host, database).map(|e| e.id);
+        let suggested =
+            guess::environment(&self.environments, &self.names_there(cx), database).map(|e| e.id);
         let rows = self
             .environments
             .iter()

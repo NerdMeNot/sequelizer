@@ -27,6 +27,7 @@ pub mod drafted;
 pub mod sessions;
 pub mod storage;
 pub mod trouble;
+pub mod way;
 pub mod why;
 pub use session::Transaction;
 mod session;
@@ -34,7 +35,7 @@ pub use check::{Checked, HostKey, Jump, Level, Reach, Route, SshKey, Step};
 mod environment;
 mod objects;
 mod privacy;
-pub use environment::{Hue, Protection, STARTING_ENVIRONMENTS};
+pub use environment::{Hue, Protection, STARTING_ENVIRONMENTS, told_by};
 pub use objects::{Care, DatabaseObject, Found, Listing, Object, Schema};
 pub use privacy::{AiPrivacy, Marked, MarkedColumn, Personal, SAMPLE_ROWS};
 mod scope;
@@ -809,6 +810,8 @@ pub enum ConnectProblem {
     Unreachable,
     /// No answer within the connect timeout.
     TimedOut,
+    /// It answered, and closed the connection before a word from the server.
+    HungUp,
     /// The secure connection could not be made or the certificate failed.
     Tls,
     /// The server asked for a password and none was given.
@@ -853,6 +856,14 @@ pub enum ConnectProblem {
     SshJump,
     /// The bastion could not open the tunnel to the database's host.
     SshTunnel,
+    /// The proxy asks for a user and a password, or turned them down.
+    ProxyRefused,
+    /// The proxy could not reach the database, or isn't one.
+    ProxyFailed,
+    /// The program that opens the way isn't on this machine.
+    HelperMissing,
+    /// It didn't open the way; its own words say why.
+    HelperFailed,
     /// The database is there, or its file isn't yet, and no lake is in it.
     NoLake,
     /// The database, or a lake's catalog, is a file another program has

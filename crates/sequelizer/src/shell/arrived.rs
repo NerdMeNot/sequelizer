@@ -15,7 +15,7 @@ use gpui::{
 };
 use sequelizer_context::Name;
 use sequelizer_engine::arrival::{Arrival, Elsewhere, Held, Listed};
-use sequelizer_engine::{AiAccess, Dialect, Protection};
+use sequelizer_engine::{AiAccess, Dialect, Protection, told_by};
 use sequelizer_store::{Environment, SavedConnection, Scope, database_key};
 
 use super::import::{self, Brought, Import, ImportEvent, ImportInto};
@@ -1448,7 +1448,8 @@ fn schema_list(
 /// The word the environment was guessed from: the part of the host, or
 /// the database's name, that says what it is ("db-stg", "localhost").
 fn guessed_from(host: &str, database: &str) -> Option<String> {
-    host.split('.')
+    told_by(host)
+        .split('.')
         .chain(std::iter::once(database))
         .find(|word| Protection::guess(word, "").is_some())
         .map(str::to_owned)

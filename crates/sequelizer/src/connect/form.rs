@@ -19,6 +19,7 @@ use gpui::{
 };
 use sequelizer_engine::address::ServerAddress;
 use sequelizer_engine::storage::StoreKeys;
+use sequelizer_engine::way::Way;
 use sequelizer_engine::{
     AiAccess, ConnectProblem, Engine, Hue, Protection, Route, SshKey, TlsMode,
 };
@@ -32,6 +33,7 @@ use super::jump::JumpFields;
 use super::lake::{LakeFields, address_hint};
 use super::steps::{Check, CheckEvent, Who};
 use super::store::StoreFields;
+use super::through::{ThroughFields, Via};
 use super::{files, guess};
 use crate::db::{
     self, Connection, Credentials, FileTarget, LakeTarget, Password, Target, TlsCopies,
@@ -65,14 +67,6 @@ pub enum Tab {
     Url,
     /// Its parts, filled in.
     Details,
-}
-
-/// How the server is reached: ticked by the person, for one behind a
-/// bastion. What is typed of the bastion stays while it is off.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Via {
-    Direct,
-    Bastion,
 }
 
 /// The pickers of Save as.
@@ -218,7 +212,10 @@ pub struct Form {
     pub(super) certificates: bool,
     pub(super) ca: Option<KeptFile>,
     pub(super) client: Option<Client>,
-    pub(super) via: Via,
+    /// What is on the way, as picked (`via` says whether it can be).
+    pub(super) picked_via: Via,
+    /// What anything but a bastion asks for.
+    pub(super) through: ThroughFields,
     /// The bastion's host.
     pub(super) bastion: Entity<TextField>,
     pub(super) bastion_port: Entity<TextField>,
@@ -268,7 +265,7 @@ struct Typed {
     tls: TlsMode,
     environment: Environment,
     ai_access: AiAccess,
-    route: Option<Route>,
+    way: Option<Way>,
     group: Option<i64>,
     replica: bool,
     password: PasswordFrom,
@@ -291,7 +288,7 @@ impl Typed {
             tls: self.tls,
             environment: self.environment.id,
             ai_access: self.ai_access,
-            route: self.route.as_ref(),
+            way: self.way.as_ref(),
             // A new database is named after the one it connects to.
             joining: match self.group {
                 Some(id) => Joining::Group(id),
@@ -318,7 +315,8 @@ impl Typed {
             user: self.user.clone(),
             database: self.database.clone(),
             tls: self.tls.into(),
-            route: self.route.clone(),
+            way: self.way.clone(),
+            helpers: None,
             login: match &self.password {
                 PasswordFrom::Cloud(login) => Some(Arc::new(login.clone())),
                 PasswordFrom::System | PasswordFrom::Ask => None,
@@ -401,6 +399,16 @@ fn tunnel_fields(
     )
 }
 
+impl Reading {
+    /// The files kept for one that is saved are read as the form opens.
+    fn of(saved: Option<&SavedConnection>) -> Self {
+        Self {
+            files: usize::from(saved.is_some()),
+            then_connect: false,
+        }
+    }
+}
+
 impl Chosen {
     /// Everything saved was chosen.
     const fn of(saved: Option<&SavedConnection>) -> Self {
@@ -445,16 +453,17 @@ impl Form {
         let database = plain(saved.map_or("", |s| &s.database), "", cx);
         let user = plain(saved.map_or("", |s| &s.user), "", cx);
         let password = secret(saved.is_some(), cx);
-        let route = saved.and_then(|s| s.route.as_ref());
+        let way = saved.and_then(|s| s.way.as_ref());
+        let route = way.and_then(Way::bastion);
         let (bastion, bastion_port, ssh_user, ssh_passphrase) =
             tunnel_fields(route, saved.is_some(), cx);
-        let (key, via) = (Key::of(route), route.map_or(Via::Direct, |_| Via::Bastion));
+        let (key, picked_via) = (Key::of(route), Via::of(way));
         let (lake, store) = (LakeFields::new(saved, cx), StoreFields::new(saved, cx));
         let (file, cloud) = (
             FileFields::new(saved, engine, cx),
             CloudFields::new(saved, cx),
         );
-        let jump = JumpFields::new(route, cx);
+        let (jump, through) = (JumpFields::new(route, cx), ThroughFields::new(way, cx));
         let env_query = plain("", "Find or add an environment", cx);
 
         let subscriptions = Self::listen(
@@ -475,6 +484,7 @@ impl Form {
             .chain(store.fields())
             .chain(cloud.fields())
             .chain(jump.fields())
+            .chain(through.fields())
             .chain([&file.path]),
             &url,
             &env_query,
@@ -485,7 +495,7 @@ impl Form {
             // form is gone.
             Self::load_files(saved.id, cx).detach();
         }
-        let reading = usize::from(saved.is_some());
+        let reading = Reading::of(saved);
 
         let form = Self {
             engine,
@@ -524,17 +534,15 @@ impl Form {
             file,
             store,
             password,
-            via,
+            picked_via,
+            through,
             bastion,
             bastion_port,
             ssh_user,
             ssh_passphrase,
             file_problem: None,
             state: State::Idle,
-            reading: Reading {
-                files: reading,
-                then_connect: false,
-            },
+            reading,
             _fields: subscriptions,
         };
         form.name_follows(cx);
@@ -617,7 +625,7 @@ impl Form {
         {
             let mut parts = rest.splitn(3, ':');
             let (host, port, key) = (parts.next(), parts.next(), parts.next());
-            self.via = Via::Bastion;
+            self.picked_via = Via::Bastion;
             self.ssh_user.update(cx, |f, cx| f.set_text(user, cx));
             self.bastion
                 .update(cx, |f, cx| f.set_text(host.unwrap_or_default(), cx));
@@ -635,6 +643,7 @@ impl Form {
         }
         self.drive_cloud(cx);
         self.drive_jump(cx);
+        self.drive_way(cx);
         if let Ok(ca) = std::env::var("SEQUELIZER_DEV_TLS_CA") {
             self.take_files(Row::Ca, vec![PathBuf::from(ca)], cx);
         }
@@ -684,17 +693,19 @@ impl Form {
     /// environment its names suggest; and the name it will be saved
     /// under, shown in the empty Name field.
     fn follow_defaults(&mut self, cx: &mut Context<Self>) {
+        self.cloud_sql_follows(cx);
         let host: Box<str> = self.host.read(cx).text().trim().into();
         let database: Box<str> = self.called(cx).into();
         if !self.chosen.tls {
-            self.tls = if guess::on_this_mac(&host) {
+            self.tls = if guess::on_this_mac(&host) || self.via().encrypts() {
                 TlsMode::Off
             } else {
                 TlsMode::default()
             };
         }
         if !self.chosen.environment
-            && let Some(guess) = guess::environment(&self.environments, &host, &database)
+            && let Some(guess) =
+                guess::environment(&self.environments, &self.names_there(cx), &database)
             && guess.id != self.environment.id
         {
             // The form's pick, kept apart from the list it came from.
@@ -919,11 +930,11 @@ impl Form {
             // Typed owns what it saves; the form keeps its pick.
             environment: self.environment.clone(),
             ai_access,
-            // No tunnel to a lake's catalog yet.
-            route: if self.is_lake() || self.is_file() {
+            // Only straight to a lake's catalog, for now.
+            way: if self.is_lake() || self.is_file() {
                 None
             } else {
-                self.route(cx)?
+                self.way(cx)?
             },
             group: self.group,
             replica: self.replica && self.group.is_some(),
@@ -939,14 +950,13 @@ impl Form {
         })
     }
 
-    /// The bastion, when it goes through one.
-    fn route(&self, cx: &App) -> Result<Option<Route>, Box<str>> {
-        if self.via == Via::Direct {
-            return Ok(None);
-        }
+    /// The bastion, as filled in.
+    pub(super) fn bastion(&self, cx: &App) -> Result<Route, Box<str>> {
         let host = self.bastion.read(cx).text().trim();
         if host.is_empty() {
-            return Err("Fill in the bastion’s host, or untick the SSH bastion.".into());
+            return Err(
+                "Fill in the bastion’s host, or pick another way to reach the database.".into(),
+            );
         }
         let port = guess::port(self.bastion_port.read(cx).text(), 22)?;
         let user = self.ssh_user.read(cx).text().trim();
@@ -965,7 +975,7 @@ impl Form {
             _ => self.jump.typed(user, cx)?,
         };
         let route = Route::new(host, user).with_port(port).with_key(key);
-        Ok(Some(route.with_jump(jump)))
+        Ok(route.with_jump(jump))
     }
 
     /// What was typed, or is kept, is for another way of signing in.
@@ -1010,7 +1020,12 @@ impl Form {
         self.name.update(cx, |f, cx| {
             f.set_text(&format!("{} copy", original.name), cx);
         });
-        for field in [&self.password, &self.ssh_passphrase, &self.store.secret] {
+        for field in [
+            &self.password,
+            &self.ssh_passphrase,
+            &self.through.password,
+            &self.store.secret,
+        ] {
             field.update(cx, |f, cx| {
                 f.set_placeholder("");
                 cx.notify();
@@ -1329,7 +1344,7 @@ impl Form {
             editing: self.editing.clone(),
             // One typed before a cloud was picked is nobody's.
             password: typed_in(&self.password).filter(|_| self.cloud().is_none()),
-            passphrase: typed_in(&self.ssh_passphrase),
+            passphrase: typed_in(self.way_secret()),
             key_file: match &self.key {
                 Key::Kept {
                     text: Some(text), ..
@@ -1396,12 +1411,15 @@ impl Form {
     }
 }
 
-/// Whether what is kept for the bastion of `before` is what `now` takes: a
-/// password for both, or a key's passphrase for both.
-fn same_secret(before: Option<&Route>, now: Option<&Route>) -> bool {
-    let by_password =
-        |route: Option<&Route>| route.is_some_and(|route| route.key == SshKey::Password);
-    by_password(before) == by_password(now)
+/// Whether what is kept for the way there is still what it was kept as: a
+/// key's passphrase, a bastion's password and a proxy's are each their own.
+fn same_secret(before: Option<&Way>, now: Option<&Way>) -> bool {
+    let what = |way: Option<&Way>| match way {
+        Some(Way::Bastion(route)) if route.key == SshKey::Password => 1,
+        Some(Way::Proxy(_)) => 2,
+        _ => 0,
+    };
+    what(before) == what(now)
 }
 
 /// One press of Connect, owned for the task that carries it out.
@@ -1447,8 +1465,8 @@ impl Attempt {
     /// Whether what is kept for the bastion is still what it was kept as:
     /// a key's passphrase is never sent as a password, nor the other way.
     fn keeps_ssh_secret(&self) -> bool {
-        let before = self.editing.as_ref().and_then(|saved| saved.route.as_ref());
-        same_secret(before, self.typed.route.as_ref())
+        let before = self.editing.as_ref().and_then(|saved| saved.way.as_ref());
+        same_secret(before, self.typed.way.as_ref())
     }
 
     /// Connects; if it fails, the steps say where. Saved only once
@@ -1568,7 +1586,7 @@ mod tests {
             cx.add_window_view(|_, cx| Form::new(None, Vec::new(), Vec::new(), true, cx));
         let typed = |form: &Form, cx: &App| form.ssh_passphrase.read(cx).text().to_owned();
         form.update(cx, |form, cx| {
-            form.via = Via::Bastion;
+            form.picked_via = Via::Bastion;
             form.key = Key::File("~/.ssh/id".into());
             form.ssh_passphrase
                 .update(cx, |field, cx| field.set_text("of the key", cx));
@@ -1582,12 +1600,15 @@ mod tests {
             form.remove_file(Row::Key, cx);
             assert_eq!(typed(form, cx), "");
         });
-        let by = |key| Route::new("bastion", "sam").with_key(key);
+        let by = |key| Way::Bastion(Route::new("bastion", "sam").with_key(key));
         let (key, password) = (by(SshKey::Kept("id".into())), by(SshKey::Password));
         assert!(!same_secret(Some(&key), Some(&password)));
         assert!(!same_secret(Some(&password), Some(&key)));
         assert!(!same_secret(None, Some(&password)));
         assert!(same_secret(Some(&password), Some(&password)));
+        let proxy = Way::from_key("socks\tproxy.corp\t1080\tana").unwrap();
+        assert!(!same_secret(Some(&password), Some(&proxy)));
+        assert!(same_secret(Some(&proxy), Some(&proxy)));
     }
 
     #[gpui::test]
@@ -1632,14 +1653,81 @@ mod tests {
         let (form, cx) =
             cx.add_window_view(|_, cx| Form::new(None, Vec::new(), Vec::new(), true, cx));
         form.update(cx, |form, cx| {
-            form.via = Via::Bastion;
+            form.picked_via = Via::Bastion;
             for (field, text) in [(&form.bastion, "bastion"), (&form.ssh_user, "sam")] {
                 field.update(cx, |field, cx| field.set_text(text, cx));
             }
             form.jump = JumpFields::new(Some(&first), cx);
-            assert_eq!(form.route(cx).unwrap().as_ref(), Some(&first));
+            assert_eq!(form.way(cx).unwrap(), Some(Way::Bastion(first)));
             form.ssh_by_password(cx);
-            assert_eq!(form.route(cx).unwrap().unwrap().jump, None);
+            assert_eq!(form.bastion(cx).unwrap().jump, None);
+        });
+    }
+
+    #[gpui::test]
+    fn an_instance_of_googles_is_reached_by_its_proxy(cx: &mut TestAppContext) {
+        let (form, cx) =
+            cx.add_window_view(|_, cx| Form::new(None, Vec::new(), Vec::new(), true, cx));
+        form.update(cx, |form, cx| {
+            let address = "postgres://ana@/shop?host=/cloudsql/shop-1:europe-west1:main";
+            form.url.update(cx, |url, cx| url.set_text(address, cx));
+            form.url_typed(cx);
+            assert_eq!(form.via(), Via::CloudSql);
+            assert_eq!(form.host.read(cx).text(), "shop-1:europe-west1:main");
+            // Read again, as any press in the form does.
+            form.url_typed(cx);
+            assert_eq!(form.host.read(cx).text(), "shop-1:europe-west1:main");
+            // The proxy encrypts it, and Google's login may go over it.
+            assert_eq!(form.tls, TlsMode::Off);
+            form.sign_in_by(Some(sequelizer_engine::cloud::Cloud::Google), cx);
+            let typed = form.attempt(cx).unwrap().typed;
+            assert_eq!(typed.way, Way::from_key("cloudsql\t"));
+            // MariaDB isn't run there.
+            form.pick_engine(Engine::MariaDb, cx);
+            assert_eq!((form.via(), form.way(cx)), (Via::Direct, Ok(None)));
+        });
+    }
+
+    #[gpui::test]
+    fn a_clusters_name_says_which_environment_it_is(cx: &mut TestAppContext) {
+        let environments = ["local", "staging", "production"]
+            .iter()
+            .filter_map(|name| Environment::starting(name))
+            .zip(1..)
+            .map(|(environment, id)| Environment { id, ..environment })
+            .collect();
+        let (form, cx) =
+            cx.add_window_view(|_, cx| Form::new(None, environments, Vec::new(), true, cx));
+        form.update(cx, |form, cx| {
+            let address = "postgres://ana@shop-db.shop.svc.cluster.local/shop";
+            form.url.update(cx, |url, cx| url.set_text(address, cx));
+            form.url_typed(cx);
+            // The domain every cluster has isn't this Mac.
+            assert_eq!(&*form.environment.name, "staging");
+            let way = Way::from_key("kubernetes\tprod-eu\t");
+            form.through = ThroughFields::new(way.as_ref(), cx);
+            form.go_via(Via::Kubernetes, cx);
+            assert_eq!(&*form.environment.name, "production");
+            assert_eq!(form.tls, TlsMode::Off);
+        });
+    }
+
+    #[gpui::test]
+    fn a_proxys_password_is_never_the_bastions(cx: &mut TestAppContext) {
+        let (form, cx) =
+            cx.add_window_view(|_, cx| Form::new(None, Vec::new(), Vec::new(), true, cx));
+        form.update(cx, |form, cx| {
+            form.ssh_passphrase
+                .update(cx, |field, cx| field.set_text("of the key", cx));
+            form.through
+                .password
+                .update(cx, |field, cx| field.set_text("of the proxy", cx));
+            let typed = |form: &Form| form.way_secret().read(cx).text().to_owned();
+            form.picked_via = Via::Bastion;
+            assert_eq!(typed(form), "of the key");
+            form.picked_via = Via::Proxy;
+            assert_eq!(typed(form), "of the proxy");
+            assert!(form.way(cx).unwrap_err().contains("proxy’s host"));
         });
     }
 

@@ -49,7 +49,9 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use sequelizer_engine::{Capabilities, Engine, Route, Version};
+use sequelizer_engine::way::Way;
+use sequelizer_engine::{Capabilities, Engine, Version};
+use sequelizer_net::helper::Helpers;
 use tokio::task::JoinHandle;
 use tokio_postgres::config::{ChannelBinding, SslMode};
 use tokio_postgres::{Client, NoTls};
@@ -99,9 +101,9 @@ pub enum Error {
     /// Finding or reaching the host failed, or it took too long.
     #[error("{0}")]
     Network(Box<std::io::Error>),
-    /// The SSH bastion could not be used.
+    /// What is on the way to the server could not be used.
     #[error("{}", .0.message)]
-    Ssh(Box<sequelizer_net::ssh::SshFailure>),
+    Way(Box<sequelizer_net::WayFailure>),
     /// A plan was asked for a statement with parameters ($1…), which
     /// only a generic plan (PostgreSQL 16+) can take.
     #[error(
@@ -197,7 +199,7 @@ impl Error {
     #[must_use]
     pub fn unknown_host_key(&self) -> Option<&sequelizer_engine::HostKey> {
         match self {
-            Self::Ssh(failure)
+            Self::Way(failure)
                 if matches!(
                     failure.problem,
                     sequelizer_engine::ConnectProblem::SshHostUnknown
@@ -261,13 +263,16 @@ pub struct ConnectOptions<'a> {
     pub password: Option<&'a str>,
     pub tls: Tls,
     pub connect_timeout: Duration,
-    /// Through an SSH bastion, if set.
-    pub route: Option<&'a Route>,
+    /// What it goes through, if anything: an SSH bastion, a proxy, a
+    /// program that opens a port.
+    pub way: Option<&'a Way>,
+    /// The helper programs that run already, to share one with.
+    pub helpers: Option<&'a Helpers>,
     /// Bastion host keys the person trusted in Sequelizer, as SHA256
     /// fingerprints: the only ones accepted.
     pub trusted_hosts: &'a [sequelizer_engine::HostKey],
-    /// Unlocks the route's key file when it has a passphrase, or is the
-    /// bastion's password. Borrowed,
+    /// Unlocks the bastion's key file when it has a passphrase, or is the
+    /// bastion's or the proxy's password. Borrowed,
     /// like the password, and never kept.
     pub ssh_passphrase: Option<&'a str>,
     /// The text of a key copied into Sequelizer (`SshKey::Kept`). Borrowed,
@@ -292,7 +297,8 @@ impl<'a> ConnectOptions<'a> {
             password: None,
             tls: Tls::VerifyFull,
             connect_timeout: Duration::from_secs(10),
-            route: None,
+            way: None,
+            helpers: None,
             trusted_hosts: &[],
             ssh_passphrase: None,
             ssh_key: None,
@@ -320,14 +326,23 @@ impl<'a> ConnectOptions<'a> {
     }
 
     #[must_use]
-    pub const fn with_route(self, route: &'a Route) -> Self {
+    pub const fn with_way(self, way: &'a Way) -> Self {
         Self {
-            route: Some(route),
+            way: Some(way),
             ..self
         }
     }
 
-    /// The text of the route's key, copied into Sequelizer.
+    /// The helper programs that run already.
+    #[must_use]
+    pub const fn with_helpers(self, helpers: &'a Helpers) -> Self {
+        Self {
+            helpers: Some(helpers),
+            ..self
+        }
+    }
+
+    /// The text of the bastion's key, copied into Sequelizer.
     #[must_use]
     pub const fn with_ssh_key(self, key: &'a str) -> Self {
         Self {

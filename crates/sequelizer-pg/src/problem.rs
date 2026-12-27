@@ -26,11 +26,12 @@ impl Error {
                     // invalid_catalog_name
                     Some("3D000") => ConnectProblem::NoSuchDatabase,
                     Some(_) => ConnectProblem::Other,
+                    None if error.is_closed() => ConnectProblem::HungUp,
                     None => from_chain(&**error),
                 }
             }
             Self::Network(error) => from_io(error),
-            Self::Ssh(failure) => failure.problem,
+            Self::Way(failure) => failure.problem,
             Self::Refused(_)
             | Self::Unexpected(_)
             | Self::Parameters(_)

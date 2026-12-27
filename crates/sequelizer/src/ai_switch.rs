@@ -279,7 +279,7 @@ mod tests {
                         tls: TlsMode::Verify,
                         environment: protected.id,
                         ai_access: sequelizer_engine::AiAccess::SuggestOnly,
-                        route: None,
+                        way: None,
                         joining: Joining::New("shop"),
                         replica: false,
                         password: &PasswordFrom::System,

@@ -11,7 +11,7 @@ use gpui::{
 use sequelizer_engine::{ConnectProblem, Engine, TlsMode};
 use sequelizer_store::PasswordFrom;
 
-use super::form::{Form, FormEvent, Key, Row, State, Tab, Via};
+use super::form::{Form, FormEvent, Key, Row, State, Tab};
 use super::steps;
 use super::token::secret_label;
 use crate::assets::Icon;
@@ -25,7 +25,7 @@ use crate::ui::{Button, Kind, dot, icon, mark, segmented, tip};
 
 /// How the bastion is signed in to, as its switch says it.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Way {
+enum Signs {
     Agent,
     File,
     Password,
@@ -433,8 +433,8 @@ impl Form {
         self.last_part(body, palette, cx)
     }
 
-    /// What both ways in end with: how a lake's files are reached, or the
-    /// bastion in front of a server.
+    /// What both ways in end with: how a lake's files are reached, or what
+    /// is on the way to a server.
     fn last_part(&self, body: Div, palette: &Palette, cx: &Context<Self>) -> Div {
         let line = div().h(px(1.)).bg(rgb(palette.line));
         if self.is_lake() {
@@ -443,27 +443,7 @@ impl Form {
                     .child(part("Files", "Where the lake’s rows are kept", palette));
             return self.files_part(body, palette, cx);
         }
-        let tunnelled = self.via == Via::Bastion;
-        let through = div()
-            .id("through-bastion")
-            .debug_selector(|| "through-bastion".to_owned())
-            .flex()
-            .items_center()
-            .gap(px(TIGHT))
-            .small()
-            .cursor_pointer()
-            .child(check_box(tunnelled, palette))
-            .child("Connect through an SSH bastion")
-            .on_click(cx.listener(move |form, _, _, cx| {
-                form.via = if tunnelled { Via::Direct } else { Via::Bastion };
-                form.edited(cx);
-            }));
-        let body = body.child(line).child(div().flex().child(through));
-        if tunnelled {
-            self.bastion_part(body, palette, cx)
-        } else {
-            body
-        }
+        self.way_part(body.child(line), palette, cx)
     }
 
     fn server_fields(&self, body: Div, palette: &Palette, cx: &Context<Self>) -> Div {
@@ -518,7 +498,7 @@ impl Form {
                     labeled(
                         palette,
                         "Host",
-                        Some("or a socket’s path"),
+                        Some(self.via().host_hint()),
                         &self.host,
                         false,
                     ),
@@ -634,29 +614,29 @@ impl Form {
     }
 
     /// The bastion in front of the database, and how it is signed in to.
-    fn bastion_part(&self, body: Div, palette: &Palette, cx: &Context<Self>) -> Div {
+    pub(super) fn bastion_part(&self, body: Div, palette: &Palette, cx: &Context<Self>) -> Div {
         let way = match self.key {
-            Key::Agent => Way::Agent,
-            Key::File(_) | Key::Kept { .. } => Way::File,
-            Key::Password => Way::Password,
+            Key::Agent => Signs::Agent,
+            Key::File(_) | Key::Kept { .. } => Signs::File,
+            Key::Password => Signs::Password,
         };
         let key = segmented(
             palette,
             "ssh-key",
             [
-                (Way::Agent, "ssh-agent", None),
-                (Way::File, "Key file…", None),
-                (Way::Password, "Password", None),
+                (Signs::Agent, "ssh-agent", None),
+                (Signs::File, "Key file…", None),
+                (Signs::Password, "Password", None),
             ],
             way,
             cx,
             |form: &mut Self, way, _, cx| match way {
-                Way::Agent => form.remove_file(Row::Key, cx),
-                Way::File => Self::choose(Row::Key, cx),
-                Way::Password => form.ssh_by_password(cx),
+                Signs::Agent => form.remove_file(Row::Key, cx),
+                Signs::File => Self::choose(Row::Key, cx),
+                Signs::Password => form.ssh_by_password(cx),
             },
         );
-        let password = (way == Way::Password).then(|| {
+        let password = (way == Signs::Password).then(|| {
             let field = labeled(palette, "SSH password", None, &self.ssh_passphrase, false);
             row([(1., field)])
         });
@@ -718,7 +698,7 @@ impl Form {
         }))
         .children(password)
         .children(self.problem_on(Row::Key, palette))
-        .children((way != Way::Password).then(|| self.jump_part(palette, cx)))
+        .children((way != Signs::Password).then(|| self.jump_part(palette, cx)))
     }
 
     /// Which environment this is, asked first when one is added to a

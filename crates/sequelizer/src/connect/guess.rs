@@ -3,6 +3,8 @@
 //! Mac, the name it is saved under; and the words for a connection that
 //! failed. No IO.
 
+use sequelizer_engine::told_by;
+use sequelizer_engine::way::Way;
 use sequelizer_engine::{ConnectProblem, Engine, Hue, Protection, address};
 use sequelizer_store::Environment;
 
@@ -40,7 +42,8 @@ pub fn naming_word<'a>(host: &'a str, database: &'a str, environment: &str) -> O
         ("dev", "development"),
         ("test", "testing"),
     ];
-    host.split(|c: char| !c.is_ascii_alphanumeric())
+    told_by(host)
+        .split(|c: char| !c.is_ascii_alphanumeric())
         .chain(database.split(|c: char| !c.is_ascii_alphanumeric()))
         .find(|word| {
             word.eq_ignore_ascii_case(environment)
@@ -114,11 +117,12 @@ pub fn port(text: &str, default: u16) -> Result<u16, String> {
 /// Why connecting to `target` failed, in a sentence or two anyone can
 /// act on. `message` is the driver's own, for what it alone can say.
 pub fn plainly(problem: ConnectProblem, target: &Target, message: &str) -> String {
-    // Through a bastion, that is what this Mac reaches for.
-    let (host, port) = target
-        .route
-        .as_ref()
-        .map_or((&target.host, target.port), |r| (&r.host, r.port));
+    // Through a bastion or a proxy, that is what this Mac reaches for.
+    let (host, port) = match &target.way {
+        Some(Way::Bastion(route)) => (&route.host, route.port),
+        Some(Way::Proxy(proxy)) => (&proxy.host, proxy.port),
+        Some(Way::Helper(_)) | None => (&target.host, target.port),
+    };
     if target.lake.is_some() && problem == ConnectProblem::NoLake {
         return format!(
             "There’s no lake at {}. Check where its catalog is, or make a new lake there from New connection.",
@@ -174,12 +178,22 @@ pub fn plainly(problem: ConnectProblem, target: &Target, message: &str) -> Strin
         ConnectProblem::UnknownHost => format!(
             "There’s no server called {host} that this Mac can find. Check its name, or whether you need a VPN."
         ),
-        ConnectProblem::Unreachable if target.route.is_some() => {
-            format!("Nothing is answering at {host}:{port}. Is the bastion running?")
-        }
-        ConnectProblem::Unreachable => {
-            format!("Nothing is answering at {at}. Is the database running?")
-        }
+        ConnectProblem::Unreachable => match &target.way {
+            Some(Way::Bastion(_)) => {
+                format!("Nothing is answering at {host}:{port}. Is the bastion running?")
+            }
+            Some(Way::Proxy(_)) => {
+                format!("Nothing is answering at {host}:{port}. Is the proxy running?")
+            }
+            Some(Way::Helper(helper)) => format!(
+                "{} opened the way, but {at} doesn’t answer at its end. Check the host and port, and that the database is running.",
+                helper.program()
+            ),
+            None => format!("Nothing is answering at {at}. Is the database running?"),
+        },
+        ConnectProblem::HungUp => format!(
+            "Something at {at} closed the connection before the database said a word. It may be stopped or still starting behind it."
+        ),
         ConnectProblem::TimedOut => format!(
             "{at} didn’t answer in time. A firewall may be in the way, or you may need a VPN."
         ),
@@ -194,7 +208,13 @@ pub fn plainly(problem: ConnectProblem, target: &Target, message: &str) -> Strin
             "The server answers, but it has no database called {}.",
             target.database
         ),
-        ConnectProblem::Other | ConnectProblem::NoLogin => message.to_owned(),
+        ConnectProblem::HelperMissing => {
+            format!("{message}. Install it, or reach the database another way.")
+        }
+        ConnectProblem::Other
+        | ConnectProblem::NoLogin
+        | ConnectProblem::HelperFailed
+        | ConnectProblem::ProxyFailed => message.to_owned(),
         _ => format!("{}.", explain(problem, target.engine()).0),
     }
 }
@@ -222,8 +242,8 @@ const fn explain_token(problem: ConnectProblem) -> Option<(&'static str, &'stati
     }
 }
 
-/// The same for what stops at the bastion, which no engine has a say in.
-const fn explain_ssh(problem: ConnectProblem) -> Option<(&'static str, &'static str)> {
+/// The same for what stops on the way there, which no engine has a say in.
+const fn explain_way(problem: ConnectProblem) -> Option<(&'static str, &'static str)> {
     match problem {
         ConnectProblem::SshHostUnknown => Some((
             "This bastion’s key isn’t known yet",
@@ -269,6 +289,22 @@ const fn explain_ssh(problem: ConnectProblem) -> Option<(&'static str, &'static 
             "The first bastion couldn’t reach the second",
             "SSH signed in to the first, but it couldn’t open a connection to the other. Check the bastion’s host as the first one sees it, and that the first allows forwarding.",
         )),
+        ConnectProblem::ProxyRefused => Some((
+            "The proxy didn’t let this user in",
+            "It asks for a user and a password, or turned down the ones it got. Check both under Proxy.",
+        )),
+        ConnectProblem::ProxyFailed => Some((
+            "The proxy couldn’t reach the database",
+            "The proxy answers. Check the database’s host and port as the proxy sees them, that it is the kind of proxy picked, and that its rules allow the port.",
+        )),
+        ConnectProblem::HelperMissing => Some((
+            "The program that opens the way isn’t here",
+            "Sequelizer looks for it where programs are usually installed. Install it, or reach the database another way.",
+        )),
+        ConnectProblem::HelperFailed => Some((
+            "The way there failed",
+            "The program that opens it said why. Run in a terminal, it would say the same: sign in there if it asks for that.",
+        )),
         ConnectProblem::SshTunnel => Some((
             "The bastion couldn’t reach the database",
             "SSH signed in, but the bastion couldn’t open a connection to the database’s host and port. Check the host as the bastion sees it, and that the bastion allows forwarding.",
@@ -285,7 +321,7 @@ pub fn explain(problem: ConnectProblem, engine: Engine) -> (String, &'static str
     {
         return (headline.into(), advice);
     }
-    if let Some((headline, advice)) = explain_ssh(problem) {
+    if let Some((headline, advice)) = explain_way(problem) {
         return (headline.into(), advice);
     }
     match problem {
@@ -300,6 +336,10 @@ pub fn explain(problem: ConnectProblem, engine: Engine) -> (String, &'static str
         ConnectProblem::TimedOut => (
             "No answer from the server".into(),
             "Usually a firewall or security group between this Mac and the server; the server itself never saw the attempt.",
+        ),
+        ConnectProblem::HungUp => (
+            "It closed the connection".into(),
+            "Something answered there, and not a word came from a database. It may be stopped or still starting behind that address, or the port is another service’s.",
         ),
         ConnectProblem::Tls => (
             "The secure connection failed".into(),
@@ -421,6 +461,11 @@ mod tests {
             ConnectProblem::UnknownHost,
             ConnectProblem::Unreachable,
             ConnectProblem::TimedOut,
+            ConnectProblem::HungUp,
+            ConnectProblem::ProxyRefused,
+            ConnectProblem::ProxyFailed,
+            ConnectProblem::HelperMissing,
+            ConnectProblem::HelperFailed,
             ConnectProblem::Tls,
             ConnectProblem::PasswordNeeded,
             ConnectProblem::PasswordRefused,

@@ -877,7 +877,7 @@ fn saved_to(local: &Local, database: &'static str) -> sequelizer_store::SavedCon
                     tls: sequelizer_engine::TlsMode::Off,
                     environment,
                     ai_access: sequelizer_engine::AiAccess::SuggestOnly,
-                    route: None,
+                    way: None,
                     joining: Joining::New(database),
                     replica: false,
                     password: &PasswordFrom::Ask,

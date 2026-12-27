@@ -44,7 +44,7 @@ fn opening(
                     tls: TlsMode::Off,
                     environment,
                     ai_access: AiAccess::SuggestOnly,
-                    route: None,
+                    way: None,
                     joining: Joining::New("shop"),
                     replica: false,
                     password: &PasswordFrom::Ask,

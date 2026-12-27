@@ -53,7 +53,7 @@ fn the_catalogs_server_is_watched_and_leads_to_monitor(cx: &mut TestAppContext) 
                     tls: TlsMode::Off,
                     environment,
                     ai_access: AiAccess::SuggestOnly,
-                    route: None,
+                    way: None,
                     joining: Joining::New("the lake"),
                     replica: false,
                     password: &PasswordFrom::Ask,

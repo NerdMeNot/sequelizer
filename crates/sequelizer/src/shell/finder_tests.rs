@@ -486,7 +486,7 @@ fn place(id: i64, name: &str, environment: &str) -> Place {
             tls: TlsMode::Verify,
             environment: Environment::starting(environment).unwrap(),
             ai_access: AiAccess::Read,
-            route: None,
+            way: None,
             server_version: None,
             last_used_at: None,
             group: Group {

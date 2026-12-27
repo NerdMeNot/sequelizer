@@ -976,6 +976,11 @@ const MIGRATIONS: &[&str] = &[
     "
     ALTER TABLE saved_connection ADD COLUMN ssh_jump TEXT;
     ",
+    // A proxy, or a program that opens a port, where there is no bastion:
+    // as `Way::key` says it.
+    "
+    ALTER TABLE saved_connection ADD COLUMN way TEXT;
+    ",
 ];
 
 /// Brings `db` up to the newest schema this build knows. Each step is one

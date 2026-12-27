@@ -15,16 +15,23 @@ use std::future::Future;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use sequelizer_net::helper::Helpers;
 use tokio::runtime::{Builder, Handle};
 use tokio::sync::oneshot;
 
 /// How long quitting waits for connections to close.
 pub const QUIT_GRACE: Duration = Duration::from_millis(250);
 
+/// Tasks of the thread's own, which last as long as it does.
+const OWN: usize = 1;
+
 /// The IO thread. Held by the app as a GPUI global.
 #[derive(Debug)]
 pub struct Io {
     handle: Handle,
+    /// The programs that open a way to a server, shared by the connections
+    /// that need the same one.
+    helpers: Helpers,
     /// Tells the thread to stop, with how long to wait for open tasks.
     stop: Option<oneshot::Sender<Duration>>,
     thread: Option<JoinHandle<()>>,
@@ -42,6 +49,8 @@ impl Io {
             .build()?;
         // A handle is a cheap reference to the runtime, kept for spawning.
         let handle = runtime.handle().clone();
+        let (helpers, knowing_them) = Helpers::new();
+        handle.spawn(knowing_them);
         let (stop, stopped) = oneshot::channel::<Duration>();
         let thread = std::thread::Builder::new()
             .name("sequelizer-io".into())
@@ -51,7 +60,7 @@ impl Io {
                 let grace = runtime.block_on(async { stopped.await.unwrap_or(Duration::ZERO) });
                 runtime.block_on(async {
                     let deadline = Instant::now() + grace;
-                    while Handle::current().metrics().num_alive_tasks() > 0
+                    while Handle::current().metrics().num_alive_tasks() > OWN
                         && Instant::now() < deadline
                     {
                         tokio::time::sleep(Duration::from_millis(5)).await;
@@ -62,9 +71,15 @@ impl Io {
             })?;
         Ok(Self {
             handle,
+            helpers,
             stop: Some(stop),
             thread: Some(thread),
         })
+    }
+
+    /// The programs that open a way to a server and run already.
+    pub const fn helpers(&self) -> &Helpers {
+        &self.helpers
     }
 
     /// Runs `work` on the IO thread. Await the handle from anywhere; drop it

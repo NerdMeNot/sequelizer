@@ -27,6 +27,12 @@ fn a_new_connection_s_kind_is_guessed_from_its_names() {
         Some(Protection::Personal)
     );
     assert_eq!(guess("127.0.0.1", "x"), Some(Protection::Personal));
+    // Every name in a cluster ends so, production's too.
+    assert_eq!(guess("db.shop.svc.cluster.local", "x"), None);
+    assert_eq!(
+        guess("db.prod.svc.cluster.local", "x"),
+        Some(Protection::Protected)
+    );
     assert_eq!(
         guess("DB-PROD.example.com", ""),
         Some(Protection::Protected)

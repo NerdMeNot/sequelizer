@@ -11,6 +11,7 @@ use gpui::{
     Styled as _, Task, Window, div, prelude::*, px, rgb,
 };
 use sequelizer_engine::cloud::Cloud;
+use sequelizer_engine::way::{Helper, Way};
 use sequelizer_engine::{Checked, ConnectProblem, Engine, HostKey, Level, Step, address};
 
 use super::guess::explain;
@@ -50,8 +51,8 @@ pub struct Who {
     pub host: Box<str>,
     pub port: u16,
     pub user: Box<str>,
-    /// The bastion, when the connection goes through one.
-    pub bastion: Option<(Box<str>, u16)>,
+    /// What the connection goes through, if anything.
+    pub way: Option<Way>,
     /// For a lake: its catalog, and the store its files are in.
     pub lake: Option<(Box<str>, Box<str>)>,
     /// The file, for a database that is one, or its own address.
@@ -68,7 +69,7 @@ impl Who {
             host: target.host.clone(),
             port: target.port,
             user: target.user.clone(),
-            bastion: target.route.as_ref().map(|r| (r.host.clone(), r.port)),
+            way: target.way.clone(),
             lake: target.lake.as_ref().map(|lake| {
                 let place = &lake.place;
                 let catalog = place.catalog.path().map_or_else(
@@ -93,19 +94,30 @@ impl Who {
             &[Stage::File]
         } else if self.lake.is_some() {
             &[Stage::Catalog, Stage::Files]
-        } else if self.bastion.is_some() {
-            &[
-                Stage::Bastion,
-                Stage::Reach,
-                Stage::Encrypt,
-                Stage::SignIn,
-                Stage::Inside,
-            ]
         } else {
             &[Stage::Reach, Stage::Encrypt, Stage::SignIn, Stage::Inside]
         };
         let login = self.cloud.map(|_| Stage::Login);
-        login.into_iter().chain(there.iter().copied())
+        let way = self.way.as_ref().map(|way| match way {
+            Way::Bastion(_) => Stage::Bastion,
+            Way::Proxy(_) | Way::Helper(_) => Stage::Through,
+        });
+        login.into_iter().chain(way).chain(there.iter().copied())
+    }
+
+    fn bastion(&self) -> &str {
+        let route = self.way.as_ref().and_then(Way::bastion);
+        route.map_or("", |route| &route.host)
+    }
+
+    /// What the way itself encrypts, where the database doesn't.
+    fn encrypted_by(&self) -> Option<&'static str> {
+        match self.way.as_ref()?.helper()? {
+            helper @ (Helper::Kubernetes { .. } | Helper::CloudSql { .. }) => {
+                Some(helper.program())
+            }
+            Helper::Ssm { .. } => None,
+        }
     }
 
     fn cloud_name(&self) -> &'static str {
@@ -158,6 +170,8 @@ enum Stage {
     /// A cloud's, before anything is reached.
     Login,
     Bastion,
+    /// A proxy, or a program that opens a port.
+    Through,
     Reach,
     Encrypt,
     SignIn,
@@ -170,10 +184,11 @@ enum Stage {
 }
 
 impl Stage {
-    const fn steps(self, tunnelled: bool) -> &'static [Step] {
-        match (self, tunnelled) {
+    const fn steps(self, through: bool) -> &'static [Step] {
+        match (self, through) {
             (Self::Login, _) => &[Step::Login],
             (Self::Bastion, _) => &[Step::Dns, Step::Ssh],
+            (Self::Through, _) => &[Step::Dns, Step::Through],
             (Self::Reach, true) => &[Step::Tcp],
             (Self::Reach, false) => &[Step::Dns, Step::Tcp],
             (Self::Encrypt, _) => &[Step::Tls],
@@ -193,10 +208,12 @@ impl Stage {
     fn doing(self, who: &Who) -> String {
         match self {
             Self::Login => format!("Getting a login from {}", who.cloud_name()),
-            Self::Bastion => who.bastion.as_ref().map_or_else(
-                || "Signing in to the bastion".to_owned(),
-                |(host, _)| format!("Signing in to the bastion {host}"),
-            ),
+            Self::Bastion => format!("Signing in to the bastion {}", who.bastion()),
+            Self::Through => match &who.way {
+                Some(Way::Proxy(proxy)) => format!("Reaching the proxy {}", proxy.host),
+                Some(Way::Helper(helper)) => format!("Starting {}", helper.program()),
+                Some(Way::Bastion(_)) | None => String::new(),
+            },
             Self::Reach => format!("Reaching {}", who.server()),
             Self::Encrypt => "Encrypting".to_owned(),
             Self::SignIn => format!("Signing in as {}", who.user),
@@ -211,15 +228,20 @@ impl Stage {
     fn done(self, who: &Who, found: &Checked) -> String {
         match self {
             Self::Login => format!("Got a login from {}", who.cloud_name()),
-            Self::Bastion => who.bastion.as_ref().map_or_else(
-                || "Signed in to the bastion".to_owned(),
-                |(host, _)| format!("Signed in to the bastion {host}"),
-            ),
+            Self::Bastion => format!("Signed in to the bastion {}", who.bastion()),
+            Self::Through => match &who.way {
+                Some(Way::Proxy(proxy)) => format!("Reached the proxy {}", proxy.host),
+                Some(Way::Helper(helper)) => format!("Started {}", helper.program()),
+                Some(Way::Bastion(_)) | None => String::new(),
+            },
             Self::Reach => format!("Reached {}", who.server()),
             Self::Encrypt if address::is_socket(&who.host) => {
                 "Nothing to encrypt: a socket stays on its machine".to_owned()
             }
-            Self::Encrypt if found.level == Level::Note => "Not encrypted: TLS is off".to_owned(),
+            Self::Encrypt if found.level == Level::Note => who.encrypted_by().map_or_else(
+                || "Not encrypted: TLS is off".to_owned(),
+                |program| format!("Encrypted on the way by {program}"),
+            ),
             Self::Encrypt if found.detail.is_empty() => "Encrypted".to_owned(),
             Self::Encrypt => format!("Encrypted with {}", found.detail),
             Self::SignIn => format!("Signed in as {}", who.user),
@@ -239,11 +261,11 @@ pub fn line_count(who: &Who) -> usize {
 /// The box's lines from the steps taken so far. `failed`: the headline of
 /// what stopped it, once it has; `ended`: no step is still to come.
 pub fn lines(who: &Who, steps: &[Checked], failed: Option<&str>, ended: bool) -> Vec<Line> {
-    let tunnelled = who.bastion.is_some();
+    let through = who.way.is_some();
     let mut current_given = false;
     who.stages()
         .map(|stage| {
-            let of = stage.steps(tunnelled);
+            let of = stage.steps(through);
             let taken = || steps.iter().filter(|c| of.contains(&c.step));
             let took = taken().map(|c| c.took).reduce(|a, b| a + b);
             let stopped_here = taken().any(|c| c.level == Level::Failed);
@@ -379,8 +401,8 @@ impl Check {
             "Trust this key and try again"
         };
         // The last bastion is named above; one on the way to it isn't.
-        let named = self.who.bastion.as_ref();
-        let on_the_way = named.is_none_or(|(host, port)| (host, *port) != (&key.host, key.port));
+        let named = self.who.way.as_ref().and_then(Way::bastion);
+        let on_the_way = named.is_none_or(|r| (&r.host, r.port) != (&key.host, key.port));
         let whose =
             on_the_way.then(|| format!("This is the first bastion, {}:{}.", key.host, key.port));
         // Copied into the event: the box keeps its own to show.
@@ -567,16 +589,16 @@ fn row(line: &Line, palette: &Palette) -> Div {
 mod tests {
     use std::time::Duration;
 
-    use sequelizer_engine::{Checked, Engine, Level, Step};
+    use sequelizer_engine::{Checked, Engine, Level, Route, Step};
 
-    use super::{Cloud, Mark, Who, line_count, lines};
+    use super::{Cloud, Mark, Way, Who, line_count, lines};
 
     fn who(bastion: bool) -> Who {
         Who {
             host: "db.staging.internal".into(),
             port: 5432,
             user: "app_user".into(),
-            bastion: bastion.then(|| ("bastion.example.com".into(), 22)),
+            way: bastion.then(|| Way::Bastion(Route::new("bastion.example.com", "sam"))),
             lake: None,
             file: None,
             cloud: None,
@@ -689,6 +711,31 @@ mod tests {
             "Signed in to the bastion bastion.example.com"
         );
         assert_eq!(shown[1].mark, Mark::Now);
+    }
+
+    #[test]
+    fn a_program_that_opens_the_way_is_started_first() {
+        let who = Who {
+            way: Way::from_key("kubernetes\t\t"),
+            ..who(false)
+        };
+        let taken = [
+            step(Step::Through, Level::Ok, "kubectl"),
+            step(Step::Tcp, Level::Ok, ""),
+            step(Step::Tls, Level::Note, "off"),
+        ];
+        let shown = lines(&who, &taken, None, false);
+        let said: Vec<&str> = shown.iter().take(3).map(|l| l.text.as_str()).collect();
+        assert_eq!(
+            said,
+            [
+                "Started kubectl",
+                "Reached db.staging.internal:5432",
+                "Encrypted on the way by kubectl"
+            ]
+        );
+        let shown = lines(&who, &[], Some("kubectl isn’t on this Mac"), true);
+        assert_eq!(shown[0].text, "Starting kubectl: kubectl isn’t on this Mac");
     }
 
     #[test]

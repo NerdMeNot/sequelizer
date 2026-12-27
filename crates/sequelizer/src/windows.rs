@@ -15,11 +15,13 @@ use gpui::{
     App, AppContext, BorrowAppContext as _, Bounds, Context, Entity, Size, TitlebarOptions, Window,
     WindowBounds, WindowHandle, WindowKind, WindowOptions, point, px, size,
 };
+use sequelizer_engine::way::Way;
 use sequelizer_store::{PasswordFrom, SavedConnection};
 
 use crate::connect::Ask;
 use crate::db::{Connection, Credentials, Target};
 use crate::frame::Frame;
+use crate::io::Io;
 use crate::local::Local;
 use crate::settings::{Page, Settings};
 use crate::shell::{Pending, Shell};
@@ -563,7 +565,8 @@ pub fn target_of(saved: &SavedConnection) -> Target {
         user: saved.user.clone(),
         database: saved.database.clone(),
         tls: saved.tls.into(),
-        route: saved.route.clone(),
+        way: saved.way.clone(),
+        helpers: None,
         trusted_hosts: Box::default(),
         lake: saved.lake.as_ref().map(|lake| Arc::new(lake.into())),
         keys: saved.keys.clone().map(Arc::new),
@@ -594,11 +597,21 @@ pub fn place_of(saved: &SavedConnection) -> String {
 /// `target` ready to connect: with the host keys the person trusted for
 /// its bastion and, for a saved connection, the TLS files kept for it,
 /// both read from the store just before connecting (so a key trusted a
-/// moment ago counts, and listing connections never loads certificates).
+/// moment ago counts, and listing connections never loads certificates),
+/// and with the helper programs that run already.
 pub fn prepared(target: Target, cx: &App) -> impl Future<Output = Target> + use<> {
+    let helped = target
+        .way
+        .as_ref()
+        .is_some_and(|way| way.helper().is_some());
+    let target = Target {
+        // Copied: a way to ask, held by whoever connects.
+        helpers: helped.then(|| cx.global::<Io>().helpers().clone()),
+        ..target
+    };
     // The bastion's address and the connection's id, copied for the
     // store's thread.
-    let route = target.route.clone();
+    let route = target.way.as_ref().and_then(Way::bastion).cloned();
     let saved = target.tls_files.saved;
     let asking = (route.is_some() || saved.is_some()).then(|| {
         cx.global::<Local>().ask(move |store| {

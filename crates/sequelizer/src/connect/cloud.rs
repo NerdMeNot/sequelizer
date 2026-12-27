@@ -109,8 +109,10 @@ impl Form {
     /// Why the login picked can't be used as the rest is filled in.
     pub(super) fn cloud_problem(&self, host: &str) -> Option<String> {
         let cloud = self.cloud()?;
-        // One on this Mac is a tunnel or a proxy, which encrypts it.
-        (self.tls == TlsMode::Off && !guess::on_this_mac(host)).then(|| {
+        // One on this Mac is a tunnel or a proxy, which encrypts it, as
+        // Google's own does.
+        let sure = guess::on_this_mac(host) || self.via().encrypts();
+        (self.tls == TlsMode::Off && !sure).then(|| {
             format!(
                 "{} lets a login in only over an encrypted connection: pick Required or Verify the server under Encryption.",
                 cloud.display_name()

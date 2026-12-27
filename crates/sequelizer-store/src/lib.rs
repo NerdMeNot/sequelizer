@@ -63,6 +63,7 @@ use sequelizer_engine::cloud::CloudLogin;
 use sequelizer_engine::lake::LakePlace;
 use sequelizer_engine::overview::{Reading, TableReading};
 use sequelizer_engine::storage::StoreKeys;
+use sequelizer_engine::way::Way;
 use sequelizer_engine::{
     AiAccess, Engine, HostKey, Jump, ObjectKind, Route, SshKey, Surface, TlsMode,
 };
@@ -212,8 +213,8 @@ pub struct ConnectionSettings<'a> {
     /// The id of the environment it is in.
     pub environment: i64,
     pub ai_access: AiAccess,
-    /// The SSH bastion it is reached through, if any.
-    pub route: Option<&'a Route>,
+    /// What it is reached through, if anything.
+    pub way: Option<&'a Way>,
     /// The database it is an environment (or replica) of.
     pub joining: Joining<'a>,
     /// A read replica of another connection in its database.
@@ -301,7 +302,7 @@ pub struct SavedConnection {
     pub tls: TlsMode,
     pub environment: Environment,
     pub ai_access: AiAccess,
-    pub route: Option<Route>,
+    pub way: Option<Way>,
     /// The database it is an environment (or replica) of.
     pub group: Group,
     /// A read replica of another connection in its database.
@@ -517,7 +518,7 @@ impl Store {
             tls,
             environment,
             ai_access,
-            route,
+            way,
             joining,
             replica,
             password,
@@ -537,6 +538,7 @@ impl Store {
                 .ok(),
             None => None,
         };
+        let route = way.and_then(Way::bastion);
         let key = route.and_then(|route| match &route.key {
             SshKey::Agent => None,
             SshKey::File(path) => Some(path.to_string()),
@@ -563,6 +565,7 @@ impl Store {
             password.key(),
             file,
             route.and_then(|route| route.jump.as_ref()).map(Jump::key),
+            way.and_then(Way::key),
         ];
         let saved = match id {
             None => tx
@@ -571,9 +574,9 @@ impl Store {
                     "INSERT INTO saved_connection
                      (id, name, engine, host, port, database, login, tls, environment_id, ai_access,
                       ssh_host, ssh_port, ssh_user, ssh_key, group_id, replica, password_from,
-                      file, ssh_jump, created_at)
+                      file, ssh_jump, way, created_at)
                      VALUES (?14, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?15, ?16,
-                             ?17, ?18, ?19, unixepoch())",
+                             ?17, ?18, ?19, ?20, unixepoch())",
                     values,
                 )
                 .map(|_| tx.last_insert_rowid()),
@@ -583,7 +586,7 @@ impl Store {
                      database = ?5, login = ?6, tls = ?7, environment_id = ?8, ai_access = ?9,
                      ssh_host = ?10, ssh_port = ?11, ssh_user = ?12, ssh_key = ?13,
                      group_id = ?15, replica = ?16, password_from = ?17, file = ?18,
-                     ssh_jump = ?19
+                     ssh_jump = ?19, way = ?20
                      WHERE id = ?14",
                     values,
                 )
@@ -614,7 +617,7 @@ impl Store {
             "SELECT c.id, c.name, engine, host, port, database, login, tls, e.id, ai_access,
                     last_used_at, ssh_host, ssh_port, ssh_user, ssh_key, server_version,
                     e.name, e.protection, e.hue, g.id, g.name, c.replica, c.password_from, c.file,
-                    ssh_jump
+                    ssh_jump, way
              FROM saved_connection c JOIN environment e ON e.id = c.environment_id
                   JOIN database_group g ON g.id = c.group_id
              ORDER BY last_used_at IS NULL, last_used_at DESC, c.name",
@@ -643,6 +646,7 @@ impl Store {
                     row.get::<_, Option<String>>(13)?,
                     row.get::<_, Option<String>>(14)?,
                     row.get::<_, Option<String>>(24)?,
+                    row.get::<_, Option<String>>(25)?,
                 ),
                 row.get::<_, Option<String>>(15)?,
                 (
@@ -667,7 +671,7 @@ impl Store {
                 environment,
                 ai_access,
                 last_used_at,
-                bastion,
+                through,
                 server_version,
                 (group_id, group_name, replica, password, file),
             ) = row?;
@@ -688,7 +692,7 @@ impl Store {
                 port,
                 database: database.into(),
                 user: user.into(),
-                route: route(bastion)?,
+                way: way(through)?,
                 server_version: server_version.map(String::into_boxed_str),
                 last_used_at,
                 group: Group {
@@ -1321,17 +1325,23 @@ fn parse_surface(text: &str) -> Result<Surface> {
     }
 }
 
-/// A bastion's host, port, user, key and the one before it, as saved.
-type SavedRoute = (
+/// What a connection goes through, as saved: a bastion's host, port, user,
+/// key and the one before it, or anything else as [`Way::key`] says it.
+type SavedWay = (
     Option<String>,
     Option<u16>,
+    Option<String>,
     Option<String>,
     Option<String>,
     Option<String>,
 );
 
 /// A saved bastion, read back: all three of host, port and user, or none.
-fn route((host, port, user, key, jump): SavedRoute) -> Result<Option<Route>> {
+fn way((host, port, user, key, jump, other): SavedWay) -> Result<Option<Way>> {
+    if let Some(text) = other {
+        let unreadable = || Error::Unreadable(format!("way to the server {text:?}").into());
+        return Way::from_key(&text).ok_or_else(unreadable).map(Some);
+    }
     let (host, port, user) = match (host, port, user) {
         (None, None, None) => return Ok(None),
         (Some(host), Some(port), Some(user)) => (host, port, user),
@@ -1351,7 +1361,7 @@ fn route((host, port, user, key, jump): SavedRoute) -> Result<Option<Route>> {
             .ok_or_else(|| Error::Unreadable(format!("first bastion {text:?}").into()))
     });
     let route = Route::new(&host, &user).with_port(port).with_key(key);
-    Ok(Some(route.with_jump(jump.transpose()?)))
+    Ok(Some(Way::Bastion(route.with_jump(jump.transpose()?))))
 }
 
 /// Readings older than this are forgotten.

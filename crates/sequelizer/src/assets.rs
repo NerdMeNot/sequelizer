@@ -115,7 +115,6 @@ const ENGINES: &[(&str, &str)] = &[
     icon!("engine-duckdb.svg"),
     icon!("engine-sqlite.svg"),
     icon!("engine-libsql.svg"),
-    icon!("engine-mysql.svg"),
     icon!("engine-mariadb.svg"),
 ];
 
@@ -329,16 +328,21 @@ impl AssetSource for Assets {
     }
 }
 
-/// An engine's own logo, by the path a view draws it with, if one is
-/// bundled: `engine-<url scheme>.svg` (see `assets/icons/Engines.txt`).
-/// People know a database by its engine's logo (the person asked,
-/// 2026-12-22); these are the one exception to Phosphor.
-pub fn engine_logo(engine: Engine) -> Option<&'static str> {
-    ENGINES.iter().map(|(name, _)| *name).find(|name| {
-        name.strip_prefix("icons/engine-")
-            .and_then(|rest| rest.strip_suffix(".svg"))
-            == Some(engine.url_scheme())
-    })
+/// An engine's own logo, by the path a view draws it with:
+/// `engine-<url scheme>.svg` (see `assets/icons/Engines.txt`). People know a
+/// database by its engine's logo (the person asked, 2026-12-22); these are
+/// the one exception to Phosphor. An engine whose logo may not be used
+/// without its owner's leave has none here, and gets the plain database.
+pub fn engine_logo(engine: Engine) -> &'static str {
+    ENGINES
+        .iter()
+        .map(|(name, _)| *name)
+        .find(|name| {
+            name.strip_prefix("icons/engine-")
+                .and_then(|rest| rest.strip_suffix(".svg"))
+                == Some(engine.url_scheme())
+        })
+        .unwrap_or(Icon::Database.path())
 }
 
 #[cfg(test)]
@@ -445,14 +449,17 @@ mod tests {
     }
 
     #[test]
-    fn every_engine_has_its_logo() {
+    fn every_engine_has_a_mark() {
         for engine in Engine::ALL {
-            let path = engine_logo(engine).expect("a logo for every engine");
+            let path = engine_logo(engine);
             let bytes = Assets.load(path).unwrap().unwrap();
             let svg = std::str::from_utf8(&bytes).unwrap().trim_end();
             assert!(svg.starts_with("<svg") && svg.ends_with("</svg>"), "{path}");
             // A mask, like the icons: drawn in white, coloured where used.
             assert!(svg.contains(r#"fill="white""#), "{path}");
+            // Oracle's dolphin needs Oracle's written leave.
+            let plain = path == Icon::Database.path();
+            assert_eq!(plain, engine == Engine::MySql, "{path}");
         }
     }
 }

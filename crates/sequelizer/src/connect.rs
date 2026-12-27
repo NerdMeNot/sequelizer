@@ -741,26 +741,21 @@ pub fn engine_on_rail(engine: Engine, size: f32) -> Div {
     engine_logo(engine, size, size, 0x00FF_FFFF)
 }
 
-/// A logo `inner` points big in the middle of `size`, or the engine's short
-/// name where no logo is bundled.
+/// A logo `inner` points big in the middle of `size`.
 fn engine_logo(engine: Engine, size: f32, inner: f32, ink: u32) -> Div {
-    let place = div()
+    div()
         .size(px(size))
         .flex_none()
         .flex()
         .items_center()
         .justify_center()
-        .text_color(rgb(ink));
-    match crate::assets::engine_logo(engine) {
-        Some(logo) => place.child(
+        .child(
             svg()
-                .path(logo)
+                .path(crate::assets::engine_logo(engine))
                 .size(px(inner))
                 .flex_none()
                 .text_color(rgb(ink)),
-        ),
-        None => place.micro().semibold().child(engine.short_name()),
-    }
+        )
 }
 
 /// "1 table", "64 tables".

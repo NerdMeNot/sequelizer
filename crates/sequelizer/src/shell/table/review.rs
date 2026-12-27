@@ -269,7 +269,8 @@ impl TableView {
         let table = &self.name;
         let words = match why {
             Unchangeable::Column if self.keyless || self.table().is_none() => format!(
-                "{table} has no primary key or unique key, so a row can't be told apart to change it."
+                "{table} has no primary key or unique key that tells its rows apart, so none can be \
+                 changed here."
             ),
             Unchangeable::Column => match detail {
                 Some(c) if matches!(c.default, Some(ColumnDefault::Generated { .. })) => {

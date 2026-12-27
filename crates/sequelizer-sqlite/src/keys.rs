@@ -335,7 +335,8 @@ pub(crate) fn triggers(rows: &[Row]) -> Vec<Trigger> {
 }
 
 /// How a table's rows are told apart: by its key, else by the row's own
-/// number. `None` for one whose columns hide every name of that.
+/// number. `None` for one whose columns hide every name of that, or that
+/// has no such number and a key without a type: its rows are only read.
 pub(crate) fn row_key(keys: &Keys, columns: &[ColumnDetail]) -> Option<RowKey> {
     let found = |name: &str| {
         columns
@@ -352,7 +353,7 @@ pub(crate) fn row_key(keys: &Keys, columns: &[ColumnDetail]) -> Option<RowKey> {
         .iter()
         .map(|name| {
             let column = found(name)?;
-            (is_plain(column) || keys.without_rowid).then(|| KeyColumn {
+            is_plain(column).then(|| KeyColumn {
                 // The key travels with every page of the table.
                 name: column.name.clone(),
                 type_name: column.type_name.clone(),

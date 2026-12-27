@@ -485,6 +485,27 @@ fn a_tables_rows_are_paged_by_their_key() {
     assert_eq!(cells(&newest.first, 1)[0][0].as_deref(), Some("1000"));
 }
 
+/// 5 and '5' are two keys there, and look alike: a change to one could be
+/// made to the other.
+#[test]
+fn a_key_without_a_type_never_tells_rows_apart() {
+    let made = shop("untyped");
+    let file = &made.file;
+    for sql in [
+        "CREATE TABLE loose (k PRIMARY KEY, v TEXT) WITHOUT ROWID",
+        "INSERT INTO loose VALUES (5, 'number'), ('5', 'text')",
+        "CREATE TABLE typed (k TEXT PRIMARY KEY, v TEXT) WITHOUT ROWID",
+        "CREATE TABLE numbered (k PRIMARY KEY, v TEXT)",
+    ] {
+        file.run(sql).unwrap();
+    }
+    let key = |table| file.whole_table("main", table).unwrap().unwrap().key;
+    assert!(key("loose").is_none());
+    assert_eq!(&*key("typed").unwrap().columns[0].name, "k");
+    // Told apart by the rows' own numbers.
+    assert_eq!(&*key("numbered").unwrap().columns[0].name, "rowid");
+}
+
 #[test]
 fn filters_find_what_they_say() {
     let made = shop("filters");

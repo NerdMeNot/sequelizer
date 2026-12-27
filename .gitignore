@@ -1,3 +1,43 @@
+# Built
 /target
-.DS_Store
 *.dSYM
+*.dmg
+
+# This Mac's
+.DS_Store
+*.swp
+.idea/
+.vscode/
+.zed/
+
+# Assistants: shared settings may be committed, a person's own may not
+.claude/*
+!.claude/settings.json
+!.claude/skills/
+!.claude/agents/
+!.claude/commands/
+CLAUDE.local.md
+
+# Secrets: keys, tokens, and what Apple's signing needs
+.env
+.env.*
+!.env.example
+*.p8
+*.p12
+*.cer
+*.certSigningRequest
+*.mobileprovision
+*.secrets
+
+# Databases people try the app on
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.duckdb
+*.duckdb.wal
+*.ducklake
+
+# Python scripts
+__pycache__/

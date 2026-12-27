@@ -4,6 +4,7 @@ description = "What the assistant is told about a database: catalog facts, the t
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish.workspace = true
 
 # No dependencies: this crate is pure computation over facts a driver read.

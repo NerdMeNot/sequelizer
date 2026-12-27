@@ -4,6 +4,7 @@ description = "The text editor's model: buffer, cursors and selections, undo, an
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [dependencies]

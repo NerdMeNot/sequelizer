@@ -16,7 +16,8 @@ Everything a login may do is done as that login. Roles, grants, server
 settings and vacuum have no screens of their own: they are SQL in Query, and
 Converse can write it.
 
-Design: the storyboard canvas, <https://claude.ai/artifact/NHqrXJDT81iCUfh3eCo3Nd>.
+**Alpha.** It is still changing: use it on databases you can afford to have trouble with, and keep a
+backup of anything that matters.
 
 ## Build and run
 
@@ -24,6 +25,7 @@ Needs Xcode (GPUI compiles its Metal shaders at build time). The toolchain is
 pinned in `rust-toolchain.toml`; rustup installs it on first use.
 
 ```sh
+scripts/duckdb.sh                  # once: builds the DuckDB that is linked in
 cargo run -p sequelizer            # the app
 cargo run --release -p sequelizer  # as shipped: fat LTO, stripped, panic=abort
 scripts/bundle.sh                  # target/Sequelizer.app, with its icon, from a release build
@@ -69,4 +71,17 @@ ANTHROPIC_API_KEY=... cargo run -p sequelizer-ai --example ask -- anthropic/clau
 | `crates/sequelizer-editor` | The editor's text model: cursors, undo, input methods. |
 | `crates/sequelizer-sql` | SQL lexing, statement splitting and completion. |
 | `crates/sequelizer-ai` | The AI gateway. |
-| `AGENTS.md` | Rules for coding assistants (`CLAUDE.md` imports it). |
+| `AGENTS.md` | The rules the code is held to, for people and coding assistants (`CLAUDE.md` imports it). |
+| `docs/architecture.md` | Where things live, and the decisions behind them. |
+| `docs/trying-the-app.md` | Running the app on test databases. |
+
+## Contributing and reporting
+
+[CONTRIBUTING.md](CONTRIBUTING.md) says how to set up and what a change needs;
+[SECURITY.md](SECURITY.md) how to report a weakness, privately.
+
+## Licence
+
+[Apache-2.0](LICENSE). It covers the code, not the name Sequelizer or its logo. The database logos belong
+to their owners, and Sequelizer isn't affiliated with any of them. What it is built from keeps its own
+licences: Settings › About lists every one.

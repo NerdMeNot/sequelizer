@@ -9,6 +9,7 @@ version = "0.1.0"
 edition = "2024"
 # rig-core 0.47.2 needs 1.97.1; rust-toolchain.toml pins the toolchain we build with.
 rust-version = "1.100.1"
+license = "Apache-2.0"
 publish = false
 
 # One place for versions. Each crate opts in with `dep.workspace = true` and adds

@@ -25,7 +25,7 @@ allow = [
     "CC0-1.0",
 ]
 
-# Our own crates are unpublished and carry no licence yet.
+# Our own crates are unpublished; they are Apache-2.0 (LICENSE).
 [licenses.private]
 ignore = true
 

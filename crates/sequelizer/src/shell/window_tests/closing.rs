@@ -189,6 +189,73 @@ fn whatever_leaves_asks_first(cx: &mut TestAppContext) {
     });
 }
 
+/// Several statements, and the window moves to another database during the
+/// first: that one is told and recorded where it ran, and the rest never
+/// run anywhere.
+#[gpui::test]
+fn a_run_is_left_behind_with_its_database(cx: &mut TestAppContext) {
+    const HERE: &str = "sqz_window_run_left";
+    let (shell, cx) = window_with(HERE, cx);
+    shell.update_in(cx, |s, window, cx| {
+        s.new_tab(
+            "UPDATE orders SET status = 'kept' FROM pg_sleep(1.5); CREATE TABLE astray (id int)",
+            window,
+            cx,
+        );
+    });
+    cx.dispatch_action(crate::editor::RunAll);
+    let running = |s: &Shell| s.active_tab().unwrap().running.is_some();
+    until(cx, "the first to run", |cx| {
+        shell.read_with(cx, |s, _| running(s))
+    });
+    let asked = shell.update_in(cx, |s, window, cx| s.ask_before(Closing::App, window, cx));
+    assert!(asked.is_some());
+    let (_, detail) = cx.pending_prompt().unwrap();
+    assert!(detail.contains("1 statement of"), "{detail}");
+    assert!(detail.contains("may still finish"), "{detail}");
+    cx.simulate_prompt_answer("Cancel");
+
+    shell.update_in(cx, |s, window, cx| {
+        s.change_database("postgres", crate::shell::Login::AsOpen, window, cx);
+    });
+    let (_, detail) = cx.pending_prompt().unwrap();
+    assert!(!detail.contains("may still finish"), "{detail}");
+    cx.simulate_prompt_answer("Go On Anyway");
+    until(cx, "the other database, and the first over", |cx| {
+        shell.read_with(cx, |s, _| {
+            let on = s
+                .link
+                .connection()
+                .is_some_and(|c| c.database() == "postgres");
+            on && !running(s)
+        })
+    });
+    cx.run_until_parked();
+    let words = shell.read_with(cx, |s, _| s.active_tab().unwrap().batch.words(false));
+    assert_eq!(
+        words.unwrap().0,
+        "Moved to another database \u{b7} 1 of 2 not run"
+    );
+    let ran = wait(cx.read(|cx| {
+        cx.global::<Local>().ask(|store| {
+            let of = |database| {
+                let scope = Scope {
+                    connection: HERE,
+                    database,
+                };
+                store.history(scope, None, 10).unwrap().len()
+            };
+            (of(HERE), of("postgres"))
+        })
+    }));
+    assert_eq!(ran, Some((1, 0)));
+    for database in [HERE, "postgres"] {
+        let there = cx.read(|cx| open(cx.global::<Io>(), database));
+        let made = wait(there.run("SELECT 'astray'::regclass", 1));
+        assert!(made.is_err(), "it never ran on {database}");
+    }
+}
+
 /// Staying after closing the last tab: what is written down is still the
 /// tabs, not that there are none. A closed query comes back as it was.
 #[gpui::test]

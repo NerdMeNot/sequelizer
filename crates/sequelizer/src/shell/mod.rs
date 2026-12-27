@@ -377,6 +377,18 @@ pub enum Pending {
     Monitor,
 }
 
+/// A statement running in a tab.
+struct Running {
+    sql: Box<str>,
+    /// Where it starts in the editor.
+    offset: Option<usize>,
+    /// The connection and database it was sent to.
+    on: (Box<str>, Box<str>),
+    /// The window has left that database since: what it gives stays, and
+    /// is about nothing here.
+    left: bool,
+}
+
 /// One query tab: its editor, its results, and its last run.
 pub(super) struct QueryTab {
     /// Finds the tab from its views' events and whatever it asked for:
@@ -403,7 +415,7 @@ pub(super) struct QueryTab {
     batch: Batch,
     /// The statement running now and where it starts in the editor, so a
     /// finished run can be recorded and its error shown in place.
-    running: Option<(Box<str>, Option<usize>)>,
+    running: Option<Running>,
     last: Option<LastRun>,
     /// The editor's share of the height, the results below.
     split: f32,
@@ -3748,7 +3760,11 @@ impl Shell {
             let target = ready.await;
             shell
                 .update(cx, |shell, cx| {
-                    for tab in &shell.tabs {
+                    for tab in &mut shell.tabs {
+                        tab.batch.go_no_further();
+                        if let Some(running) = &mut tab.running {
+                            running.left = true;
+                        }
                         for grid in tab.grids() {
                             grid.update(cx, ResultGrid::switched);
                         }
@@ -3871,6 +3887,9 @@ impl Shell {
     /// on.
     fn start_next(&mut self, number: u32, window: Option<&mut Window>, cx: &mut Context<Self>) {
         let ai = self.ai_on(cx);
+        let scope = self.link.scope();
+        // Its own: the window may be elsewhere once the statement ends.
+        let ran_on = (scope.connection.into(), scope.database.into());
         let (Some(connection), Some(tab)) = (
             self.link.connection(),
             self.tabs.iter_mut().find(|tab| tab.number == number),
@@ -3898,7 +3917,12 @@ impl Shell {
                 grid.run(connection, &next.sql, next.start, cx);
             });
         }
-        tab.running = Some((next.sql, next.offset));
+        tab.running = Some(Running {
+            sql: next.sql,
+            offset: next.offset,
+            on: ran_on,
+            left: false,
+        });
         // A run shows the statement running, whatever the panel showed; a
         // query changed and run again under its chart is drawn again.
         if tab.panel != Panel::Chart || tab.batch.is_several() {
@@ -3919,9 +3943,13 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let owner = self.cursor_owner;
-        let Some(tab) = self.tab_index(number).and_then(|i| self.tabs.get_mut(i)) else {
+        let Some(tab) = self.tabs.iter_mut().find(|tab| tab.number == number) else {
             return;
         };
+        let moved = tab.running.as_ref().is_some_and(|running| running.left);
+        if moved && let Some(grid) = tab.grid(index) {
+            grid.update(cx, ResultGrid::switched);
+        }
         // Another tab ran after this one was queued: its statement has
         // already replaced this result's cursor.
         if owner != Some(number)
@@ -3936,14 +3964,17 @@ impl Shell {
         }
         tab.last = Some(last);
         let (took, rows) = (last.took, last.rows);
-        let Some((sql, offset)) = tab.running.take() else {
+        let Some(Running {
+            sql, offset, on, ..
+        }) = tab.running.take()
+        else {
             return;
         };
-        if !last.failed && sequelizer_sql::changes_structure(self.source.dialect, &sql) {
+        if !moved && !last.failed && sequelizer_sql::changes_structure(self.source.dialect, &sql) {
             self.look.owe();
         }
-        let ran =
-            (!last.failed && (tab.from.is_some() || tab.ends.is_some())).then(|| Box::clone(&sql));
+        let ran = (!moved && !last.failed && (tab.from.is_some() || tab.ends.is_some()))
+            .then(|| Box::clone(&sql));
         tab.batch.ended(last);
         // A whole run of several went through: show it from the first.
         if !last.failed
@@ -3960,6 +3991,7 @@ impl Shell {
         // Once a run of several is over, by its last.
         let is_over = tab.batch.current() == tab.batch.len();
         if !last.failed
+            && !moved
             && is_over
             && let Some(at) = self.tab_index(number)
         {
@@ -3973,39 +4005,36 @@ impl Shell {
             }
         }
         cx.notify();
-        if let Link::Open {
-            label, connection, ..
-        } = &self.link
-        {
-            // Copied into the job: the store's thread outlives this call.
-            let connection_label = label.clone();
-            let database: Box<str> = connection.database().into();
-            let error = error.map(|(message, _)| message.clone());
-            let duration_ms = u32::try_from(took.as_millis()).unwrap_or(u32::MAX);
-            cx.global::<Local>().send(move |store| {
-                let ran = sequelizer_store::Ran {
-                    scope: Scope {
-                        connection: &connection_label,
-                        database: &database,
-                    },
-                    sql: &sql,
-                    actor: sequelizer_store::Actor::Person,
-                    duration_ms,
-                    rows,
-                    error: error.as_deref(),
-                };
-                // History is a convenience: a failed write must not stop work.
-                let done = store.record(&ran);
-                store.noted(done);
-            });
-            // The store's jobs run in order, so this reads the new entry.
-            if self.history_shown() {
-                self.load_history(cx);
-            }
+        let (connection_label, database) = on;
+        // Copied into the job: the store's thread outlives this call.
+        let error = error.map(|(message, _)| message.clone());
+        let duration_ms = u32::try_from(took.as_millis()).unwrap_or(u32::MAX);
+        cx.global::<Local>().send(move |store| {
+            let ran = sequelizer_store::Ran {
+                scope: Scope {
+                    connection: &connection_label,
+                    database: &database,
+                },
+                sql: &sql,
+                actor: sequelizer_store::Actor::Person,
+                duration_ms,
+                rows,
+                error: error.as_deref(),
+            };
+            // History is a convenience: a failed write must not stop work.
+            let done = store.record(&ran);
+            store.noted(done);
+        });
+        // The store's jobs run in order, so this reads the new entry.
+        if self.history_shown() {
+            self.load_history(cx);
         }
         if let Some(sql) = ran {
             self.ran_for_optimise(number, &sql, took, cx);
             self.ran_for_monitor(number, &sql, cx);
+        }
+        if moved {
+            return;
         }
         // Asked before the next statement is sent: the connection answers
         // in order, so this is the session as this statement left it.

@@ -6,6 +6,7 @@
 use std::future::Future;
 
 use gpui::{App, Context, PromptLevel, Window};
+use sequelizer_engine::Dialect;
 use sequelizer_store::KeptTab;
 
 use super::{QueryTab, Shell};
@@ -65,7 +66,7 @@ impl QueryTab {
         }
         let changes = self.results.read(cx).unkept(cx);
         let changes = u64::try_from(changes).unwrap_or(u64::MAX);
-        (changes > 0).then(|| {
+        let uncommitted = (changes > 0).then(|| {
             let are = if changes == 1 {
                 "isn\u{2019}t"
             } else {
@@ -76,17 +77,43 @@ impl QueryTab {
                 units::count(changes, "change", "changes"),
                 table()
             )
+        });
+        uncommitted.or_else(|| {
+            let waiting = u64::try_from(self.batch.waiting()).unwrap_or(u64::MAX);
+            (waiting > 0).then(|| {
+                let count = units::count(waiting, "statement", "statements");
+                format!("{count} of {} won\u{2019}t run.", self.name())
+            })
+        })
+    }
+
+    /// The statement running here changes something, and goes on without
+    /// anybody to see how it ends.
+    fn leaves_behind(&self, dialect: Dialect) -> Option<String> {
+        let running = self.running.as_ref()?;
+        (sequelizer_sql::changes_rows(dialect, &running.sql)
+            || sequelizer_sql::changes_structure(dialect, &running.sql))
+        .then(|| {
+            format!(
+                "The statement running in {} may still finish: you won\u{2019}t see how it ends.",
+                self.name()
+            )
         })
     }
 }
 
 impl Shell {
     /// Everything `closing` would lose, a line each.
-    fn losing(&self, cx: &App) -> Vec<String> {
+    fn losing(&self, closing: Closing, cx: &App) -> Vec<String> {
         let rows = self.tabs.iter().filter_map(|tab| tab.loses(cx));
+        // The tabs stay where only the database changes, and tell it.
+        let goes = closing != Closing::Database;
+        let dialect = self.source.dialect;
+        let left = self.tabs.iter().filter(|_| goes);
+        let left = left.filter_map(|tab| tab.leaves_behind(dialect));
         let board = self.dashboards.view.read(cx).unfinished();
         let question = self.questions.view.read(cx).unfinished();
-        rows.chain(board).chain(question).collect()
+        rows.chain(left).chain(board).chain(question).collect()
     }
 
     fn in_transaction(&self) -> bool {
@@ -95,7 +122,7 @@ impl Shell {
 
     /// Whether anything would be lost by leaving.
     pub fn would_lose(&self, cx: &App) -> bool {
-        self.in_transaction() || !self.losing(cx).is_empty()
+        self.in_transaction() || !self.losing(Closing::App, cx).is_empty()
     }
 
     /// Asks before `closing` loses anything. `None` where nothing would be
@@ -107,7 +134,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<impl Future<Output = bool> + use<>> {
         let transaction = self.in_transaction();
-        let lines = self.losing(cx);
+        let lines = self.losing(closing, cx);
         if lines.is_empty() && !transaction {
             return None;
         }
@@ -202,11 +229,10 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some((number, line)) = self
-            .tabs
-            .get(index)
-            .and_then(|tab| Some((tab.number, tab.loses(cx)?)))
-        else {
+        let Some((number, line)) = self.tabs.get(index).and_then(|tab| {
+            let behind = || tab.leaves_behind(self.source.dialect);
+            Some((tab.number, tab.loses(cx).or_else(behind)?))
+        }) else {
             return false;
         };
         let answer = window.prompt(

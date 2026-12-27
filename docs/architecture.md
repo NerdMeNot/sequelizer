@@ -29,7 +29,7 @@ Help's Report a Problem and Check for Updates: both open a GitHub page in the br
 
 ### `crates/sequelizer/src/shell/closing.rs`
 
-What leaving would lose: an open transaction, changes to rows not committed, a commit under way, a dashboard or a question not saved. A tab, a window, ⌘Q, another database and Reconnect all ask through it (`ask_before`); something new that can be lost is added to `losing`, never asked about in a place of its own. A tab with changes is no preview any more, so another table never takes its place. ⇧⌘T brings back the tab closed last.
+What leaving would lose: an open transaction, changes to rows not committed, a commit under way, a dashboard or a question not saved. A tab, a window, ⌘Q, another database and Reconnect all ask through it (`ask_before`); something new that can be lost is added to `losing`, never asked about in a place of its own. Statements that haven't begun when the window moves to another database never do (`batch.rs`'s `go_no_further`): they were written for the one before. The one running ends there, is recorded there, and tells nothing about the new one (`Running::left`). A tab with changes is no preview any more, so another table never takes its place. ⇧⌘T brings back the tab closed last.
 
 ### `crates/sequelizer/src/{windows,frame}.rs`, `connect.rs`, `connect/`
 

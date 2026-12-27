@@ -231,6 +231,11 @@ fn comments_open_as_sql_that_keeps_the_columns(cx: &mut TestAppContext) {
             columns[1].comment.as_deref() == Some("Why it came back")
         })
     });
+    // The window hears of it after the server has done it, and asks before it
+    // closes on a statement still running.
+    until(cx, "the window to hear it is over", |cx| {
+        shell.read_with(cx, |s, _| s.active_tab().unwrap().running.is_none())
+    });
     close(shell, cx);
     gone(&admin, name);
 }

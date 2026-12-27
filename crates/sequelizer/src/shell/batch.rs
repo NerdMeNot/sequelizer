@@ -28,6 +28,9 @@ pub(super) struct Batch {
     total: usize,
     /// Where the statement running now, or last, starts in the editor.
     at: Option<usize>,
+    /// How many were begun, where the rest never will be: the window moved
+    /// to another database, and they were written for the one before.
+    begun: Option<usize>,
 }
 
 impl Batch {
@@ -37,6 +40,20 @@ impl Batch {
             queue: statements.into(),
             ran: Vec::new(),
             at: None,
+            begun: None,
+        }
+    }
+
+    /// Statements that haven't begun.
+    pub(super) fn waiting(&self) -> usize {
+        self.queue.len()
+    }
+
+    /// The one running ends as it will; none after it begins.
+    pub(super) fn go_no_further(&mut self) {
+        if !self.queue.is_empty() {
+            self.begun = Some(self.total.saturating_sub(self.queue.len()));
+            self.queue.clear();
         }
     }
 
@@ -89,7 +106,10 @@ impl Batch {
     /// failure, nothing past it runs.
     pub(super) fn reached(&self, index: usize) -> bool {
         index < self.ran.len()
-            || (index == self.ran.len() && index < self.total && self.failed().is_none())
+            || (self.begun.is_none_or(|begun| index < begun)
+                && index == self.ran.len()
+                && index < self.total
+                && self.failed().is_none())
     }
 
     /// The results header's words for a run of several, once it has
@@ -108,6 +128,16 @@ impl Batch {
                 } else {
                     format!("{failed} · {not_run} not run")
                 },
+                true,
+            ));
+        }
+        if let Some(begun) = self.begun {
+            let not_run = self.total.saturating_sub(begun);
+            return Some((
+                format!(
+                    "Moved to another database · {not_run} of {} not run",
+                    self.total
+                ),
                 true,
             ));
         }

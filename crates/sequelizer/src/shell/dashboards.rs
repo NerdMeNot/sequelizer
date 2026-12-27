@@ -441,6 +441,39 @@ impl Dashboards {
         Some((&open.board, rows.collect()))
     }
 
+    /// Whether what every tile's question asks was read: until then none
+    /// of its filters are known.
+    #[cfg(all(test, feature = "server-tests"))]
+    pub(super) fn knows_its_questions(&self) -> bool {
+        let questions = self.open.as_ref().map(|open| open.board.questions());
+        questions.is_some_and(|all| all.iter().all(|id| self.asks_of(*id).is_some()))
+    }
+
+    /// What each tile shows, for a test to say what went wrong.
+    #[cfg(all(test, feature = "server-tests"))]
+    pub(super) fn told(&self) -> String {
+        let Some(open) = self.open.as_ref() else {
+            return "none open".to_owned();
+        };
+        let tiles = open.answers.iter().map(|answer| {
+            let shows = match &answer.answer {
+                Answer::Read(read) => format!("{} rows", read.listed.rows.len()),
+                Answer::Failed(why) => format!("failed: {why}"),
+                Answer::Needs(what) => format!("needs {what}"),
+                Answer::Nothing => "nothing".to_owned(),
+            };
+            format!("tile {}: {shows}, for {:?}", answer.tile, answer.asked)
+        });
+        let tiles: Vec<String> = tiles.collect();
+        format!(
+            "reading {}, waited for {:?}, filters {:?}, {}",
+            open.reading.is_some(),
+            open.awaited,
+            open.board.filters,
+            tiles.join("; ")
+        )
+    }
+
     /// When tile `id` was answered last.
     #[cfg(all(test, feature = "server-tests"))]
     pub(super) fn when_read(&self, id: u32) -> Option<Instant> {

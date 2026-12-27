@@ -2,7 +2,6 @@
 //! hand, filtered together, and reached from a question and an answer.
 
 use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
-use sequelizer_context::Name;
 
 use super::{asks, click, open, shop_converse, until, wait};
 use crate::io::Io;
@@ -31,6 +30,17 @@ pub(super) fn keep(view: &Entity<Questions>, sql: &str, name: &str, cx: &mut Vis
         view.read_with(cx, |view, _| view.all().len() > had)
     });
     cx.run_until_parked();
+}
+
+/// Adds the filter a question on the page has as `name`, once what its
+/// questions ask is known: before, it would be one of nobody's.
+fn filter_by(view: &Entity<Dashboards>, name: &str, cx: &mut VisualTestContext) {
+    until(cx, "what the questions ask", |cx| {
+        view.read_with(cx, |view, _| view.knows_its_questions())
+    });
+    view.update_in(cx, |view, window, cx| {
+        view.dev_take("filter", name, window, cx);
+    });
 }
 
 /// The same, once its answer has said how it is drawn.
@@ -144,9 +154,7 @@ fn a_dashboard_is_made_arranged_and_filtered(cx: &mut TestAppContext) {
     assert_eq!(spot(&view, 1, cx), (0, 0, 6, 5));
 
     click("dashboard-filters", cx);
-    view.update_in(cx, |view, window, cx| {
-        view.dev_take("filter", "at_least", window, cx);
-    });
+    filter_by(&view, "at_least", cx);
     cx.run_until_parked();
     click("dashboard-done", cx);
     until(cx, "it to be kept", |cx| {
@@ -559,24 +567,16 @@ fn a_tile_filters_the_others_and_is_looked_into(cx: &mut TestAppContext) {
     click("put-1", cx);
     click("put-2", cx);
     click("dashboard-filters", cx);
-    view.update_in(cx, |view, window, cx| {
-        view.dev_take("filter", "status", window, cx);
-    });
+    filter_by(&view, "status", cx);
     click("dashboard-done", cx);
     until(cx, "it to be kept", |cx| {
         view.read_with(cx, |view, _| view.all().len() == 1 && !view.editing())
     });
     let rows = |of: &[(u32, usize)], id| of.iter().find(|(tile, _)| *tile == id).unwrap().1;
     let before = read(&view, 2, cx);
-    // Only a column known to be a table's own is offered as a filter.
-    until(cx, "the tables to be known", |cx| {
-        let refunds = Name::new("sales", "refunds");
-        shell.read_with(cx, |s, _| s.source.catalog.get(&refunds).is_some())
-    });
 
     click("mark-0-0", cx);
     click("offer-0-0", cx);
-    let at_once = view.read_with(cx, |view, _| view.reads().is_some());
     // The rows it had stay until the filtered ones are in.
     let started = std::time::Instant::now();
     let after = loop {
@@ -590,7 +590,8 @@ fn a_tile_filters_the_others_and_is_looked_into(cx: &mut TestAppContext) {
     };
     assert!(
         rows(&after, 2) > 0 && rows(&after, 2) < rows(&before, 2),
-        "{before:?} {after:?}, answered already: {at_once}"
+        "{before:?} {after:?}, {}",
+        view.read_with(cx, |view, _| view.told())
     );
     assert_eq!(rows(&after, 1), rows(&before, 1));
 
@@ -624,18 +625,27 @@ fn a_late_answer_is_never_shown_under_another_filter(cx: &mut TestAppContext) {
     new_blank(cx);
     cx.simulate_input("Late");
     click("put-1", cx);
+    filter_by(&view, "most", cx);
     let set = |value: &str, cx: &mut VisualTestContext| {
         view.update_in(cx, |view, window, cx| {
-            view.dev_take("filter", "most", window, cx);
             view.dev_take("set", value, window, cx);
         });
     };
     set("most=2", cx);
-    until(cx, "two rows", |cx| {
-        view.read_with(cx, |view, _| {
-            view.reads().is_some_and(|(_, rows)| rows == [(1, 2)])
-        })
-    });
+    let started = std::time::Instant::now();
+    while view.read_with(cx, |view, _| {
+        view.reads().is_none_or(|(_, rows)| rows != [(1, 2)])
+    }) {
+        let told = view.read_with(cx, |view, _| view.told());
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(15),
+            "{told}"
+        );
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(20));
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
     set("most=1", cx);
     cx.run_until_parked();
     set("most=2", cx);

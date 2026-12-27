@@ -28,7 +28,7 @@ hand, and the page says so. What the pages play out (a connection that breaks, w
 the app's own words and rules: correct it when those change.
 
 The clips are the real app too, pressed and typed into by `SEQUELIZER_DEV_PRESSES`. In `clip/ask.mp4` the
-query is a real model's (Claude Sonnet). Afterwards the pointer and the shortcut were drawn in, the
+query is a real model's (Claude Sonnet). Afterwards the pointer and the keys pressed were drawn in, the
 window's three buttons were put back (macOS covers them while it records), and the waits were sped up,
 which each caption says.
 

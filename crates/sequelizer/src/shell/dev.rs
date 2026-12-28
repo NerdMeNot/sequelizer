@@ -257,9 +257,13 @@ impl Shell {
         }
         // `SEQUELIZER_DEV_CONVERSE=1` shows Converse, as composing or
         // asking below does.
-        let shows = ["CONVERSE", "COMPOSE", "ASK"]
-            .iter()
-            .any(|what| crate::switches::var_os(&format!("SEQUELIZER_DEV_{what}")).is_some());
+        let shows = [
+            "SEQUELIZER_DEV_CONVERSE",
+            "SEQUELIZER_DEV_COMPOSE",
+            "SEQUELIZER_DEV_ASK",
+        ]
+        .iter()
+        .any(|name| crate::switches::var_os(name).is_some());
         if shows && self.ai_on(cx) {
             self.surface = Surface::Converse;
             self.load_conversations(cx);

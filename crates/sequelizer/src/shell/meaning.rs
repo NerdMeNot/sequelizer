@@ -511,7 +511,7 @@ impl Meaning {
     }
 
     /// Why the last thing asked of it wasn't done.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "server-tests"))]
     pub(super) const fn failed(&self) -> Option<&SharedString> {
         self.failed.as_ref()
     }

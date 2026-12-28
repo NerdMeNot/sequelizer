@@ -1071,7 +1071,12 @@ fn copy_before(db: &Connection, version: i64) -> Result<()> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_nanos());
-    let making = format!("{path}.upgrade-{version}-{}-{now}", std::process::id());
+    // The clock ticks in microseconds, so the thread tells apart two copies made in one tick.
+    let making = format!(
+        "{path}.upgrade-{version}-{}-{:?}-{now}",
+        std::process::id(),
+        std::thread::current().id()
+    );
     // Made first, empty, so it is never anyone else's to read.
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -1089,7 +1094,38 @@ fn copy_before(db: &Connection, version: i64) -> Result<()> {
 mod tests {
     use rusqlite::Connection;
 
-    use super::{MIGRATIONS, migrate};
+    use super::{MIGRATIONS, copy_before, migrate};
+
+    #[test]
+    fn copies_made_at_the_same_moment_never_share_a_name() {
+        let folder = std::env::temp_dir().join(format!("sequelizer-copies-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("store.db");
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch("CREATE TABLE kept (it)").unwrap();
+        let together = std::sync::Barrier::new(8);
+        let made: Vec<_> = std::thread::scope(|scope| {
+            let racing: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let db = Connection::open(&path).unwrap();
+                        (0..10)
+                            .map(|_| {
+                                together.wait();
+                                copy_before(&db, 1).map_err(|error| error.to_string())
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            racing
+                .into_iter()
+                .flat_map(|one| one.join().unwrap())
+                .collect()
+        });
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(made, vec![Ok(()); 80]);
+    }
 
     #[test]
     fn a_file_is_copied_before_it_is_upgraded_and_only_then() {

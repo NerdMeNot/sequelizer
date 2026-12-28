@@ -65,7 +65,8 @@ a certificate that isn't checked, a role and its external ID.
 - **In the app, not a helper process.** The person allowed up to 200 MB. The
   release app went from 28 to 88 MB; first frame and idle memory didn't move,
   as DuckDB starts only when a lake is opened.
-- **DuckDB 2.0 until Intel Macs go.** 2.1 drops them.
+- **Apple silicon only.** The person decided, 2026-12-28. DuckDB 2.1 drops
+  Intel Macs too, so nothing holds us on 2.0 any more but trying the next one.
 - **Never make or upgrade a lake unasked.** A mistyped address would make a
   new one, and an upgraded catalog locks older clients out.
 - **Keys are temporary secrets.** DuckDB would keep others unencrypted on disk.
@@ -87,7 +88,6 @@ a certificate that isn't checked, a role and its external ID.
 - Amazon, R2, Google Cloud and Azure themselves: S3 was tried on SeaweedFS,
   AWS profiles and roles on made-up ones, the others only as far as DuckDB
   taking their details.
-- An Intel Mac.
 
 ## Sources
 

@@ -7020,7 +7020,7 @@ checksum = "cd0b0ec5f1c1ca621c432a25813d8d60c88abe6d3e08a3eb9cf37d97a0fe3d73"
 
 [[package]]
 name = "sequelizer"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "aws-config",
@@ -7050,7 +7050,7 @@ dependencies = [
 
 [[package]]
 name = "sequelizer-ai"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "futures-core",
  "rig-bedrock",
@@ -7062,22 +7062,22 @@ dependencies = [
 
 [[package]]
 name = "sequelizer-context"
-version = "0.1.1"
+version = "0.1.2"
 
 [[package]]
 name = "sequelizer-editor"
-version = "0.1.1"
+version = "0.1.2"
 
 [[package]]
 name = "sequelizer-engine"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "sequelizer-lake"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "duckdb",
  "sequelizer-context",
@@ -7088,7 +7088,7 @@ dependencies = [
 
 [[package]]
 name = "sequelizer-mysql"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "aws-lc-rs",
  "ed25519-dalek",
@@ -7103,7 +7103,7 @@ dependencies = [
 
 [[package]]
 name = "sequelizer-net"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "russh",
  "rustls",
@@ -7116,7 +7116,7 @@ dependencies = [
 
 [[package]]
 name = "sequelizer-pg"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "futures-sink",
  "postgres-protocol",
@@ -7132,7 +7132,7 @@ dependencies = [
 
 [[package]]
 name = "sequelizer-sql"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "sequelizer-context",
  "sequelizer-engine",
@@ -7140,7 +7140,7 @@ dependencies = [
 
 [[package]]
 name = "sequelizer-sqlite"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "rusqlite",
  "sequelizer-context",
@@ -7151,7 +7151,7 @@ dependencies = [
 
 [[package]]
 name = "sequelizer-store"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "rusqlite",
  "sequelizer-context",
@@ -7161,7 +7161,7 @@ dependencies = [
 
 [[package]]
 name = "sequelizer-turso"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "reqwest",
  "rusqlite",
@@ -7174,7 +7174,7 @@ dependencies = [
 
 [[package]]
 name = "sequelizer-update"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "reqwest",
  "sequelizer-engine",

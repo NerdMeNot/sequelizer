@@ -7,6 +7,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use socket2::{SockRef, TcpKeepalive};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpSocket, TcpStream};
 
@@ -162,15 +163,27 @@ pub async fn first_answering(
     Err(last)
 }
 
+/// Quiet for this long, a connection is asked whether the server is there.
+const QUIET: Duration = Duration::from_secs(60);
+/// Unanswered, it is asked again this often, and this many times in all.
+const AGAIN: Duration = Duration::from_secs(10);
+const ASKED: u32 = 6;
+
 /// A TCP connection with keepalive on: a connection can sit idle for hours
-/// between statements, and keepalive notices a peer that went away.
+/// between statements. A server that went away is noticed in two minutes,
+/// where the system's own times take over two hours, and a router on the
+/// way sees it used, so doesn't forget it.
 async fn tcp(address: SocketAddr) -> io::Result<TcpStream> {
     let socket = if address.is_ipv4() {
         TcpSocket::new_v4()?
     } else {
         TcpSocket::new_v6()?
     };
-    socket.set_keepalive(true)?;
+    let asks = TcpKeepalive::new()
+        .with_time(QUIET)
+        .with_interval(AGAIN)
+        .with_retries(ASKED);
+    SockRef::from(&socket).set_tcp_keepalive(&asks)?;
     let stream = socket.connect(address).await?;
     stream.set_nodelay(true)?;
     Ok(stream)
@@ -198,4 +211,25 @@ async fn within<T>(timeout: Duration, work: impl Future<Output = io::Result<T>>)
 
 pub(crate) fn timed_out() -> io::Error {
     io::Error::new(io::ErrorKind::TimedOut, "connection timed out")
+}
+
+#[cfg(test)]
+mod tests {
+    use socket2::SockRef;
+    use tokio::net::TcpListener;
+
+    use super::{AGAIN, ASKED, QUIET, tcp};
+
+    /// Left to the system, the first question comes after two hours.
+    #[tokio::test]
+    async fn a_quiet_connection_is_asked_after_within_two_minutes() {
+        let server = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let stream = tcp(server.local_addr().unwrap()).await.unwrap();
+        let socket = SockRef::from(&stream);
+        assert!(socket.keepalive().unwrap());
+        assert_eq!(socket.tcp_keepalive_time().unwrap(), QUIET);
+        assert_eq!(socket.tcp_keepalive_interval().unwrap(), AGAIN);
+        assert_eq!(socket.tcp_keepalive_retries().unwrap(), ASKED);
+        assert!((QUIET + AGAIN * ASKED).as_secs() <= 120);
+    }
 }

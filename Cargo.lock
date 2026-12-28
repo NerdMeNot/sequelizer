@@ -7107,6 +7107,7 @@ dependencies = [
  "rustls",
  "rustls-platform-verifier",
  "sequelizer-engine",
+ "socket2",
  "tokio",
  "tokio-rustls",
 ]

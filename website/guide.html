@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How to use Sequelizer: the guide</title>
+<meta name="description" content="Connect a database, look around, change rows, write SQL, keep answers and ask in words: a few steps for each.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Sequelizer">
+<meta property="og:title" content="How to use Sequelizer: the guide">
+<meta property="og:description" content="Connect a database, look around, change rows, write SQL, keep answers and ask in words: a few steps for each.">
+<link rel="canonical" href="https://sequelizer.in/guide.html">
+<meta property="og:url" content="https://sequelizer.in/guide.html">
+<meta property="og:image" content="https://sequelizer.in/img/og.png">
+<meta name="theme-color" content="#bdebd8">
+<link rel="icon" href="img/icon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/archivo.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="site.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the content</a>
+<div class="mint first">
+<header class="w top"><a class="name" href="index.html"><i class="swift"></i>Sequelizer</a>
+<nav aria-label="Pages"><a href="index.html#inside">Inside the app</a><a href="databases.html">Databases</a><a href="ai.html">AI</a><a href="guide.html" aria-current=page>Guide</a><a href="get.html">Download</a><a class="gh" href="https://github.com/NerdMeNot/sequelizer"><svg class="ic" width="24" height="24" viewBox="0 0 256 256" aria-hidden="true"><path d="M208.31,75.68A59.78,59.78,0,0,0,202.93,28,8,8,0,0,0,196,24a59.75,59.75,0,0,0-48,24H124A59.75,59.75,0,0,0,76,24a8,8,0,0,0-6.93,4,59.78,59.78,0,0,0-5.38,47.68A58.14,58.14,0,0,0,56,104v8a56.06,56.06,0,0,0,48.44,55.47A39.8,39.8,0,0,0,96,192v8H72a24,24,0,0,1-24-24A40,40,0,0,0,8,136a8,8,0,0,0,0,16,24,24,0,0,1,24,24,40,40,0,0,0,40,40H96v16a8,8,0,0,0,16,0V192a24,24,0,0,1,48,0v40a8,8,0,0,0,16,0V192a39.8,39.8,0,0,0-8.44-24.53A56.06,56.06,0,0,0,216,112v-8A58.14,58.14,0,0,0,208.31,75.68ZM200,112a40,40,0,0,1-40,40H112a40,40,0,0,1-40-40v-8a41.74,41.74,0,0,1,6.9-22.48A8,8,0,0,0,80,73.83a43.81,43.81,0,0,1,.79-33.58,43.88,43.88,0,0,1,32.32,20.06A8,8,0,0,0,119.82,64h32.35a8,8,0,0,0,6.74-3.69,43.87,43.87,0,0,1,32.32-20.06A43.81,43.81,0,0,1,192,73.83a8.09,8.09,0,0,0,1,7.65A41.72,41.72,0,0,1,200,104Z"/></svg><span>GitHub</span></a></nav></header>
+<section class="w hero" id="main">
+<h1>Make yourself at home.</h1>
+<div class="lead"><p>Everything you’ll do in a normal week, a few steps each. Start by getting connected; the rest can wait.</p></div>
+<div class="lead"><a class="btn" href="connect.html">Connect your database</a></div>
+</section></div>
+<main>
+<section class="white"><div class="w cards guides">
+<article class="pine" id="look"><header><h2>Look around</h2></header><p class="hot">Find the table. See the rows.</p><ol><li>Press <kbd>⌘</kbd><kbd>O</kbd> and type any part of a name: a table, a column, a question.</li><li>A table opens on Structure. <b>Data</b> has its rows, and <b>Relations</b> what it joins to.</li><li>Press <kbd>Space</kbd> on a value to see all of it: long text, JSON, or the row a key points to.</li></ol><p><a href="https://github.com/NerdMeNot/sequelizer/blob/main/docs/exploring.md">All about exploring</a></p></article><article class="gold" id="change"><header><h2>Change rows</h2></header><p class="hot">Type now. Commit when you’ve read it.</p><ol><li>On a table’s <b>Data</b>, press <kbd>↵</kbd> on a cell and type. <kbd>⌘</kbd><kbd>⌫</kbd> marks a row to delete.</li><li>Nothing is written yet. Your changes wait in the grid.</li><li>Press <b>Review &amp; commit…</b>, read the SQL, and commit it. A protected database asks for its name first.</li></ol><p><a href="https://github.com/NerdMeNot/sequelizer/blob/main/docs/exploring.md#changing-rows">All about changing rows</a></p></article><article class="mint" id="sql"><header><h2>Write SQL</h2></header><p class="hot">It knows your tables already.</p><ol><li><kbd>⌘</kbd><kbd>T</kbd> opens a tab, <kbd>⌘</kbd><kbd>↵</kbd> runs the statement you’re in, and <kbd>⌘</kbd><kbd>.</kbd> stops it.</li><li>Press <b>Chart</b> to see the rows drawn, or <b>Explain</b> to see where the time goes.</li><li><kbd>⌘</kbd><kbd>S</kbd> keeps the tab. <b>Export</b> writes every row as CSV, Excel or JSON.</li></ol><p><a href="https://github.com/NerdMeNot/sequelizer/blob/main/docs/querying.md">All about querying</a></p></article><article class="coral" id="keep"><header><h2>Keep an answer</h2></header><p class="hot">Write it once. Look at it every Monday.</p><ol><li>On a query, press <b>Save</b>, then <b>Save as question</b>. Write <code>:country</code> in the SQL where a filter should go.</li><li>In <b>Dashboards</b>, press <b>New dashboard</b>, then <b>Add</b> to put questions on it.</li><li>Press any bar to see the rows behind it. A number moved? Ask <b>Why did it change?</b></li></ol><p><a href="https://github.com/NerdMeNot/sequelizer/blob/main/docs/questions-and-dashboards.md">All about questions and dashboards</a></p></article><article class="plum" id="ask"><header><h2>Ask in words</h2></header><p class="hot">You set how far it may go.</p><ol><li>In Settings, under <b>General</b>, add a key of your own, or a model on your Mac.</li><li>In <b>Converse</b>, ask as you’d ask a colleague. It shows how it read you, and its query.</li><li>For each connection, choose whether it only suggests, reads by itself, or drafts changes for you to approve.</li></ol><p><a href="https://github.com/NerdMeNot/sequelizer/blob/main/docs/ai.md">All about AI, and what it’s sent</a></p></article><article class="grey" id="mean"><header><h2>Say what things mean</h2></header><p class="hot">So nobody asks what “w” is again.</p><ol><li>Open a table’s <b>Meaning</b> tab, and press a column to say what it stands for.</li><li>From then on it’s beside the codes in your results, and in every answer.</li><li>With AI on, <b>Describe the whole database</b> writes a first go for you to correct.</li></ol><p><a href="https://github.com/NerdMeNot/sequelizer/blob/main/docs/meaning.md">All about meaning</a></p></article><article class="ink wide3" id="slow"><header><h2>Find what’s slow</h2></header><p class="hot">Look at Monitor for now, and Optimise for good.</p><ol><li><b>Monitor</b> shows who is connected, what is running, and who is holding up whom.</li><li><b>Optimise</b> lists the changes that would save the server the most time. <b>Try it</b> measures an index and takes it back out.</li><li>Neither changes anything by itself. The SQL opens in Query, and you run it. They’re for PostgreSQL, MySQL and MariaDB; a DuckLake has its history there instead.</li></ol><p><a href="https://github.com/NerdMeNot/sequelizer/blob/main/docs/servers-and-lakes.md">All about Monitor, Optimise and Lake</a></p></article>
+</div></section>
+
+<section class="mint"><div class="w stack"><h2>Five keys, and you’re quick.</h2><dl class="keys">
+<div><dt><kbd>⌘</kbd><kbd>O</kbd></dt><dd>Go to anything</dd></div><div><dt><kbd>⌘</kbd><kbd>K</kbd></dt><dd>Do anything</dd></div><div><dt><kbd>⌘</kbd><kbd>↵</kbd></dt><dd>Run it</dd></div><div><dt><kbd>⌘</kbd><kbd>[</kbd></dt><dd>Back to where you were</dd></div><div><dt><kbd>⇧</kbd><kbd>⌘</kbd><kbd>T</kbd></dt><dd>That tab you just closed</dd></div></dl>
+<p class="more"><a href="https://github.com/NerdMeNot/sequelizer/blob/main/docs/shortcuts.md">The rest of them</a></p></div></section>
+
+<section class="gold"><div class="w stack"><h2>Stuck?</h2><div class="ins">
+<div><h3>It won’t connect</h3><p><a href="connect.html#said">Look up what it said</a>, and what to do about it.</p></div>
+<div><h3>Something else is off</h3><p><a href="https://github.com/NerdMeNot/sequelizer/blob/main/docs/troubleshooting.md">The usual troubles</a>, and the way out of each.</p></div>
+<div><h3>It’s broken</h3><p>In the app, Help&nbsp;› Report a Problem starts a report. You read it before you send it.</p></div></div></div></section>
+</main>
+<footer class="pine"><div class="w"><nav aria-label="More"><a href="index.html#inside">Inside the app</a><a href="databases.html">Databases</a><a href="ai.html">AI</a><a href="guide.html">Guide</a><a href="get.html">Download</a><a href="https://github.com/NerdMeNot/sequelizer">GitHub</a><a href="https://github.com/NerdMeNot/sequelizer/issues">Report a problem</a></nav>
+<p>PostgreSQL, MySQL, MariaDB, SQLite, Turso, DuckDB, DuckLake and the other names here are trademarks of their owners. Sequelizer uses them, and their logos, only to say what it connects to. Set in Archivo, Inter and JetBrains Mono, under the SIL Open Font License.</p>
+<p class="love"><span>Made with <svg class="ic" width="24" height="24" viewBox="0 0 256 256" aria-hidden="true"><path d="M240,102c0,70-103.79,126.66-108.21,129a8,8,0,0,1-7.58,0C119.79,228.66,16,172,16,102A62.07,62.07,0,0,1,78,40c20.65,0,38.73,8.88,50,23.89C139.27,48.88,157.35,40,178,40A62.07,62.07,0,0,1,240,102Z"/></svg><b>love</b> in India</span><code aria-hidden="true">select love from india;</code></p></div></footer>
+<script src="site.js"></script>
+</body>
+</html>

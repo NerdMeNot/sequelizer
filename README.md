@@ -29,6 +29,8 @@ Linux and Windows are coming soon.
 
 ## Using it
 
+Not sure how to reach your database? [Pick what you have](https://sequelizer.pages.dev/connect.html), and get the steps for it.
+
 | Guide | What it covers |
 |---|---|
 | [Getting started](docs/getting-started.md) | Your first connection, and finding your way round |

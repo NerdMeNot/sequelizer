@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Exploring and editing – Sequelizer guide</title>
+<meta name="description" content="Find a table, understand it, and change its rows without holding your breath.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Sequelizer">
+<meta property="og:title" content="Exploring and editing – Sequelizer guide">
+<meta property="og:description" content="Find a table, understand it, and change its rows without holding your breath.">
+<link rel="canonical" href="https://sequelizer.in/exploring.html">
+<meta property="og:url" content="https://sequelizer.in/exploring.html">
+<meta property="og:image" content="https://sequelizer.in/img/og.png">
+<meta name="theme-color" content="#bdebd8">
+<link rel="icon" href="img/icon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/archivo.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="site.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the content</a>
+<div class="mint first">
+<header class="w top"><a class="name" href="index.html"><i class="swift"></i>Sequelizer</a>
+<nav aria-label="Pages"><a href="index.html#inside">Inside the app</a><a href="databases.html">Databases</a><a href="ai.html">AI</a><a href="guide.html" aria-current=page>Guide</a><a href="get.html">Download</a><a class="gh" href="https://github.com/NerdMeNot/sequelizer"><svg class="ic" width="24" height="24" viewBox="0 0 256 256" aria-hidden="true"><path d="M208.31,75.68A59.78,59.78,0,0,0,202.93,28,8,8,0,0,0,196,24a59.75,59.75,0,0,0-48,24H124A59.75,59.75,0,0,0,76,24a8,8,0,0,0-6.93,4,59.78,59.78,0,0,0-5.38,47.68A58.14,58.14,0,0,0,56,104v8a56.06,56.06,0,0,0,48.44,55.47A39.8,39.8,0,0,0,96,192v8H72a24,24,0,0,1-24-24A40,40,0,0,0,8,136a8,8,0,0,0,0,16,24,24,0,0,1,24,24,40,40,0,0,0,40,40H96v16a8,8,0,0,0,16,0V192a24,24,0,0,1,48,0v40a8,8,0,0,0,16,0V192a39.8,39.8,0,0,0-8.44-24.53A56.06,56.06,0,0,0,216,112v-8A58.14,58.14,0,0,0,208.31,75.68ZM200,112a40,40,0,0,1-40,40H112a40,40,0,0,1-40-40v-8a41.74,41.74,0,0,1,6.9-22.48A8,8,0,0,0,80,73.83a43.81,43.81,0,0,1,.79-33.58,43.88,43.88,0,0,1,32.32,20.06A8,8,0,0,0,119.82,64h32.35a8,8,0,0,0,6.74-3.69,43.87,43.87,0,0,1,32.32-20.06A43.81,43.81,0,0,1,192,73.83a8.09,8.09,0,0,0,1,7.65A41.72,41.72,0,0,1,200,104Z"/></svg><span>GitHub</span></a></nav></header></div>
+<nav class="ways" aria-label="Guides"><div class="w"><a href="guide.html">All guides</a><a href="start.html">Start</a><a href="connect.html">Connect</a><a href="environments.html">Environments</a><a href="exploring.html" aria-current="page">Explore</a><a href="querying.html">Query</a><a href="questions.html">Dashboards</a><a href="asking.html">AI</a><a href="meaning.html">Meaning</a><a href="servers.html">Monitor</a><a href="shortcuts.html">Shortcuts</a><a href="troubles.html">Trouble</a></div></nav>
+<div class="mint first"><section class="w hero" id="main">
+<h1>Exploring and editing</h1>
+<div class="lead"><p>Find a table, understand it, and change its rows without holding your breath.</p></div>
+</section></div>
+<main>
+<section class="white"><div class="w read"><aside><h2>On this page</h2><ul><li><a href="#a-tables-page">A table’s page</a></li><li><a href="#finding-rows">Finding rows</a></li><li><a href="#changing-rows">Changing rows</a></li><li><a href="#importing-a-csv">Importing a CSV</a></li><li><a href="#what-changed">What changed</a></li></ul></aside>
+<article class="prose">
+<h2 id="a-tables-page">A table’s page</h2>
+<p>Press a table in Explorer to open it.</p>
+<img src="img/win-structure.webp" width="2880" height="1802" loading="lazy" alt="A table’s Structure">
+<p>Its tabs:</p>
+<div class="wide"><table><thead><tr><th>Tab</th><th>What it shows</th></tr></thead><tbody><tr><th scope="row">Structure</th><td>Each column, its type, its keys, and how much of it is empty</td></tr><tr><th scope="row">Data</th><td>The rows</td></tr><tr><th scope="row">Relations</th><td>The tables it points to, and those that point to it</td></tr><tr><th scope="row">Meaning</th><td>What the table and its columns stand for. See <a href="meaning.html">Meaning</a></td></tr><tr><th scope="row">Indexes</th><td>Its indexes, and how much each is used</td></tr><tr><th scope="row">DDL</th><td>The SQL that makes it</td></tr></tbody></table></div>
+<p><b>More</b> has a profile of its values, its grants, and its triggers and policies where there are some. A database without one of these doesn’t show the tab.</p>
+<p>For the whole schema as a drawing, press <span class="combo"><kbd>⌘</kbd><kbd>K</kbd></span> and pick <b>Diagram of the schema</b>. It exports as SVG or Mermaid.</p>
+<img src="img/win-diagram.webp" width="2880" height="1802" loading="lazy" alt="The demo shop’s schema as a diagram">
+<h2 id="finding-rows">Finding rows</h2>
+<p>On Data, press <b>Filter</b> and pick a column, then a test or one of its values. With AI on, you can also type what you want, such as “unpaid, over 100, last month”, and it becomes ordinary filters you can change.</p>
+<ul><li><b>Space</b> peeks at a value: long text, JSON, or the row a key points to.</li><li><b><span class="combo"><kbd>⌥</kbd><kbd>Space</kbd></span></b> keeps it open beside the rows as you move.</li><li><b><span class="combo"><kbd>⌘</kbd><kbd>C</kbd></span></b> copies what is selected. <span class="combo"><kbd>⇧</kbd><kbd>⌘</kbd><kbd>C</kbd></span> includes the column names.</li></ul>
+<h2 id="changing-rows">Changing rows</h2>
+<img src="img/win-data.webp" width="2880" height="1802" loading="lazy" alt="Two edits waiting in the grid, with Review and commit below">
+<ol><li>Press ↵ on a cell, and type. <span class="combo"><kbd>⌘</kbd><kbd>⌫</kbd></span> marks a row for deletion.</li><li>Your changes wait, marked in the grid. Nothing has been written.</li><li>Press <b>Review &amp; commit…</b> (<span class="combo"><kbd>⌘</kbd><kbd>S</kbd></span>) to read the SQL, then commit. On a protected environment you type the connection’s name first.</li></ol>
+<p>If someone changed the row since you read it, your change isn’t laid over theirs. To add a row, or export the table, use the three dots above the rows.</p>
+<p>Rows can be changed when the table has a key and your login may change it. The rows of a query can’t be: open the table.</p>
+<h2 id="importing-a-csv">Importing a CSV</h2>
+<p>Use <b>Import…</b> in the same menu, or on an empty database’s page. Match the file’s columns to the table’s, or make a new table from them. Every row is tried on the server and taken back before you are offered the import, so you see what would fail first.</p>
+<h2 id="what-changed">What changed</h2>
+<p>When a table or a column is added, changed or dropped, Explorer notices the next time it reads the database. <b>What changed in the database</b>, in <span class="combo"><kbd>⌘</kbd><kbd>K</kbd></span>, lists it.</p>
+</article></div>
+<div class="w"><nav class="onward" aria-label="Next"><a href="environments.html"><span>Before this</span><b>Environments</b></a><a href="querying.html"><span>Next</span><b>Query</b></a></nav></div></section>
+</main>
+<footer class="pine"><div class="w"><nav aria-label="More"><a href="index.html#inside">Inside the app</a><a href="databases.html">Databases</a><a href="ai.html">AI</a><a href="guide.html">Guide</a><a href="get.html">Download</a><a href="https://github.com/NerdMeNot/sequelizer">GitHub</a><a href="https://github.com/NerdMeNot/sequelizer/issues">Report a problem</a></nav>
+<p>PostgreSQL, MySQL, MariaDB, SQLite, Turso, DuckDB, DuckLake and the other names here are trademarks of their owners. Sequelizer uses them, and their logos, only to say what it connects to. Set in Archivo, Inter and JetBrains Mono, under the SIL Open Font License.</p>
+<p class="love"><span>Made with <svg class="ic" width="24" height="24" viewBox="0 0 256 256" aria-hidden="true"><path d="M240,102c0,70-103.79,126.66-108.21,129a8,8,0,0,1-7.58,0C119.79,228.66,16,172,16,102A62.07,62.07,0,0,1,78,40c20.65,0,38.73,8.88,50,23.89C139.27,48.88,157.35,40,178,40A62.07,62.07,0,0,1,240,102Z"/></svg><b>love</b> in India</span><code aria-hidden="true">select love from india;</code></p></div></footer>
+<script src="site.js"></script>
+</body>
+</html>

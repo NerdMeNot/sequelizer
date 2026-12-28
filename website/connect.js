@@ -191,6 +191,96 @@
     };
   };
 
+  // The app's form as it looks for that case, each line with what to know about it beside.
+  const drawn = (db, a, b, r) => {
+    const e = engines[db], kind = e.kind, told = {};
+    r.groups.forEach(([group, rows]) => rows.forEach(([field, say, example]) => { told[`${group}/${field}`] = [say, example]; }));
+    const say = key => (told[key] || [])[0], example = key => (told[key] || [])[1] || '';
+    const lines = [];
+    const line = (parts, note) => lines.push([parts, note]);
+    const box = (label, value = '', { aside, wide = 1, ghost, secret } = {}) => {
+      const field = make('span', ghost ? 'box ghost' : 'box', secret ? '••••••••' : value || ghost || ' ');
+      const said = make('span', 'label', label, aside ? make('i', '', ` · ${aside}`) : null);
+      const all = make('span', 'field', said, field); all.style.flexGrow = wide; return all;
+    };
+    const seg = (label, choices, on, beside) => make('span', beside ? 'field flat' : 'field', label ? make('span', 'label', label) : null, make('span', 'seg', ...choices.map(c => make('span', c === on ? 'on' : '', c))));
+    const tick = (label, on) => make('span', on ? 'tick on' : 'tick', label);
+    const head = (title, aside) => make('span', 'headed', make('b', '', title), ' ', make('i', '', aside));
+    const save = () => { const name = box('Save as', '', { ghost: 'shop' }); name.classList.add('saves'); line([name, make('span', 'drop', 'development'), make('span', 'drop', 'a new database')], 'What to call it, and whether it’s development, staging or production.'); };
+
+    const encryption = (on, note) => line([seg('Encryption', ['Off', 'Required', 'Verify the server'], on, true), make('span', 'link', 'Certificates…')], note);
+    const store = (at, title, aside) => {
+      const names = { here: 'No key', s3: 'S3', r2: 'Cloudflare R2', google: 'Google Cloud', azure: 'Azure', web: 'Web' }, of = f => `Its files/${f}`;
+      line([make('hr')]); line([head(title, aside)]);
+      line([seg('', Object.values(names), names[at])], at === 'here' ? 'Files on this Mac need none.' : at === 'web' ? say(of('Files in a store')) : null);
+      if (at === 's3') { line([seg('', ['Key', 'AWS profile', 'Public'], 'Key')], 'AWS profile uses one of yours in `~/.aws`. Public is for a bucket anyone may read.'); line([box('Key ID', 'AKIAEXAMPLE'), box('Secret', '', { secret: true })]); line([box('Region', example(of('Region'))), box('Endpoint', '', { aside: 'if not Amazon’s' })], 'Region is the bucket’s. An endpoint is only for a store that isn’t Amazon’s, such as `http://127.0.0.1:9000` for MinIO.'); }
+      if (at === 'r2') { line([box('Key ID', 'a1b2c3'), box('Secret', '', { secret: true })], say(of('Key ID and Secret'))); line([box('Account ID', '0f1e2d3c')], say(of('Account ID'))); }
+      if (at === 'google') { line([seg('', ['Key', 'Token'], 'Key')], 'A Token works too, but lasts about an hour.'); line([box('Key ID', 'GOOGEXAMPLE'), box('Secret', '', { secret: true })], say(of('Key ID and Secret'))); }
+      if (at === 'azure') { line([seg('', ['Key', 'Connection string', 'Service principal', 'az login', 'Token', 'Public'], 'Key')], 'az login uses whoever is signed in on this Mac.'); line([box('Storage account', example(of('Storage account'))), box('Account key', '', { secret: true })], 'The account’s name alone, without the rest of its address.'); }
+      if (at === 'web') { line([box('Address', example(of('Address'))), box('Token', '', { secret: true })], say(of('Address')) + '.'); }
+    };
+
+    if (kind === 'server') {
+      const d = 'The database/', w = 'The way there/', i = 'Signing in/', google = db !== 'mariadb';
+      const via = { mac: 'Directly', direct: 'Directly', bastion: 'SSH bastion', bastions: 'SSH bastion', proxy: 'Proxy', kubernetes: 'Kubernetes', ssm: 'AWS SSM', cloudsql: 'Cloud SQL' }[a];
+      const aside = { proxy: 'as the proxy sees it', kubernetes: 'a service’s name, or pod/ and a pod’s', ssm: 'as the instance sees it', cloudsql: 'project:region:instance' }[a] || 'or a socket’s path';
+      line([box('Host', example(d + 'Host'), { aside, wide: 3 }), box('Port', example(d + 'Port'))], say(d + 'Host') + '.');
+      line([box('Database', example(d + 'Database')), box('User', example(d + 'User'))], say(d + 'User') + '.');
+      const signs = { password: 'Password', aws: 'AWS', azure: 'Azure', google: 'Google' };
+      line([seg('Sign in with', google ? Object.values(signs) : ['Password', 'AWS'], signs[b])]);
+      if (b === 'password') line([box('Password', '', { secret: true }), tick('Remember it on this Mac', true)], 'Kept once the server accepts it. Untick it to be asked each time.');
+      if (b === 'aws') line([box('AWS profile', 'work'), box('Region', '', { ghost: 'eu-west-1' })], 'The profile’s name in `~/.aws`. Leave Region empty: the address says it.');
+      if (b === 'azure') line([box('Tenant', '', { aside: 'if it isn’t the usual one', ghost: 'The usual one' })], 'Leave it empty unless you were told otherwise.');
+      const [[on, why]] = r.groups.at(-1)[1]; encryption(on, why + '.');
+      line([make('hr')]);
+      line([seg('Reach it', ['Directly', 'SSH bastion', 'Proxy', 'Kubernetes', 'AWS SSM', ...(google ? ['Cloud SQL'] : [])], via)]);
+      if (via === 'SSH bastion') {
+        line([box('Bastion', 'bastion.example.com', { wide: 3 }), box('Port', '22')], 'The one next to the database. Its port is 22 unless you were told another.');
+        line([box('SSH user', 'ana')], say(w + 'SSH user') + '.');
+        line([seg('Sign in with', ['ssh-agent', 'Key file…', 'Password'], 'ssh-agent')], 'If you don’t know what ssh-agent is, pick Key file and choose the key you were given.');
+        line([tick('Reach it through another bastion, with the same key', a === 'bastions')]);
+        if (a === 'bastions') line([box('First bastion', 'gate.example.com', { wide: 2 }), box('Port', '22'), box('SSH user', 'ana')], 'The one this Mac can see.');
+      }
+      if (a === 'proxy') { line([seg('', ['SOCKS 5', 'HTTP'], 'SOCKS 5')], 'Whoever runs it knows which.'); line([box('Proxy', 'proxy.example.com', { wide: 3 }), box('Port', '1080')], 'Usually 1080 for SOCKS 5, and 3128 for HTTP.'); line([box('Proxy user'), box('Proxy password')], 'Only if it asks for them.'); }
+      if (a === 'kubernetes') line([box('Context', example(w + 'Context')), box('Namespace', example(w + 'Namespace'))], 'As in your kubeconfig. Leave them empty for the current ones.');
+      if (a === 'ssm') { line([box('Instance', example(w + 'Instance'))], say(w + 'Instance') + '.'); line([box('AWS profile', 'work'), box('Region', 'eu-west-1')], 'Leave them empty for your usual ones.'); }
+      if (a === 'cloudsql') line([tick('Use its private address')], 'Only if the instance has no public one.');
+    }
+    if (kind === 'sqlite') { line([box('Database file', r.open[1], { wide: 4 }), make('span', 'push', 'Choose…')], 'Choose it, or drop it on the window.'); line([tick('Make a new one if there’s none there yet')], 'Tick it only to start an empty one.'); }
+    if (kind === 'turso') line([box('Database URL', r.open[1])], a === 'own' ? 'Your server’s address.' : 'From the database’s page at turso.tech.'), line([box('Auth token', '', { secret: true, wide: 3 }), tick('Remember it', true)], say('Signing in/Auth token') + '.');
+    if (kind === 'duckdb') { line([box('Database file', r.open[1], { wide: 4 }), make('span', 'push', 'Choose…')], a === 'here' ? 'Choose it, or type where it is.' : 'Type its whole address.'); if (a === 'here') line([tick('Make a new one if there’s none there yet')], 'Tick it only to start an empty one.'); store(a, 'Files in a store', 'The database itself, or files its queries read'); }
+    if (kind === 'ducklake') {
+      line([head('Catalog', 'What lists the lake’s tables')]);
+      line([seg('', ['PostgreSQL', 'A DuckDB file', 'An SQLite file'], { postgres: 'PostgreSQL', duckdb: 'A DuckDB file', sqlite: 'An SQLite file' }[a])]);
+      if (a === 'postgres') {
+        line([box('Host', 'db.example.com', { aside: 'or a socket’s path', wide: 3 }), box('Port', '5432')], 'Of the PostgreSQL that lists the lake.');
+        line([box('Database', 'lake'), box('User', 'reporting')]);
+        line([box('Password', '', { secret: true }), tick('Remember it on this Mac', true)]);
+        encryption('Verify the server', 'It’s picked for you.');
+        line([box('Schema of the catalog', '', { aside: 'if not public', ghost: 'public' })], 'Usually left empty.');
+      } else line([box('The catalog’s file', example('What lists it/The catalog’s file'), { wide: 4 }), make('span', 'push', 'Choose…')], 'It lists the tables. The rows are in files of their own.');
+      store(b, 'Files', 'Where the lake’s rows are kept');
+    }
+    save();
+    const tabs = { server: ['Paste a URL', 'Fill it in'], ducklake: ['Paste an address', 'Fill it in'] }[kind];
+    const chosen = make('div', 'engines', ...Object.values(engines).map(x => { const img = make('img'); img.src = `img/engines.svg?plain#${x.img}`; img.alt = ''; img.width = img.height = 22; return make('span', x === e ? 'on' : '', img, x.name); }));
+    const top = make('div', 'fl', make('div', 'cell first', chosen, tabs ? make('div', 'tabs', make('span', '', tabs[0]), make('span', 'on', tabs[1])) : null), make('p', 'aside', ...(tabs && r.open[1] ? words(`In a hurry? Under ${tabs[0]}, one line fills in most of it: \`${r.open[1]}\``) : [])));
+    const foot = make('div', 'fl', make('div', 'cell last', make('span', 'quiet', kind === 'ducklake' ? 'Saved once the lake opens.' : kind === 'server' || kind === 'turso' ? 'Saved once the server accepts it.' : 'Saved once it opens.'), make('span', 'push', 'Test'), make('span', 'push go', 'Connect')), make('p', 'aside', 'Test tries it and keeps nothing.'));
+    return make('div', 'form', top, ...lines.map(([parts, note]) => make('div', 'fl', make('div', 'cell', ...parts), make('p', 'aside', ...(note ? words(note) : [])))), foot);
+  };
+
+  // The lines the app ticks off as it connects, in its words (connect/steps.rs).
+  const steps = (db, a, b, r) => {
+    const kind = engines[db].kind;
+    if (kind === 'ducklake') return [`Opened ${{ postgres: 'the catalog in PostgreSQL' }[a] || 'the catalog’s file'}`, 'Reached its files'];
+    if (kind === 'sqlite' || kind === 'duckdb') return [`Opened ${r.open[1]}`];
+    if (kind === 'turso') return ['Reached the server', a === 'own' ? 'Signed in' : 'Encrypted, and signed in', 'Read what’s inside'];
+    const host = r.groups[0][1][0][2], user = r.groups[0][1][3][2];
+    const way = { bastion: 'Signed in to the bastion bastion.example.com', bastions: 'Signed in to the bastion bastion.example.com', proxy: 'Reached the proxy proxy.example.com', kubernetes: 'Started kubectl', ssm: 'Started aws', cloudsql: 'Started cloud-sql-proxy' }[a];
+    const encrypted = { mac: 'Not encrypted: TLS is off', kubernetes: 'Encrypted on the way by kubectl', cloudsql: 'Encrypted on the way by cloud-sql-proxy' }[a] || 'Encrypted with TLSv1.3';
+    return [b === 'password' ? null : `Got a login from ${{ aws: 'AWS', azure: 'Azure', google: 'Google' }[b]}`, way, `Reached ${host}${a === 'cloudsql' ? '' : ':' + engines[db].port}`, encrypted, `Signed in as ${user}`, 'Read what’s inside'].filter(Boolean);
+  };
+
   // What was picked is the address's, so that it can be sent to somebody.
   const pick = [];
   const from = text => {
@@ -227,12 +317,12 @@
     stops.push(make('span', 'stop end', img, e.name));
     const line = stops.flatMap((s, i) => i ? [make('i', 'wire'), s] : [s]); line.forEach((s, i) => s.style.setProperty('--n', i));
     $('[data-line]').replaceChildren(...line);
-    const table = r.groups.map(([name, rows]) => make('div', 'part', make('h4', '', name), make('dl', '', ...rows.flatMap(([field, say, example]) => [make('dt', '', field), make('dd', '', make('span', '', ...words(say)), example ? make('code', '', example) : null)]))));
+    const tried = make('div', 'tried', ...steps(pick[0], pick[1], pick[2], r).map(t => make('span', '', t)));
+    const newer = { postgresql: 'PostgreSQL 14 or newer', mysql: 'MySQL 8.0 or newer', mariadb: 'MariaDB 10.6 or newer' }[pick[0]];
     $('[data-steps]').replaceChildren(
-      make('li', '', make('h3', '', 'Start a connection'), make('p', '', `In Sequelizer, press New connection, and pick ${e.name}.`)),
-      make('li', '', make('h3', '', 'Say where it is'), make('p', '', r.open[0]), r.open[1] ? make('code', 'address', r.open[1]) : null, ...table),
-      make('li', '', make('h3', '', 'Press Test, then Connect'), make('p', '', 'Test goes all the way there and saves nothing. If a step fails, you see which one and why. Nothing is saved until the database has answered.')));
-    $('[data-beside]').replaceChildren(...[list('Have ready', r.ready, 'have'), list('What usually goes wrong', r.trips, 'trips')].filter(Boolean));
+      make('li', '', make('h3', '', 'Have these beside you'), make('ul', 'have', ...[...r.ready, newer].filter(Boolean).map(i => make('li', '', ...words(i))))),
+      make('li', '', make('h3', '', 'Fill in the form'), make('p', '', 'It’s there the first time you open Sequelizer. After that, press New connection, or ', make('kbd', '', '⌥'), make('kbd', '', '⌘'), make('kbd', '', 'N'), '. Yours will look like this, with your own names in it:'), drawn(pick[0], pick[1], pick[2], r)),
+      make('li', '', make('h3', '', 'Press Connect'), make('div', 'both', make('div', '', make('p', '', 'Each step is ticked off as it’s done. Then your tables open.'), tried), list('If it doesn’t', r.trips, 'trips'))));
     if (asked) { history.replaceState(null, '', '#' + pick.join('/')); $('[data-now]').textContent = `Steps for ${e.name} shown below.`; }
   };
 

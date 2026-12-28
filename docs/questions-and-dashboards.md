@@ -18,6 +18,8 @@ You can also press **Save as question** on a query, a table's rows or an answer 
 
 ## Looking into an answer
 
+![A question’s own page](../website/img/win-question.webp)
+
 Press a bar, a point or a figure to see the rows behind it, split it another way, or keep only that part. What you
 do there is for now: the question changes only when you say so.
 

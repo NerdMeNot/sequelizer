@@ -2,6 +2,8 @@
 
 ⌘T opens a query tab.
 
+![A query, with its rows and a chart](../website/img/win-query.webp)
+
 ## Running
 
 | Keys | What they do |
@@ -23,6 +25,8 @@ above the rows says so, with **Commit** and **Roll back**. Closing the tab, the 
   Press **Time it** (⇧⌘E) to have it really run and be measured. A change it makes is
   rolled back, unless you have a transaction open: then it is part of that.
 - **Optimise** looks for an index or a rewrite that would make it faster, on PostgreSQL, MySQL and MariaDB.
+
+![A plan, explained in plain words](../website/img/win-plan.webp)
 
 ## Keeping your SQL
 

@@ -120,3 +120,15 @@
     approve.onclick = () => { attempt.disabled = approve.disabled = true; name.textContent = 'Approved by you'; said.textContent = 'In the app it would run now, and the log would say you said yes.'; };
   }
 }
+
+// The guide's picture of the app: a number says what it stands on, and Next goes round them.
+{
+  const pins = [...document.querySelectorAll('[data-pin]')], about = [...document.querySelectorAll('[data-about]')];
+  const show = at => { pins.forEach((p, i) => p.setAttribute('aria-pressed', String(i === at))); about.forEach((a, i) => { a.hidden = i !== at; }); };
+  pins.forEach((p, i) => { p.onclick = () => show(i); });
+  const next = document.querySelector('[data-onward]');
+  if (next) next.onclick = () => show((pins.findIndex(p => p.ariaPressed === 'true') + 1) % pins.length);
+  // On a phone the guides' menu is wider than the screen: start where this page is.
+  const here = document.querySelector('.ways [aria-current]');
+  if (here) here.parentElement.scrollLeft = here.offsetLeft - 60;
+}

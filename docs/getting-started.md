@@ -18,6 +18,8 @@ Each connection has a window of its own, which opens next time as you left it. â
 
 The strip on the left goes between the sections:
 
+![Explorer, with a table open on its columns](../website/img/win-structure.webp)
+
 | Section | Keys | What it is for |
 |---|---|---|
 | Explorer | âŒ˜1 | The database's tables, views, functions and the rest |

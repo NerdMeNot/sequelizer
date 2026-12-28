@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Meaning – Sequelizer guide</title>
+<meta name="description" content="Say what a column means once, and everyone after you knows.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Sequelizer">
+<meta property="og:title" content="Meaning – Sequelizer guide">
+<meta property="og:description" content="Say what a column means once, and everyone after you knows.">
+<link rel="canonical" href="https://sequelizer.in/meaning.html">
+<meta property="og:url" content="https://sequelizer.in/meaning.html">
+<meta property="og:image" content="https://sequelizer.in/img/og.png">
+<meta name="theme-color" content="#bdebd8">
+<link rel="icon" href="img/icon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/archivo.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="site.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the content</a>
+<div class="mint first">
+<header class="w top"><a class="name" href="index.html"><i class="swift"></i>Sequelizer</a>
+<nav aria-label="Pages"><a href="index.html#inside">Inside the app</a><a href="databases.html">Databases</a><a href="ai.html">AI</a><a href="guide.html" aria-current=page>Guide</a><a href="get.html">Download</a><a class="gh" href="https://github.com/NerdMeNot/sequelizer"><svg class="ic" width="24" height="24" viewBox="0 0 256 256" aria-hidden="true"><path d="M208.31,75.68A59.78,59.78,0,0,0,202.93,28,8,8,0,0,0,196,24a59.75,59.75,0,0,0-48,24H124A59.75,59.75,0,0,0,76,24a8,8,0,0,0-6.93,4,59.78,59.78,0,0,0-5.38,47.68A58.14,58.14,0,0,0,56,104v8a56.06,56.06,0,0,0,48.44,55.47A39.8,39.8,0,0,0,96,192v8H72a24,24,0,0,1-24-24A40,40,0,0,0,8,136a8,8,0,0,0,0,16,24,24,0,0,1,24,24,40,40,0,0,0,40,40H96v16a8,8,0,0,0,16,0V192a24,24,0,0,1,48,0v40a8,8,0,0,0,16,0V192a39.8,39.8,0,0,0-8.44-24.53A56.06,56.06,0,0,0,216,112v-8A58.14,58.14,0,0,0,208.31,75.68ZM200,112a40,40,0,0,1-40,40H112a40,40,0,0,1-40-40v-8a41.74,41.74,0,0,1,6.9-22.48A8,8,0,0,0,80,73.83a43.81,43.81,0,0,1,.79-33.58,43.88,43.88,0,0,1,32.32,20.06A8,8,0,0,0,119.82,64h32.35a8,8,0,0,0,6.74-3.69,43.87,43.87,0,0,1,32.32-20.06A43.81,43.81,0,0,1,192,73.83a8.09,8.09,0,0,0,1,7.65A41.72,41.72,0,0,1,200,104Z"/></svg><span>GitHub</span></a></nav></header></div>
+<nav class="ways" aria-label="Guides"><div class="w"><a href="guide.html">All guides</a><a href="start.html">Start</a><a href="connect.html">Connect</a><a href="environments.html">Environments</a><a href="exploring.html">Explore</a><a href="querying.html">Query</a><a href="questions.html">Dashboards</a><a href="asking.html">AI</a><a href="meaning.html" aria-current="page">Meaning</a><a href="servers.html">Monitor</a><a href="shortcuts.html">Shortcuts</a><a href="troubles.html">Trouble</a></div></nav>
+<div class="mint first"><section class="w hero" id="main">
+<h1>Meaning</h1>
+<div class="lead"><p>Say what a column means once, and everyone after you knows.</p></div>
+</section></div>
+<main>
+<section class="white"><div class="w read"><aside><h2>On this page</h2><ul><li><a href="#writing-it-yourself">Writing it yourself</a></li><li><a href="#having-it-described">Having it described</a></li><li><a href="#between-environments">Between environments</a></li></ul></aside>
+<article class="prose">
+<p>Every database has a column whose codes only a few people understand. Meaning is where you say it once. After that:</p>
+<ul><li>a short code in your results has its meaning beside it, such as <code>w</code> and *the website*;</li><li>the editor says what each table holds as you type;</li><li>Converse writes its queries knowing it.</li></ul>
+<h2 id="writing-it-yourself">Writing it yourself</h2>
+<p>Open a table and its <b>Meaning</b> tab. Press a column’s line to say what it means, what it points to, and whether it is personal. This works with AI off.</p>
+<img src="img/win-means.webp" width="2880" height="1802" loading="lazy" alt="Saying what a column means">
+<p>Words your team uses, such as “active customer”, can be added on the database’s own page, with the SQL they stand for.</p>
+<h2 id="having-it-described">Having it described</h2>
+<p>With <a href="asking.html">AI set up</a>, press <b>Describe the whole database</b> on the database’s page. You choose which schemas, and whether the model may see a few values or only names.</p>
+<p>It works in the background, one model request or more a table, so on a large database look at the cost of the first few. Where the AI may read, it checks what it writes against the data. At the end it asks only what the data couldn’t tell it.</p>
+<p>Your words always win. The AI never writes over a line of yours, and a line of its own that would change waits for you to keep it or leave it.</p>
+<h2 id="between-environments">Between environments</h2>
+<p>What you write holds for every environment of the database. Where one differs, say staging keeps amounts in euros and production in cents, Sequelizer asks which is right there and keeps that for that environment alone.</p>
+</article></div>
+<div class="w"><nav class="onward" aria-label="Next"><a href="asking.html"><span>Before this</span><b>AI</b></a><a href="servers.html"><span>Next</span><b>Monitor</b></a></nav></div></section>
+</main>
+<footer class="pine"><div class="w"><nav aria-label="More"><a href="index.html#inside">Inside the app</a><a href="databases.html">Databases</a><a href="ai.html">AI</a><a href="guide.html">Guide</a><a href="get.html">Download</a><a href="https://github.com/NerdMeNot/sequelizer">GitHub</a><a href="https://github.com/NerdMeNot/sequelizer/issues">Report a problem</a></nav>
+<p>PostgreSQL, MySQL, MariaDB, SQLite, Turso, DuckDB, DuckLake and the other names here are trademarks of their owners. Sequelizer uses them, and their logos, only to say what it connects to. Set in Archivo, Inter and JetBrains Mono, under the SIL Open Font License.</p>
+<p class="love"><span>Made with <svg class="ic" width="24" height="24" viewBox="0 0 256 256" aria-hidden="true"><path d="M240,102c0,70-103.79,126.66-108.21,129a8,8,0,0,1-7.58,0C119.79,228.66,16,172,16,102A62.07,62.07,0,0,1,78,40c20.65,0,38.73,8.88,50,23.89C139.27,48.88,157.35,40,178,40A62.07,62.07,0,0,1,240,102Z"/></svg><b>love</b> in India</span><code aria-hidden="true">select love from india;</code></p></div></footer>
+<script src="site.js"></script>
+</body>
+</html>

@@ -42,22 +42,14 @@ haven't been tried on real accounts yet, so please report what you find.
 
 Sequelizer never searches for databases or passwords. It doesn't read `.env` or `.pgpass`, or scan ports.
 
-## Environments
-
-The same database often exists more than once: local, staging, production. Add each as an environment of one
-database, and what you know about it (questions, dashboards, what columns mean) is shared between them.
-
-- The name in the title bar switches between them.
-- ⌃⌘↓ takes the SQL you are writing to the next environment. It isn't run until you say so.
-- **Compare with…** in ⌘K shows a table or a query here beside another environment.
-
-Settings › Environments names, colours and orders them, and says which are **Protected**. On a protected one,
-changes to rows ask you to type a name first, and AI starts at suggesting only.
+To keep the same database's staging and production together, see [Environments](environments.md).
 
 ## When it won't connect
 
 Sequelizer connects a step at a time (the bastion, the server, encryption, signing in) and shows the one that
 failed, with what the server said.
+
+![A connection that stopped at its first step, and why](../website/img/win-failed.webp)
 
 | What you see | What to look at |
 |---|---|

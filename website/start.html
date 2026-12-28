@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Getting started – Sequelizer guide</title>
+<meta name="description" content="From nothing to your first answer, in about five minutes.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Sequelizer">
+<meta property="og:title" content="Getting started – Sequelizer guide">
+<meta property="og:description" content="From nothing to your first answer, in about five minutes.">
+<link rel="canonical" href="https://sequelizer.in/start.html">
+<meta property="og:url" content="https://sequelizer.in/start.html">
+<meta property="og:image" content="https://sequelizer.in/img/og.png">
+<meta name="theme-color" content="#bdebd8">
+<link rel="icon" href="img/icon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/archivo.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="site.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the content</a>
+<div class="mint first">
+<header class="w top"><a class="name" href="index.html"><i class="swift"></i>Sequelizer</a>
+<nav aria-label="Pages"><a href="index.html#inside">Inside the app</a><a href="databases.html">Databases</a><a href="ai.html">AI</a><a href="guide.html" aria-current=page>Guide</a><a href="get.html">Download</a><a class="gh" href="https://github.com/NerdMeNot/sequelizer"><svg class="ic" width="24" height="24" viewBox="0 0 256 256" aria-hidden="true"><path d="M208.31,75.68A59.78,59.78,0,0,0,202.93,28,8,8,0,0,0,196,24a59.75,59.75,0,0,0-48,24H124A59.75,59.75,0,0,0,76,24a8,8,0,0,0-6.93,4,59.78,59.78,0,0,0-5.38,47.68A58.14,58.14,0,0,0,56,104v8a56.06,56.06,0,0,0,48.44,55.47A39.8,39.8,0,0,0,96,192v8H72a24,24,0,0,1-24-24A40,40,0,0,0,8,136a8,8,0,0,0,0,16,24,24,0,0,1,24,24,40,40,0,0,0,40,40H96v16a8,8,0,0,0,16,0V192a24,24,0,0,1,48,0v40a8,8,0,0,0,16,0V192a39.8,39.8,0,0,0-8.44-24.53A56.06,56.06,0,0,0,216,112v-8A58.14,58.14,0,0,0,208.31,75.68ZM200,112a40,40,0,0,1-40,40H112a40,40,0,0,1-40-40v-8a41.74,41.74,0,0,1,6.9-22.48A8,8,0,0,0,80,73.83a43.81,43.81,0,0,1,.79-33.58,43.88,43.88,0,0,1,32.32,20.06A8,8,0,0,0,119.82,64h32.35a8,8,0,0,0,6.74-3.69,43.87,43.87,0,0,1,32.32-20.06A43.81,43.81,0,0,1,192,73.83a8.09,8.09,0,0,0,1,7.65A41.72,41.72,0,0,1,200,104Z"/></svg><span>GitHub</span></a></nav></header></div>
+<nav class="ways" aria-label="Guides"><div class="w"><a href="guide.html">All guides</a><a href="start.html" aria-current="page">Start</a><a href="connect.html">Connect</a><a href="environments.html">Environments</a><a href="exploring.html">Explore</a><a href="querying.html">Query</a><a href="questions.html">Dashboards</a><a href="asking.html">AI</a><a href="meaning.html">Meaning</a><a href="servers.html">Monitor</a><a href="shortcuts.html">Shortcuts</a><a href="troubles.html">Trouble</a></div></nav>
+<div class="mint first"><section class="w hero" id="main">
+<h1>Getting started</h1>
+<div class="lead"><p>From nothing to your first answer, in about five minutes.</p></div>
+</section></div>
+<main>
+<section class="white"><div class="w read"><aside><h2>On this page</h2><ul><li><a href="#connect-a-database">Connect a database</a></li><li><a href="#find-your-way-round">Find your way round</a></li><li><a href="#try-it-out">Try it out</a></li></ul></aside>
+<article class="prose">
+<h2 id="connect-a-database">Connect a database</h2>
+<p>The first time Sequelizer opens, it asks for a database.</p>
+<ol><li>Pick what it runs on.</li><li>For a server, paste its URL, or press <b>Fill it in</b> and type its host, user and password. For SQLite or DuckDB, choose the file.</li><li>Press <b>Connect</b>.</li></ol>
+<p>Nothing is saved until the database has answered. If it doesn’t, Sequelizer says which step failed. <a href="connect.html">Connecting</a> covers SSH, proxies, clouds and lakes.</p>
+<p>Each connection has a window of its own, which opens next time as you left it. <span class="combo"><kbd>⇧</kbd><kbd>⌘</kbd><kbd>H</kbd></span> shows all your connections.</p>
+<h2 id="find-your-way-round">Find your way round</h2>
+<p>The strip on the left goes between the sections:</p>
+<img src="img/win-structure.webp" width="2880" height="1802" loading="lazy" alt="Explorer, with a table open on its columns">
+<div class="wide"><table><thead><tr><th>Section</th><th>Keys</th><th>What it is for</th></tr></thead><tbody><tr><th scope="row">Explorer</th><td><span class="combo"><kbd>⌘</kbd><kbd>1</kbd></span></td><td>The database’s tables, views, functions and the rest</td></tr><tr><th scope="row">Query</th><td><span class="combo"><kbd>⌘</kbd><kbd>2</kbd></span></td><td>Writing and running SQL</td></tr><tr><th scope="row">Converse</th><td><span class="combo"><kbd>⌘</kbd><kbd>3</kbd></span></td><td>Asking in your own words, once <a href="asking.html">AI is set up</a></td></tr><tr><th scope="row">Dashboards</th><td><span class="combo"><kbd>⌘</kbd><kbd>4</kbd></span></td><td>Questions side by side</td></tr><tr><th scope="row">Questions</th><td><span class="combo"><kbd>⌘</kbd><kbd>5</kbd></span></td><td>Answers worth keeping</td></tr><tr><th scope="row">Optimise</th><td><span class="combo"><kbd>⌘</kbd><kbd>6</kbd></span></td><td>What is slow, and what to do about it. On a DuckLake, this is <b>Lake</b></td></tr><tr><th scope="row">Monitor</th><td><span class="combo"><kbd>⌘</kbd><kbd>7</kbd></span></td><td>What the server is doing now</td></tr></tbody></table></div>
+<p>A section that a database can’t have isn’t shown. SQLite, for example, has no Monitor.</p>
+<p>Three keys take you most places:</p>
+<ul><li><b><span class="combo"><kbd>⌘</kbd><kbd>O</kbd></span></b> goes to anything by name: a table, a column, a question, another connection.</li><li><b><span class="combo"><kbd>⌘</kbd><kbd>K</kbd></span></b> does anything by name, and finds statements you ran before.</li><li><b><span class="combo"><kbd>⌘</kbd><kbd>[</kbd></span></b> goes back to where you were.</li></ul>
+<h2 id="try-it-out">Try it out</h2>
+<ol><li>In Explorer, press a table. It opens on <b>Structure</b>; <b>Data</b> has its rows.</li><li>Press <span class="combo"><kbd>⌘</kbd><kbd>T</kbd></span> for a new query, write some SQL, and press <span class="combo"><kbd>⌘</kbd><kbd>↵</kbd></span> to run it.</li><li>Press <b>Chart</b> above the rows to see them drawn.</li><li>If the answer is worth keeping, press <b>Save</b>, then <b>Save as question</b>.</li></ol>
+<p>Light, dark or the system’s look is in Settings (<span class="combo"><kbd>⌘</kbd><kbd>,</kbd></span>) › General.</p>
+</article></div>
+<div class="w"><nav class="onward" aria-label="Next"><a href="guide.html"><span>Before this</span><b>All guides</b></a><a href="connect.html"><span>Next</span><b>Connect</b></a></nav></div></section>
+</main>
+<footer class="pine"><div class="w"><nav aria-label="More"><a href="index.html#inside">Inside the app</a><a href="databases.html">Databases</a><a href="ai.html">AI</a><a href="guide.html">Guide</a><a href="get.html">Download</a><a href="https://github.com/NerdMeNot/sequelizer">GitHub</a><a href="https://github.com/NerdMeNot/sequelizer/issues">Report a problem</a></nav>
+<p>PostgreSQL, MySQL, MariaDB, SQLite, Turso, DuckDB, DuckLake and the other names here are trademarks of their owners. Sequelizer uses them, and their logos, only to say what it connects to. Set in Archivo, Inter and JetBrains Mono, under the SIL Open Font License.</p>
+<p class="love"><span>Made with <svg class="ic" width="24" height="24" viewBox="0 0 256 256" aria-hidden="true"><path d="M240,102c0,70-103.79,126.66-108.21,129a8,8,0,0,1-7.58,0C119.79,228.66,16,172,16,102A62.07,62.07,0,0,1,78,40c20.65,0,38.73,8.88,50,23.89C139.27,48.88,157.35,40,178,40A62.07,62.07,0,0,1,240,102Z"/></svg><b>love</b> in India</span><code aria-hidden="true">select love from india;</code></p></div></footer>
+<script src="site.js"></script>
+</body>
+</html>

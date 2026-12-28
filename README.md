@@ -34,7 +34,8 @@ Not sure how to reach your database? [Pick what you have](https://sequelizer.pag
 | Guide | What it covers |
 |---|---|
 | [Getting started](docs/getting-started.md) | Your first connection, and finding your way round |
-| [Connecting](docs/connecting.md) | Each database, SSH, proxies, clouds, environments, and what to do when it won't connect |
+| [Connecting](docs/connecting.md) | Each database, SSH, proxies, clouds, and what to do when it won't connect |
+| [Environments](docs/environments.md) | Local, staging and production of one database |
 | [Exploring and editing](docs/exploring.md) | Tables, filters, changing rows, importing a CSV, diagrams |
 | [Querying](docs/querying.md) | The editor, transactions, plans, saving and exporting |
 | [Questions and dashboards](docs/questions-and-dashboards.md) | Answers worth keeping, charts, filters, and why a number changed |

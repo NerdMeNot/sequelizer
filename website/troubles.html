@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Troubleshooting – Sequelizer guide</title>
+<meta name="description" content="What went wrong, and the way out of it.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Sequelizer">
+<meta property="og:title" content="Troubleshooting – Sequelizer guide">
+<meta property="og:description" content="What went wrong, and the way out of it.">
+<link rel="canonical" href="https://sequelizer.in/troubles.html">
+<meta property="og:url" content="https://sequelizer.in/troubles.html">
+<meta property="og:image" content="https://sequelizer.in/img/og.png">
+<meta name="theme-color" content="#ff8364">
+<link rel="icon" href="img/icon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/archivo.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="site.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the content</a>
+<div class="coral first">
+<header class="w top"><a class="name" href="index.html"><i class="swift"></i>Sequelizer</a>
+<nav aria-label="Pages"><a href="index.html#inside">Inside the app</a><a href="databases.html">Databases</a><a href="ai.html">AI</a><a href="guide.html" aria-current=page>Guide</a><a href="get.html">Download</a><a class="gh" href="https://github.com/NerdMeNot/sequelizer"><svg class="ic" width="24" height="24" viewBox="0 0 256 256" aria-hidden="true"><path d="M208.31,75.68A59.78,59.78,0,0,0,202.93,28,8,8,0,0,0,196,24a59.75,59.75,0,0,0-48,24H124A59.75,59.75,0,0,0,76,24a8,8,0,0,0-6.93,4,59.78,59.78,0,0,0-5.38,47.68A58.14,58.14,0,0,0,56,104v8a56.06,56.06,0,0,0,48.44,55.47A39.8,39.8,0,0,0,96,192v8H72a24,24,0,0,1-24-24A40,40,0,0,0,8,136a8,8,0,0,0,0,16,24,24,0,0,1,24,24,40,40,0,0,0,40,40H96v16a8,8,0,0,0,16,0V192a24,24,0,0,1,48,0v40a8,8,0,0,0,16,0V192a39.8,39.8,0,0,0-8.44-24.53A56.06,56.06,0,0,0,216,112v-8A58.14,58.14,0,0,0,208.31,75.68ZM200,112a40,40,0,0,1-40,40H112a40,40,0,0,1-40-40v-8a41.74,41.74,0,0,1,6.9-22.48A8,8,0,0,0,80,73.83a43.81,43.81,0,0,1,.79-33.58,43.88,43.88,0,0,1,32.32,20.06A8,8,0,0,0,119.82,64h32.35a8,8,0,0,0,6.74-3.69,43.87,43.87,0,0,1,32.32-20.06A43.81,43.81,0,0,1,192,73.83a8.09,8.09,0,0,0,1,7.65A41.72,41.72,0,0,1,200,104Z"/></svg><span>GitHub</span></a></nav></header></div>
+<nav class="ways" aria-label="Guides"><div class="w"><a href="guide.html">All guides</a><a href="start.html">Start</a><a href="connect.html">Connect</a><a href="environments.html">Environments</a><a href="exploring.html">Explore</a><a href="querying.html">Query</a><a href="questions.html">Dashboards</a><a href="asking.html">AI</a><a href="meaning.html">Meaning</a><a href="servers.html">Monitor</a><a href="shortcuts.html">Shortcuts</a><a href="troubles.html" aria-current="page">Trouble</a></div></nav>
+<div class="coral first"><section class="w hero" id="main">
+<h1>Troubleshooting</h1>
+<div class="lead"><p>What went wrong, and the way out of it.</p></div>
+</section></div>
+<main>
+<section class="white"><div class="w read alone">
+<article class="prose">
+<p><b>It won’t connect.</b> See <a href="connect.html#said">When it won’t connect</a>.</p>
+<p><b>“Sequelizer is already open.”</b> Only one copy can use its file at a time. Quit the other one.</p>
+<p><b>“Sequelizer couldn’t open its own file.”</b> The message says why, and the file is left as it was. <b>Try Again</b> reads it once more. <b>Start Afresh…</b> begins with an empty one: the old file and its passwords are renamed, not deleted, and stay in the same folder.</p>
+<p><b>It was made by a newer version.</b> An older Sequelizer won’t open a file a newer one has upgraded. Install the newer one again. Or go back to the copy it made: quit, move <code>sequelizer.db</code>, <code>sequelizer.db-wal</code> and <code>sequelizer.db-shm</code> out of <a href="https://github.com/NerdMeNot/sequelizer/blob/main/README.md#your-data-and-removing-the-app">the folder</a>, and rename <code>sequelizer.db.before-upgrade</code> to <code>sequelizer.db</code>. What you did since the upgrade isn’t in it.</p>
+<p><b>A table is missing.</b> Press Refresh at the top of Explorer, and check the schema beside it. Your login sees only what it has been given.</p>
+<p><b>I can’t change a row.</b> The table needs a key, and your login needs the right to change it. A value too long to be read whole in the grid can’t be changed there: use SQL in Query.</p>
+<p><b>Optimise is empty.</b> The server may not be keeping statistics yet, or has only just begun. The page says which.</p>
+<p><b>There is no Converse.</b> AI is off, for the app or for this connection. Both switches are in Settings › General.</p>
+<p><b>It crashed.</b> Open it again and pick Help › Report a Problem…. The report starts with where in the code it stopped and the versions of the app and macOS. Nothing from your databases is in it, and you read it before you send it.</p>
+<p>Still stuck? <a href="https://github.com/NerdMeNot/sequelizer/issues">Open an issue</a>. It is public, so leave out passwords, hosts and anything from your databases.</p>
+</article></div>
+<div class="w"><nav class="onward" aria-label="Next"><a href="shortcuts.html"><span>Before this</span><b>Shortcuts</b></a><a href="guide.html"><span>Next</span><b>All guides</b></a></nav></div></section>
+</main>
+<footer class="pine"><div class="w"><nav aria-label="More"><a href="index.html#inside">Inside the app</a><a href="databases.html">Databases</a><a href="ai.html">AI</a><a href="guide.html">Guide</a><a href="get.html">Download</a><a href="https://github.com/NerdMeNot/sequelizer">GitHub</a><a href="https://github.com/NerdMeNot/sequelizer/issues">Report a problem</a></nav>
+<p>PostgreSQL, MySQL, MariaDB, SQLite, Turso, DuckDB, DuckLake and the other names here are trademarks of their owners. Sequelizer uses them, and their logos, only to say what it connects to. Set in Archivo, Inter and JetBrains Mono, under the SIL Open Font License.</p>
+<p class="love"><span>Made with <svg class="ic" width="24" height="24" viewBox="0 0 256 256" aria-hidden="true"><path d="M240,102c0,70-103.79,126.66-108.21,129a8,8,0,0,1-7.58,0C119.79,228.66,16,172,16,102A62.07,62.07,0,0,1,78,40c20.65,0,38.73,8.88,50,23.89C139.27,48.88,157.35,40,178,40A62.07,62.07,0,0,1,240,102Z"/></svg><b>love</b> in India</span><code aria-hidden="true">select love from india;</code></p></div></footer>
+<script src="site.js"></script>
+</body>
+</html>

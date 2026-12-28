@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI – Sequelizer guide</title>
+<meta name="description" content="Ask in your own words. You decide how far it may go.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Sequelizer">
+<meta property="og:title" content="AI – Sequelizer guide">
+<meta property="og:description" content="Ask in your own words. You decide how far it may go.">
+<link rel="canonical" href="https://sequelizer.in/asking.html">
+<meta property="og:url" content="https://sequelizer.in/asking.html">
+<meta property="og:image" content="https://sequelizer.in/img/og.png">
+<meta name="theme-color" content="#46204a">
+<link rel="icon" href="img/icon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/archivo.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="site.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the content</a>
+<div class="plum first">
+<header class="w top"><a class="name" href="index.html"><i class="swift"></i>Sequelizer</a>
+<nav aria-label="Pages"><a href="index.html#inside">Inside the app</a><a href="databases.html">Databases</a><a href="ai.html">AI</a><a href="guide.html" aria-current=page>Guide</a><a href="get.html">Download</a><a class="gh" href="https://github.com/NerdMeNot/sequelizer"><svg class="ic" width="24" height="24" viewBox="0 0 256 256" aria-hidden="true"><path d="M208.31,75.68A59.78,59.78,0,0,0,202.93,28,8,8,0,0,0,196,24a59.75,59.75,0,0,0-48,24H124A59.75,59.75,0,0,0,76,24a8,8,0,0,0-6.93,4,59.78,59.78,0,0,0-5.38,47.68A58.14,58.14,0,0,0,56,104v8a56.06,56.06,0,0,0,48.44,55.47A39.8,39.8,0,0,0,96,192v8H72a24,24,0,0,1-24-24A40,40,0,0,0,8,136a8,8,0,0,0,0,16,24,24,0,0,1,24,24,40,40,0,0,0,40,40H96v16a8,8,0,0,0,16,0V192a24,24,0,0,1,48,0v40a8,8,0,0,0,16,0V192a39.8,39.8,0,0,0-8.44-24.53A56.06,56.06,0,0,0,216,112v-8A58.14,58.14,0,0,0,208.31,75.68ZM200,112a40,40,0,0,1-40,40H112a40,40,0,0,1-40-40v-8a41.74,41.74,0,0,1,6.9-22.48A8,8,0,0,0,80,73.83a43.81,43.81,0,0,1,.79-33.58,43.88,43.88,0,0,1,32.32,20.06A8,8,0,0,0,119.82,64h32.35a8,8,0,0,0,6.74-3.69,43.87,43.87,0,0,1,32.32-20.06A43.81,43.81,0,0,1,192,73.83a8.09,8.09,0,0,0,1,7.65A41.72,41.72,0,0,1,200,104Z"/></svg><span>GitHub</span></a></nav></header></div>
+<nav class="ways" aria-label="Guides"><div class="w"><a href="guide.html">All guides</a><a href="start.html">Start</a><a href="connect.html">Connect</a><a href="environments.html">Environments</a><a href="exploring.html">Explore</a><a href="querying.html">Query</a><a href="questions.html">Dashboards</a><a href="asking.html" aria-current="page">AI</a><a href="meaning.html">Meaning</a><a href="servers.html">Monitor</a><a href="shortcuts.html">Shortcuts</a><a href="troubles.html">Trouble</a></div></nav>
+<div class="plum first"><section class="w hero" id="main">
+<h1>AI</h1>
+<div class="lead"><p>Ask in your own words. You decide how far it may go.</p></div>
+</section></div>
+<main>
+<section class="white"><div class="w read"><aside><h2>On this page</h2><ul><li><a href="#setting-it-up">Setting it up</a></li><li><a href="#asking">Asking</a></li><li><a href="#how-far-it-may-go">How far it may go</a></li><li><a href="#what-is-sent">What is sent</a></li></ul></aside>
+<article class="prose">
+<p>Sequelizer works without AI. Until you set one up nothing is sent to any model, and turning it off removes it from every screen.</p>
+<h2 id="setting-it-up">Setting it up</h2>
+<p>Open Settings (<span class="combo"><kbd>⌘</kbd><kbd>,</kbd></span>) › General and add a provider:</p>
+<ul><li><b>With a key of yours:</b> Anthropic, OpenAI, Google Gemini, Azure OpenAI, Mistral, OpenRouter and others.</li><li><b>On your Mac:</b> Ollama or llama.cpp. Nothing leaves your Mac.</li><li><b>Another server:</b> LiteLLM, or anything that speaks OpenAI’s API.</li></ul>
+<img src="img/win-provider.webp" width="2880" height="1802" loading="lazy" alt="Settings, with the providers to choose from">
+<p>One tiny request checks that it works before anything is saved. You pay your provider directly. Answers show what they cost where the price is known, and you can set a monthly limit.</p>
+<p>A subscription such as Claude Pro or ChatGPT Plus can’t be used: those don’t come with a key for other apps.</p>
+<h2 id="asking">Asking</h2>
+<p>In <b>Converse</b> (<span class="combo"><kbd>⌘</kbd><kbd>3</kbd></span>), ask as you would ask a colleague: “Which countries brought in the most last month?”</p>
+<img src="img/win-ask.webp" width="2880" height="1802" loading="lazy" alt="An answer in Converse, its query waiting to be run">
+<ol><li>It says how it read the question, and marks what it guessed. Press a guess to change it.</li><li>It shows the query it wrote.</li><li>The query runs, or waits for you to press <b>Run</b>, depending on what you allow.</li><li>Keep the answer as a question, open it in Query, or ask a follow-up.</li></ol>
+<p>A model can be wrong. Read the query before you rely on a number that matters.</p>
+<h2 id="how-far-it-may-go">How far it may go</h2>
+<p>You choose for each connection, in Settings › General or above the question box:</p>
+<div class="wide"><table><thead><tr><th>Setting</th><th>What it may do</th></tr></thead><tbody><tr><th scope="row">Suggest only</th><td>Write SQL. Only you run it. Protected environments start here</td></tr><tr><th scope="row">Read</th><td>Run queries that only read, by itself or after asking you, whichever you choose</td></tr><tr><th scope="row">Draft writes</th><td>Also write changes to rows. Each one waits for your approval, showing about how many rows it changes</td></tr></tbody></table></div>
+<p>You can also limit it to certain schemas or tables. It isn’t told about the others, and a query that reaches one is refused.</p>
+<p>At no level does it change the schema, grants or settings, or run maintenance. It can write that SQL for you to run.</p>
+<p>These limits don’t rest on the model behaving. Its queries run in a read-only session, with a time limit and a row limit, and each is checked before it runs. If the check isn’t sure, the query is refused.</p>
+<h2 id="what-is-sent">What is sent</h2>
+<div class="wide"><table><tbody><tr><th scope="row">Always, once you ask</th><td>Your question, the names and types of the tables involved, and what is known of them</td></tr><tr><th scope="row">Unless you turn it off</th><td>The SQL you are working on</td></tr><tr><th scope="row">Only if you allow it</th><td>Rows and common values from the tables. Protected environments start without</td></tr><tr><th scope="row">Never</th><td>Passwords and keys</td></tr></tbody></table></div>
+<p>Mark a column <b>Personal</b> on its table’s Meaning tab, and its values are left out or sent as <code>&lt;redacted&gt;</code>, as you choose. A query that would work one into something else is refused.</p>
+<p>Every statement the AI runs is recorded on this Mac, with who approved it.</p>
+</article></div>
+<div class="w"><nav class="onward" aria-label="Next"><a href="questions.html"><span>Before this</span><b>Dashboards</b></a><a href="meaning.html"><span>Next</span><b>Meaning</b></a></nav></div></section>
+</main>
+<footer class="pine"><div class="w"><nav aria-label="More"><a href="index.html#inside">Inside the app</a><a href="databases.html">Databases</a><a href="ai.html">AI</a><a href="guide.html">Guide</a><a href="get.html">Download</a><a href="https://github.com/NerdMeNot/sequelizer">GitHub</a><a href="https://github.com/NerdMeNot/sequelizer/issues">Report a problem</a></nav>
+<p>PostgreSQL, MySQL, MariaDB, SQLite, Turso, DuckDB, DuckLake and the other names here are trademarks of their owners. Sequelizer uses them, and their logos, only to say what it connects to. Set in Archivo, Inter and JetBrains Mono, under the SIL Open Font License.</p>
+<p class="love"><span>Made with <svg class="ic" width="24" height="24" viewBox="0 0 256 256" aria-hidden="true"><path d="M240,102c0,70-103.79,126.66-108.21,129a8,8,0,0,1-7.58,0C119.79,228.66,16,172,16,102A62.07,62.07,0,0,1,78,40c20.65,0,38.73,8.88,50,23.89C139.27,48.88,157.35,40,178,40A62.07,62.07,0,0,1,240,102Z"/></svg><b>love</b> in India</span><code aria-hidden="true">select love from india;</code></p></div></footer>
+<script src="site.js"></script>
+</body>
+</html>

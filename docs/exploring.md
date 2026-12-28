@@ -2,7 +2,11 @@
 
 ## A table's page
 
-Press a table in Explorer to open it. Its tabs:
+Press a table in Explorer to open it.
+
+![A table’s Structure](../website/img/win-structure.webp)
+
+Its tabs:
 
 | Tab | What it shows |
 |---|---|
@@ -18,6 +22,8 @@ without one of these doesn't show the tab.
 
 For the whole schema as a drawing, press ⌘K and pick **Diagram of the schema**. It exports as SVG or Mermaid.
 
+![The demo shop’s schema as a diagram](../website/img/win-diagram.webp)
+
 ## Finding rows
 
 On Data, press **Filter** and pick a column, then a test or one of its values. With AI on, you can also type what
@@ -28,6 +34,8 @@ you want, such as "unpaid, over 100, last month", and it becomes ordinary filter
 - **⌘C** copies what is selected. ⇧⌘C includes the column names.
 
 ## Changing rows
+
+![Two edits waiting in the grid, with Review and commit below](../website/img/win-data.webp)
 
 1. Press ↵ on a cell, and type. ⌘⌫ marks a row for deletion.
 2. Your changes wait, marked in the grid. Nothing has been written.

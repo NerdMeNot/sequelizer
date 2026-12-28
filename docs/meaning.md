@@ -11,6 +11,8 @@ Every database has a column whose codes only a few people understand. Meaning is
 Open a table and its **Meaning** tab. Press a column's line to say what it means, what it points to, and whether it is
 personal. This works with AI off.
 
+![Saying what a column means](../website/img/win-means.webp)
+
 Words your team uses, such as "active customer", can be added on the database's own page, with the SQL they stand for.
 
 ## Having it described

@@ -11,6 +11,8 @@ Open Settings (⌘,) › General and add a provider:
 - **On your Mac:** Ollama or llama.cpp. Nothing leaves your Mac.
 - **Another server:** LiteLLM, or anything that speaks OpenAI's API.
 
+![Settings, with the providers to choose from](../website/img/win-provider.webp)
+
 One tiny request checks that it works before anything is saved. You pay your provider directly. Answers show what
 they cost where the price is known, and you can set a monthly limit.
 

@@ -8,6 +8,8 @@ SQL in Query, and you run it.
 For PostgreSQL, MySQL and MariaDB. It shows who is connected, what is running, who is waiting on whom, and how far
 behind each replica is. It reads every ten seconds while you look at it.
 
+![Monitor, on the demo server](../website/img/win-now.webp)
+
 If a session holds the others up, press it to see what it is doing, and to get the SQL that ends it.
 
 A dot on Monitor in the strip at the left means sessions have waited on a lock for over ten seconds, or the server is
@@ -19,6 +21,8 @@ If your login can't see other people's sessions, Monitor says which grant would 
 
 For PostgreSQL, MySQL and MariaDB. It lists the changes that would save the server the most time: an index a query
 needs, an index nothing uses, a condition that keeps an index from being used, a table that needs a vacuum.
+
+![Optimise, with an index measured](../website/img/win-opt.webp)
 
 **Try it** measures an index before you decide:
 
@@ -34,6 +38,8 @@ Optimise needs the server to keep statistics on its statements: `pg_stat_stateme
 ## Lake
 
 For DuckLake, in the place of both.
+
+![Every change made to a lake](../website/img/win-lake.webp)
 
 - **Changes** lists every change made to the lake. For each you can see the rows it touched, read the table as it was
   then, get the SQL that undoes it, or bring back a dropped table.

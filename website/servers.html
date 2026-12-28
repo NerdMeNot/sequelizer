@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Monitor, Optimise and Lake – Sequelizer guide</title>
+<meta name="description" content="What the server is doing now, and what would make it faster.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Sequelizer">
+<meta property="og:title" content="Monitor, Optimise and Lake – Sequelizer guide">
+<meta property="og:description" content="What the server is doing now, and what would make it faster.">
+<link rel="canonical" href="https://sequelizer.in/servers.html">
+<meta property="og:url" content="https://sequelizer.in/servers.html">
+<meta property="og:image" content="https://sequelizer.in/img/og.png">
+<meta name="theme-color" content="#ff8364">
+<link rel="icon" href="img/icon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/archivo.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="site.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the content</a>
+<div class="coral first">
+<header class="w top"><a class="name" href="index.html"><i class="swift"></i>Sequelizer</a>
+<nav aria-label="Pages"><a href="index.html#inside">Inside the app</a><a href="databases.html">Databases</a><a href="ai.html">AI</a><a href="guide.html" aria-current=page>Guide</a><a href="get.html">Download</a><a class="gh" href="https://github.com/NerdMeNot/sequelizer"><svg class="ic" width="24" height="24" viewBox="0 0 256 256" aria-hidden="true"><path d="M208.31,75.68A59.78,59.78,0,0,0,202.93,28,8,8,0,0,0,196,24a59.75,59.75,0,0,0-48,24H124A59.75,59.75,0,0,0,76,24a8,8,0,0,0-6.93,4,59.78,59.78,0,0,0-5.38,47.68A58.14,58.14,0,0,0,56,104v8a56.06,56.06,0,0,0,48.44,55.47A39.8,39.8,0,0,0,96,192v8H72a24,24,0,0,1-24-24A40,40,0,0,0,8,136a8,8,0,0,0,0,16,24,24,0,0,1,24,24,40,40,0,0,0,40,40H96v16a8,8,0,0,0,16,0V192a24,24,0,0,1,48,0v40a8,8,0,0,0,16,0V192a39.8,39.8,0,0,0-8.44-24.53A56.06,56.06,0,0,0,216,112v-8A58.14,58.14,0,0,0,208.31,75.68ZM200,112a40,40,0,0,1-40,40H112a40,40,0,0,1-40-40v-8a41.74,41.74,0,0,1,6.9-22.48A8,8,0,0,0,80,73.83a43.81,43.81,0,0,1,.79-33.58,43.88,43.88,0,0,1,32.32,20.06A8,8,0,0,0,119.82,64h32.35a8,8,0,0,0,6.74-3.69,43.87,43.87,0,0,1,32.32-20.06A43.81,43.81,0,0,1,192,73.83a8.09,8.09,0,0,0,1,7.65A41.72,41.72,0,0,1,200,104Z"/></svg><span>GitHub</span></a></nav></header></div>
+<nav class="ways" aria-label="Guides"><div class="w"><a href="guide.html">All guides</a><a href="start.html">Start</a><a href="connect.html">Connect</a><a href="environments.html">Environments</a><a href="exploring.html">Explore</a><a href="querying.html">Query</a><a href="questions.html">Dashboards</a><a href="asking.html">AI</a><a href="meaning.html">Meaning</a><a href="servers.html" aria-current="page">Monitor</a><a href="shortcuts.html">Shortcuts</a><a href="troubles.html">Trouble</a></div></nav>
+<div class="coral first"><section class="w hero" id="main">
+<h1>Monitor, Optimise and Lake</h1>
+<div class="lead"><p>What the server is doing now, and what would make it faster.</p></div>
+</section></div>
+<main>
+<section class="white"><div class="w read"><aside><h2>On this page</h2><ul><li><a href="#monitor">Monitor</a></li><li><a href="#optimise">Optimise</a></li><li><a href="#lake">Lake</a></li></ul></aside>
+<article class="prose">
+<p>These sections read the server’s own statistics. None of them changes anything: when there is something to do, they open the SQL in Query, and you run it.</p>
+<h2 id="monitor">Monitor</h2>
+<p>For PostgreSQL, MySQL and MariaDB. It shows who is connected, what is running, who is waiting on whom, and how far behind each replica is. It reads every ten seconds while you look at it.</p>
+<img src="img/win-now.webp" width="2880" height="1802" loading="lazy" alt="Monitor, on the demo server">
+<p>If a session holds the others up, press it to see what it is doing, and to get the SQL that ends it.</p>
+<p>A dot on Monitor in the strip at the left means sessions have waited on a lock for over ten seconds, or the server is nearly out of connections.</p>
+<p>If your login can’t see other people’s sessions, Monitor says which grant would allow it.</p>
+<h2 id="optimise">Optimise</h2>
+<p>For PostgreSQL, MySQL and MariaDB. It lists the changes that would save the server the most time: an index a query needs, an index nothing uses, a condition that keeps an index from being used, a table that needs a vacuum.</p>
+<img src="img/win-opt.webp" width="2880" height="1802" loading="lazy" alt="Optimise, with an index measured">
+<p><b>Try it</b> measures an index before you decide:</p>
+<ul><li>on PostgreSQL, the index is built in a transaction, the query timed with and without it, and all of it rolled back. Writes to the table wait meanwhile;</li><li>on MySQL and MariaDB, it is tried on a temporary copy, and the table isn’t touched.</li></ul>
+<p>If the environment is protected, it is tried on the nearest one that isn’t.</p>
+<p>Optimise needs the server to keep statistics on its statements: <code>pg_stat_statements</code> on PostgreSQL, and <code>performance_schema</code> on MySQL and MariaDB. Where they are off, it says how to turn them on.</p>
+<h2 id="lake">Lake</h2>
+<p>For DuckLake, in the place of both.</p>
+<img src="img/win-lake.webp" width="2880" height="1802" loading="lazy" alt="Every change made to a lake">
+<ul><li><b>Changes</b> lists every change made to the lake. For each you can see the rows it touched, read the table as it was then, get the SQL that undoes it, or bring back a dropped table.</li><li><b>Upkeep</b> shows what the lake stores, what it keeps only for history, and the jobs worth doing, such as merging small files. Once old snapshots are let go of, the tables can’t be read as they were then.</li><li><b>Catalog</b> says how the database that lists the lake is doing.</li></ul>
+</article></div>
+<div class="w"><nav class="onward" aria-label="Next"><a href="meaning.html"><span>Before this</span><b>Meaning</b></a><a href="shortcuts.html"><span>Next</span><b>Shortcuts</b></a></nav></div></section>
+</main>
+<footer class="pine"><div class="w"><nav aria-label="More"><a href="index.html#inside">Inside the app</a><a href="databases.html">Databases</a><a href="ai.html">AI</a><a href="guide.html">Guide</a><a href="get.html">Download</a><a href="https://github.com/NerdMeNot/sequelizer">GitHub</a><a href="https://github.com/NerdMeNot/sequelizer/issues">Report a problem</a></nav>
+<p>PostgreSQL, MySQL, MariaDB, SQLite, Turso, DuckDB, DuckLake and the other names here are trademarks of their owners. Sequelizer uses them, and their logos, only to say what it connects to. Set in Archivo, Inter and JetBrains Mono, under the SIL Open Font License.</p>
+<p class="love"><span>Made with <svg class="ic" width="24" height="24" viewBox="0 0 256 256" aria-hidden="true"><path d="M240,102c0,70-103.79,126.66-108.21,129a8,8,0,0,1-7.58,0C119.79,228.66,16,172,16,102A62.07,62.07,0,0,1,78,40c20.65,0,38.73,8.88,50,23.89C139.27,48.88,157.35,40,178,40A62.07,62.07,0,0,1,240,102Z"/></svg><b>love</b> in India</span><code aria-hidden="true">select love from india;</code></p></div></footer>
+<script src="site.js"></script>
+</body>
+</html>

@@ -281,6 +281,7 @@ impl Render for Licences {
             let said = "The open source Sequelizer is built with. Press one to read its notice.";
             return page
                 .child(about(palette))
+                .children(crate::update::rows(palette, cx))
                 .child(title(palette, "Licences", said))
                 // An entity handle is a cheap reference.
                 .child(div().w(px(LIST_SEARCH)).child(self.search.clone()))

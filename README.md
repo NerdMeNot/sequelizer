@@ -52,8 +52,8 @@ questions, dashboards and history, and the passwords and keys you gave it. The p
 macOS account can read; it isn't encrypted.
 
 - **To back it up**, quit Sequelizer and copy that folder.
-- **To upgrade**, replace the app with the new one. It copies its file (`sequelizer.db.before-upgrade`) before
-  it changes it.
+- **To upgrade**, pick Sequelizer › Check for Updates…, or replace the app with the new one yourself. Either way
+  what you have stays, and it copies its file (`sequelizer.db.before-upgrade`) before it changes it.
 - **To remove it**, quit it and move it to the Bin. To remove what it kept as well, delete that folder and
   `~/Library/Preferences/dev.sequelizer.app.plist`. That can't be undone.
 

@@ -200,6 +200,19 @@ pub fn start(cx: &mut App) {
 /// ⌘Q: each window that would lose something is brought forward and asked;
 /// the app quits once every one agrees, and stays where one doesn't.
 pub fn quit(cx: &mut App) {
+    leave(cx, |cx| cx.quit());
+}
+
+/// Whoever was to quit once every window agreed didn't, after all.
+pub fn stay(cx: &mut App) {
+    cx.update_global::<Windows, _>(|windows, _| {
+        windows.quitting = false;
+        windows.agreed = false;
+    });
+}
+
+/// Asks every window as ⌘Q does, then does `then`, which quits.
+pub fn leave(cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
     let already =
         cx.update_global::<Windows, _>(|windows, _| std::mem::replace(&mut windows.quitting, true));
     if already {
@@ -228,7 +241,7 @@ pub fn quit(cx: &mut App) {
         }
         cx.update(|cx| {
             cx.update_global::<Windows, _>(|windows, _| windows.agreed = true);
-            cx.quit();
+            then(cx);
         });
     })
     .detach();
@@ -406,7 +419,8 @@ pub fn refresh_menus(cx: &mut App) {
             })
         })
         .collect();
-    cx.set_menus(crate::menus(&listed, crate::ai_switch::in_app(cx)));
+    let update = crate::update::menu_name(cx);
+    cx.set_menus(crate::menus(&listed, crate::ai_switch::in_app(cx), update));
 }
 
 /// The saved connections that have a window open.

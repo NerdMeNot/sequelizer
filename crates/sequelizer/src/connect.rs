@@ -694,6 +694,7 @@ impl Connections {
                     .py(px(S2))
                     .border_t_1()
                     .border_color(rgb(palette.line))
+                    .children(crate::update::notice(palette, cx))
                     .child(Self::settings_row(palette, cx)),
             )
     }

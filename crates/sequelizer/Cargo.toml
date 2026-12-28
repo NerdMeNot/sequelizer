@@ -23,6 +23,7 @@ sequelizer-mysql.workspace = true
 sequelizer-net.workspace = true
 sequelizer-sqlite.workspace = true
 sequelizer-turso.workspace = true
+sequelizer-update.workspace = true
 sequelizer-pg.workspace = true
 sequelizer-sql.workspace = true
 sequelizer-store.workspace = true

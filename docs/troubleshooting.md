@@ -13,6 +13,11 @@ one again. Or go back to the copy it made: quit, move `sequelizer.db`, `sequeliz
 [the folder](../README.md#your-data-and-removing-the-app), and rename `sequelizer.db.before-upgrade` to `sequelizer.db`.
 What you did since the upgrade isn't in it.
 
+**An update didn't work.** The version you have is left as it was. The message says why, and **Try again** starts over.
+If Sequelizer says to drag it into Applications first, quit it, do that, and open it from there. You can always
+download the newest version from [the releases](https://github.com/NerdMeNot/sequelizer/releases) and replace the app
+yourself: what you have stays.
+
 **A table is missing.** Press Refresh at the top of Explorer, and check the schema beside it. Your login sees only
 what it has been given.
 

@@ -29,6 +29,7 @@ mod textarea;
 mod theme;
 mod ui;
 mod units;
+mod update;
 mod windows;
 
 use std::io::Write as _;
@@ -102,6 +103,8 @@ fn end_well(cx: &App) {
         let closed = db::embedded::quit();
         // Each window's tabs, before the store's thread ends.
         windows::keep_tabs(cx);
+        // Before the threads it may still wait on end.
+        update::finish(cx);
         // Open connections get a moment to close politely.
         cx.update_global::<io::Io, _>(|io, _| io.stop(io::QUIT_GRACE));
         // Queued history writes finish before the store's thread ends.
@@ -118,6 +121,7 @@ fn start(cx: &mut App, launched: std::time::Instant) -> anyhow::Result<()> {
     cx.set_global(local::Local::start(local::default_path())?);
     local::watch(cx);
     ai_switch::start(cx);
+    update::start(cx);
     end_well(cx);
     assets::load_fonts(cx)?;
     theme::start(cx);
@@ -137,7 +141,7 @@ fn start(cx: &mut App, launched: std::time::Instant) -> anyhow::Result<()> {
     shell::bind_keys(cx);
     grid::bind_keys(cx);
     bind_app(cx);
-    cx.set_menus(menus(&[], false)); // whether AI is on isn't read yet
+    cx.set_menus(menus(&[], false, update::menu_name(cx))); // whether AI is on isn't read yet
     if std::env::var_os("SEQUELIZER_BENCH_START").is_some() {
         // SEQUELIZER_BENCH_START: the first window reports the time to its
         // first frame, then quits. For the start-up baseline only.
@@ -393,7 +397,7 @@ fn bind_app(cx: &mut App) {
     cx.on_action(|_: &ShowShortcuts, cx| windows::show_settings(settings::Page::Shortcuts, cx));
     cx.on_action(|_: &ShowLicences, cx| windows::show_settings(settings::Page::Licences, cx));
     cx.on_action(|_: &ReportProblem, cx| help::report(cx));
-    cx.on_action(|_: &CheckForUpdates, cx| help::updates(cx));
+    cx.on_action(|_: &CheckForUpdates, cx| update::check(cx));
     cx.on_action(|ShowWindow(id): &ShowWindow, cx| windows::bring(*id, cx));
     cx.on_action(|_: &CycleWindows, cx| windows::cycle(cx));
     cx.on_action(|_: &ShowSettings, cx| {
@@ -472,7 +476,7 @@ fn view_menu(ai: bool, lake: bool) -> Menu {
 /// results) the same keys work, and the items wait for the editor. The
 /// Window menu lists `open`, each window one connection (or Home), the
 /// one in front ticked.
-pub fn menus(open: &[Listed], ai: bool) -> Vec<Menu> {
+pub fn menus(open: &[Listed], ai: bool, update: gpui::SharedString) -> Vec<Menu> {
     let window_menu = [
         MenuItem::action("Minimize", Minimize),
         MenuItem::action("Zoom", Zoom),
@@ -493,6 +497,7 @@ pub fn menus(open: &[Listed], ai: bool) -> Vec<Menu> {
             disabled: false,
             items: vec![
                 MenuItem::action("About Sequelizer", ShowLicences),
+                MenuItem::action(update, CheckForUpdates),
                 MenuItem::separator(),
                 MenuItem::action("Settings…", ShowSettings),
                 MenuItem::separator(),
@@ -569,7 +574,6 @@ pub fn menus(open: &[Listed], ai: bool) -> Vec<Menu> {
                 MenuItem::action("Keyboard Shortcuts", ShowShortcuts),
                 MenuItem::action("Licences", ShowLicences),
                 MenuItem::separator(),
-                MenuItem::action("Check for Updates…", CheckForUpdates),
                 MenuItem::action("Report a Problem…", ReportProblem),
             ],
         },
@@ -602,7 +606,7 @@ mod tests {
                 lake: true,
             },
         ];
-        let all = menus(&open, true);
+        let all = menus(&open, true, "Check for Updates…".into());
         let window = all.iter().find(|m| m.name == "Window").unwrap();
         let listed: Vec<(String, bool, Option<u64>)> = window
             .items
@@ -630,7 +634,7 @@ mod tests {
             ]
         );
         // With no window listed, no separator is left hanging at the end.
-        let none = menus(&[], false);
+        let none = menus(&[], false, "Check for Updates…".into());
         let window = none.iter().find(|m| m.name == "Window").unwrap();
         assert!(matches!(window.items.last(), Some(MenuItem::Action { .. })));
     }

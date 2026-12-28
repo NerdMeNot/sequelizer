@@ -47,3 +47,11 @@ Three keys take you most places:
 4. If the answer is worth keeping, press **Save**, then **Save as question**.
 
 Light, dark or the system's look is in Settings (⌘,) › General.
+
+## Keep it up to date
+
+Pick **Sequelizer › Check for Updates…**. If a newer version is out, press **Update**: it is downloaded and checked to be
+ours, and **Reopen now** goes to it. Or carry on: it is there the next time you open Sequelizer. Your connections, tabs
+and saved work stay as they are.
+
+Sequelizer never looks by itself unless you turn on **Look once a day**, in Settings › About.

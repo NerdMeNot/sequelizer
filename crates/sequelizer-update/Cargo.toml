@@ -1,0 +1,23 @@
+[package]
+name = "sequelizer-update"
+description = "A newer Sequelizer: found on GitHub, downloaded, checked to be ours, and put in the place of the one running."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Its JSON reader, for what GitHub says of the releases.
+sequelizer-engine.workspace = true
+# The client Turso's driver and the AI already bring, with `rustls`, as they use it.
+reqwest = { workspace = true, features = ["rustls"] }
+thiserror.workspace = true
+# Only for writing the download without holding up what else the thread does.
+tokio = { workspace = true, features = ["rt", "time"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["io-util", "macros", "net"] }
+
+[lints]
+workspace = true

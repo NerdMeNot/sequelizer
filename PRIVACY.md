@@ -10,8 +10,10 @@ It talks to:
   your question and the names and types of the tables involved. Rows, common values and your own SQL are
   sent as far as you allow in Settings, for each connection. What the provider does with them is in its
   own terms. With AI off, or a model on your own Mac, nothing goes to a provider.
-- **GitHub**, only when you pick Report a Problem or Check for Updates in the Help menu: your browser opens
-  a page there. A report starts with the app's version, macOS's, and where in the code it last crashed. You
+- **GitHub**, to look for a newer version: only when you pick Check for Updates, or once a day if you turn that on
+  in Settings › About. It asks for the list of versions, and says only that Sequelizer is asking. Like any site, GitHub
+  sees your internet address. The new version comes from there too, once you press Update.
+- **GitHub, in your browser**, when you pick Help › Report a Problem. A report starts with the app's version, macOS's, and where in the code it last crashed. You
   read it, and send it or don't.
 
 Everything else stays in `~/Library/Application Support/Sequelizer` on your Mac: connections, passwords and

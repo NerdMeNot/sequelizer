@@ -1,5 +1,5 @@
-//! Help › Report a Problem and Check for Updates. Both only open a page in
-//! the browser: the app itself asks nothing of the network, and a report is
+//! Help › Report a Problem. It only opens a page in the browser: the app
+//! itself asks nothing of the network, and a report is
 //! the person's to read, change and send. What it starts with names the
 //! version, the Mac's, and where in the code the app last crashed, and
 //! never a statement, a host or a row.
@@ -58,11 +58,6 @@ pub fn report(cx: &App) {
         cx.update(|cx| cx.open_url(&url));
     })
     .detach();
-}
-
-/// Opens the page the releases are on.
-pub fn updates(cx: &App) {
-    cx.open_url(&format!("{REPOSITORY}/releases"));
 }
 
 fn version_in(plist: &str) -> Option<&str> {

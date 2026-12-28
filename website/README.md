@@ -16,8 +16,9 @@ variable `DEPLOY` is `true`.
 | `index.html` | The home page: one idea a section, each on a flat colour, most of them something to press |
 | `databases.html` | Each database, what it gets, and the ways to connect |
 | `ai.html` | How AI is kept in bounds |
+| `get.html` | Getting the app: until the first release, a way to follow it; from then, the image itself |
 | `404.html` | For an address with nothing at it. Its links start with `/`, as it is shown at any depth |
-| `site.css`, `site.js` | All three pages. No library; each part of the script starts only on the page that has it |
+| `site.css`, `site.js` | All the pages. No library; each part of the script starts only on the page that has it |
 | `fonts/` | Archivo (from Google Fonts, SIL Open Font License) for headlines; Inter and JetBrains Mono NL from the app's assets, cut to Latin letters and the few signs used here. A new sign needs them cut again |
 | `clip/` | Two short silent recordings, 2,880 pixels wide so they stay sharp on a Retina screen, of the app and the picture each starts from. One is fetched only as it is reached, can be paused, and waits for Play where motion is reduced |
 | `img/` | The app's own mark and logos, and screenshots. `mark-striped.svg` is for large sizes; under 40 pixels its bars run together, so the header has `mark.svg`, the same bird as one shape |

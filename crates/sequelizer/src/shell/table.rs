@@ -25,7 +25,9 @@ use gpui::{
     IntoElement, ParentElement, Render, ScrollHandle, SharedString, Styled, Subscription, Task,
     Window, anchored, deferred, div, point, prelude::*, px, rgb,
 };
-use sequelizer_engine::{Capabilities, DdlOptions, IndexKind, Reference, Script, TableDetails};
+use sequelizer_engine::{
+    Capabilities, DdlOptions, IndexKind, Partitions, Reference, Script, TableDetails,
+};
 
 use super::explorer::first_rows;
 use super::flat::card;
@@ -67,6 +69,8 @@ pub(super) enum Sub {
     Profile,
     Structure,
     Indexes,
+    /// What the table is split into.
+    Partitions,
     Relations,
     /// A lake's: every change to the table, and the files it is in.
     History,
@@ -78,12 +82,13 @@ pub(super) enum Sub {
 }
 
 impl Sub {
-    const ALL: [Self; 12] = [
+    const ALL: [Self; 13] = [
         Self::Structure,
         Self::Data,
         Self::Relations,
         Self::Meaning,
         Self::Indexes,
+        Self::Partitions,
         Self::History,
         Self::Files,
         Self::Ddl,
@@ -100,6 +105,7 @@ impl Sub {
             Self::Profile => "Profile",
             Self::Structure => "Structure",
             Self::Indexes => "Indexes",
+            Self::Partitions => "Partitions",
             Self::Relations => "Relations",
             Self::History => "History",
             Self::Files => "Files",
@@ -136,11 +142,12 @@ impl Sub {
         }
     }
 
-    /// Whether there is anything to show: triggers and policies only
-    /// where there are some.
+    /// Whether there is anything to show: triggers, policies and
+    /// partitions only where there are some.
     fn applies(self, details: &TableDetails) -> bool {
         match self {
             Self::Triggers => !details.triggers.is_empty(),
+            Self::Partitions => details.partitions.is_some(),
             Self::Policies => !details.policies.is_empty() || details.row_security,
             _ => true,
         }
@@ -1078,6 +1085,10 @@ impl TableView {
         let main = Sub::ALL
             .into_iter()
             .filter(|sub| !sub.more() && sub.known_to(&self.can))
+            .filter(|sub| {
+                // Most tables have none, so it comes with the details.
+                *sub != Sub::Partitions || self.table().is_some_and(|t| sub.applies(t.details()))
+            })
             .map(|sub| {
                 page_tab(sub.label(), sub == self.shown, palette).on_click(cx.listener(
                     move |view, _, _, cx| {
@@ -1773,6 +1784,11 @@ impl TableView {
                 .into_iter()
                 .chain(Self::unused(details, palette, cx))
                 .collect(),
+            Sub::Partitions => details
+                .partitions
+                .iter()
+                .map(|split| Self::partitions(split, palette, cx))
+                .collect(),
             Sub::Triggers => vec![parts::triggers(&self.name, details, palette)],
             Sub::Policies => vec![parts::policies(&self.name, details, palette)],
             Sub::Grants => vec![parts::grants(details, palette)],
@@ -1791,6 +1807,28 @@ impl TableView {
             .gap(px(S3))
             .children(lists)
             .into_any_element()
+    }
+
+    /// The table's partitions; one that is a table of its own opens.
+    fn partitions(split: &Partitions, palette: &Palette, cx: &Context<Self>) -> AnyElement {
+        parts::partitions(split, palette, |at, part| {
+            let schema = part.schema.as_ref()?;
+            // The event's own copies.
+            let event = TableEvent::Open {
+                schema: schema.clone(),
+                name: part.name.clone(),
+            };
+            Some(
+                div()
+                    .id(("partition", at))
+                    .debug_selector(move || format!("partition-{at}"))
+                    .cursor_pointer()
+                    .hover(gpui::Styled::underline)
+                    .child(parts::partition_name(part, palette.accent))
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(event.clone())))
+                    .into_any_element(),
+            )
+        })
     }
 
     /// A line for each index nothing reads and no constraint needs, with
@@ -2057,17 +2095,29 @@ pub(super) fn tab_of(
 
 // ---- The header's summary ----
 
-/// "48.2 M rows, about · 50.0 GB": where the bytes are is on DDL.
+/// "48.2 M rows, about · 50.0 GB": where the bytes are is on DDL. Then
+/// how many partitions it is in, or whose it is.
 fn summary(details: &TableDetails) -> String {
     let about = &details.about;
     let rows = about.rows.map_or_else(
         || "Rows not counted yet".to_owned(),
         |n| format!("About {} rows", units::compact(n)),
     );
-    match about.heap_bytes + about.index_bytes + about.toast_bytes {
+    let said = match about.heap_bytes + about.index_bytes + about.toast_bytes {
         // Not known: a file's tables aren't measured where that takes long.
         0 => rows,
         bytes => format!("{rows} · {}", units::bytes(bytes)),
+    };
+    match (&details.partitions, &details.part_of) {
+        (_, Some(whole)) => format!("{said} · a partition of {}.{}", whole.schema, whole.name),
+        (Some(split), None) => {
+            let count = u64::try_from(split.parts.len()).unwrap_or(u64::MAX);
+            format!(
+                "{said} · {}",
+                units::count(count, "partition", "partitions")
+            )
+        }
+        (None, None) => said,
     }
 }
 

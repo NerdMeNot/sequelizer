@@ -390,6 +390,13 @@ pub fn table_ddl(schema: &str, table_name: &str, table: &Table, options: DdlOpti
         let lines = grants(&qualified, details);
         out.section(DdlSection::Grants, lines.len(), &lines);
     }
+    let exists = if options.if_not_exists {
+        "IF NOT EXISTS "
+    } else {
+        ""
+    };
+    let lines = partitions(&qualified, details, exists);
+    out.section(DdlSection::Partitions, lines.len(), &lines);
     Script {
         text: out.text,
         sections: out.sections,
@@ -466,6 +473,49 @@ fn create_table(qualified: &str, table: &Table, options: DdlOptions) -> String {
     }
     create.push_str(";\n");
     create
+}
+
+/// `FOR VALUES FROM (…) TO (…)`, or `DEFAULT` on its own.
+fn values(holds: &str) -> String {
+    if holds == "DEFAULT" {
+        holds.to_owned()
+    } else {
+        format!("FOR VALUES {holds}")
+    }
+}
+
+/// The table's partitions; or, for one, the statement that puts it in its
+/// place. They come after the rest: a new partition takes the table's keys
+/// and indexes, and one put in its place must have its own already.
+fn partitions(
+    qualified: &str,
+    details: &sequelizer_engine::TableDetails,
+    exists: &str,
+) -> Vec<String> {
+    let split = details.partitions.iter().flat_map(|all| &all.parts);
+    let made = split.filter_map(|part| {
+        let made = format!(
+            "CREATE TABLE {exists}{}.{} PARTITION OF {qualified}\n    {}",
+            name(part.schema.as_deref()?),
+            name(&part.name),
+            values(&part.holds)
+        );
+        Some(match &part.by {
+            Some(by) => format!(
+                "-- Split again: its own DDL has its partitions.\n{made} PARTITION BY {by};\n"
+            ),
+            None => format!("{made};\n"),
+        })
+    });
+    let placed = details.part_of.iter().map(|whole| {
+        format!(
+            "ALTER TABLE {}.{} ATTACH PARTITION {qualified}\n    {};\n",
+            name(&whole.schema),
+            name(&whole.name),
+            values(&whole.holds)
+        )
+    });
+    made.chain(placed).collect()
 }
 
 /// The statements that put the trigger in place of the one there is, with
@@ -695,6 +745,8 @@ mod tests {
             ],
             depends_on: Vec::new(),
             used_by: Vec::new(),
+            partitions: None,
+            part_of: None,
         };
         assert_eq!(
             grants("s.t", &details).concat(),

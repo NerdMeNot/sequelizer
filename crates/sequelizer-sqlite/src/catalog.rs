@@ -390,6 +390,8 @@ impl<S: Source> Database<S> {
             grants: Vec::new(),
             depends_on: Vec::new(),
             used_by: Vec::new(),
+            partitions: None,
+            part_of: None,
         })
     }
 

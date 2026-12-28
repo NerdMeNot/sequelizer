@@ -15,6 +15,7 @@ Its tabs:
 | Relations | The tables it points to, and those that point to it |
 | Meaning | What the table and its columns stand for. See [Meaning](meaning.md) |
 | Indexes | Its indexes, and how much each is used |
+| Partitions | Where the table is split: what it is split by, and each partition with the rows it keeps, how many, and its size. In PostgreSQL, press one to open it as a table |
 | DDL | The SQL that makes it |
 
 **More** has a profile of its values, its grants, and its triggers and policies where there are some. A database

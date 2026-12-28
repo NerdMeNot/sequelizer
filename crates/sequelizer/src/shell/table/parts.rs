@@ -2,7 +2,9 @@
 //! indexes, and, where it has them, triggers, policies and grants.
 
 use gpui::{AnyElement, IntoElement};
-use sequelizer_engine::{Index, IndexKind, Privileges, TableDetails, TriggerState};
+use sequelizer_engine::{
+    Index, IndexKind, Partition, Partitions, Privileges, TableDetails, TriggerState,
+};
 
 use super::seconds;
 use crate::assets::Icon;
@@ -93,6 +95,74 @@ pub(super) fn indexes(details: &TableDetails, now: u64, palette: &Palette) -> An
         ],
         rows,
         None,
+        palette,
+    )
+}
+
+// ---- Partitions ----
+
+/// How many are drawn: a table may have thousands, and nobody reads past
+/// this. The DDL has them all.
+const PARTS_SHOWN: usize = 500;
+
+pub(super) fn partition_name(part: &Partition, ink: u32) -> AnyElement {
+    code(part.name.to_string(), ink)
+}
+
+/// What the table is split by, and a line for each part. `opens` draws the
+/// name of one that is a table of its own.
+pub(super) fn partitions(
+    split: &Partitions,
+    palette: &Palette,
+    opens: impl Fn(usize, &Partition) -> Option<AnyElement>,
+) -> AnyElement {
+    if split.parts.is_empty() {
+        return nothing(
+            format!("Split by {}, with no partitions yet", split.by),
+            "A row can’t be added until there is a partition to keep it.",
+            palette,
+        );
+    }
+    let ink = palette.work_text;
+    let rows = split.parts.iter().enumerate().take(PARTS_SHOWN);
+    let rows = rows
+        .map(|(at, part)| {
+            let holds = match &part.by {
+                Some(by) if part.holds.is_empty() => format!("split again by {by}"),
+                Some(by) => format!("{}, split again by {by}", part.holds),
+                None => part.holds.to_string(),
+            };
+            vec![
+                opens(at, part).unwrap_or_else(|| partition_name(part, ink)),
+                code(holds, ink),
+                figure(part.rows.map_or_default(units::compact), ink),
+                figure(units::bytes(part.bytes), ink),
+            ]
+        })
+        .collect();
+    let count = split.parts.len();
+    let more = if count > PARTS_SHOWN {
+        format!(" The first {PARTS_SHOWN} are listed; DDL has them all.")
+    } else {
+        String::new()
+    };
+    flat_table(
+        &[
+            fixed("partition", 300.),
+            grow("keeps the rows"),
+            right("rows, about", 110.),
+            right("size", 100.),
+        ],
+        rows,
+        Some(format!(
+            "Split by {} into {}.{more}",
+            split.by,
+            units::count(
+                u64::try_from(count).unwrap_or(u64::MAX),
+                "partition",
+                "partitions"
+            ),
+        )),
         palette,
     )
 }

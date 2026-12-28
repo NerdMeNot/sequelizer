@@ -383,10 +383,7 @@ impl Lake {
                     }),
                 comment: owned(row, 4),
                 // The catalog says whether there are any, not how many.
-                null_fraction: match nulls.get(text(row, 0)) {
-                    Some(false) => Some(0.0),
-                    _ => None,
-                },
+                null_fraction: (nulls.get(text(row, 0)) == Some(&false)).then_some(0.0),
                 distinct: None,
                 readable: true,
                 updatable: !self.is_only_read,
@@ -436,6 +433,8 @@ impl Lake {
             grants: Vec::new(),
             depends_on: Vec::new(),
             used_by: Vec::new(),
+            partitions: None, // on a lake’s Files page
+            part_of: None,
         }))
     }
 

@@ -55,6 +55,45 @@ pub struct TableDetails {
     pub depends_on: Vec<Dependency>,
     /// What uses the table: views, functions, other tables' keys.
     pub used_by: Vec<Dependency>,
+    /// How it is split, where it is.
+    pub partitions: Option<Partitions>,
+    /// The table it is a partition of, where it is one.
+    pub part_of: Option<PartOf>,
+}
+
+/// What a partitioned table is split by, and into what.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Partitions {
+    /// In the engine's words: `RANGE (seen_at)`.
+    pub by: Box<str>,
+    /// By name, or in the order the engine keeps them where it has one.
+    pub parts: Vec<Partition>,
+}
+
+/// One partition of a table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Partition {
+    /// The schema it is a table of its own in, where partitions are tables.
+    pub schema: Option<Box<str>>,
+    pub name: Box<str>,
+    /// Which rows it keeps, in the engine's words; empty where the engine
+    /// spreads them itself and has none.
+    pub holds: Box<str>,
+    /// What it is split by again, if it is.
+    pub by: Option<Box<str>>,
+    /// The catalog's estimate; `None` when never analyzed. Its own
+    /// partitions' together, as the size is.
+    pub rows: Option<u64>,
+    /// With its indexes.
+    pub bytes: u64,
+}
+
+/// The table a partition is of, and which of its rows this one keeps.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartOf {
+    pub schema: Box<str>,
+    pub name: Box<str>,
+    pub holds: Box<str>,
 }
 
 /// One object at the other end of a dependency, and through what.
@@ -463,10 +502,12 @@ pub enum DdlSection {
     Policies,
     Comments,
     Grants,
+    /// Last, as each takes what the table has by then.
+    Partitions,
 }
 
 impl DdlSection {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Table,
         Self::Constraints,
         Self::Indexes,
@@ -474,6 +515,7 @@ impl DdlSection {
         Self::Policies,
         Self::Comments,
         Self::Grants,
+        Self::Partitions,
     ];
 
     #[must_use]
@@ -486,6 +528,7 @@ impl DdlSection {
             Self::Policies => "Policies",
             Self::Comments => "Comments",
             Self::Grants => "Owner & grants",
+            Self::Partitions => "Partitions",
         }
     }
 }

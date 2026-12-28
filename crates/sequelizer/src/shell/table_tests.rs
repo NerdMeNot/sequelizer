@@ -71,6 +71,14 @@ fn orders_with(
     columns: Vec<ColumnDetail>,
     key: Option<sequelizer_pg::keyset::RowKey>,
 ) -> TableRead {
+    TableRead::made("shop", "orders", made_of(columns, key))
+}
+
+/// As the driver reads it.
+fn made_of(
+    columns: Vec<ColumnDetail>,
+    key: Option<sequelizer_pg::keyset::RowKey>,
+) -> sequelizer_pg::table::Table {
     let collations = vec![None; columns.len()];
     let details = TableDetails {
         about: About {
@@ -112,16 +120,17 @@ fn orders_with(
             "constraint orders_customer_fk",
         )],
         used_by: vec![dependency("view", "shop.paid", "column status")],
+        partitions: None,
+        part_of: None,
     };
-    let table = sequelizer_pg::table::Table {
+    sequelizer_pg::table::Table {
         details,
         shapes: sequelizer_pg::table::Shapes {
             collations,
             ..Default::default()
         },
         key,
-    };
-    TableRead::made("shop", "orders", table)
+    }
 }
 
 /// The view in a window, its details read, with every event it emits.
@@ -194,6 +203,7 @@ fn click(selector: &'static str, cx: &mut VisualTestContext) {
 #[gpui::test]
 fn clicking_a_sub_tab_shows_it(cx: &mut TestAppContext) {
     let (view, _, cx) = bench(cx);
+    assert!(cx.debug_bounds("sub-Partitions").is_none(), "it has none");
     for (selector, sub) in [
         ("sub-Structure", Sub::Structure),
         ("sub-Indexes", Sub::Indexes),
@@ -226,6 +236,39 @@ fn the_next_table_opens_on_the_tab_pressed_last(cx: &mut TestAppContext) {
     assert_eq!(next(cx), Sub::Data);
     click("sub-Structure", cx);
     assert_eq!(next(cx), Sub::Structure);
+}
+
+/// A partitioned table has a tab for what it is split into, and a
+/// partition that is a table opens.
+#[gpui::test]
+fn a_partition_opens_from_its_table(cx: &mut TestAppContext) {
+    use sequelizer_engine::{Partition, Partitions};
+
+    let part = |name: &str, schema: Option<&str>| Partition {
+        schema: schema.map(Into::into),
+        name: name.into(),
+        holds: "FROM (1) TO (2)".into(),
+        by: None,
+        rows: None,
+        bytes: 8192,
+    };
+    let mut table = made_of(vec![column("id", "bigint")], None);
+    table.details.partitions = Some(Partitions {
+        by: "RANGE (id)".into(),
+        parts: vec![part("orders_1", Some("shop")), part("p2", None)],
+    });
+    let table = TableRead::made("shop", "orders", table);
+    let (_, events, cx) = bench_with(cx, table, None);
+    click("sub-Partitions", cx);
+    assert!(cx.debug_bounds("partition-1").is_none(), "not a table");
+    click("partition-0", cx);
+    assert_eq!(
+        events.read_with(cx, |events, _| events.clone()),
+        [TableEvent::Open {
+            schema: "shop".into(),
+            name: "orders_1".into()
+        }]
+    );
 }
 
 #[gpui::test]

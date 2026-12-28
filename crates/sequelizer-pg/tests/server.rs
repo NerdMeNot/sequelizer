@@ -2906,6 +2906,7 @@ async fn a_tables_ddl_makes_the_same_table_again() {
             DdlSection::Policies => "ALTER TABLE sqz_ddl.\"Order\" ENABLE ROW LEVEL",
             DdlSection::Comments => "COMMENT ON TABLE",
             DdlSection::Grants => "ALTER TABLE sqz_ddl.\"Order\" OWNER TO postgres;",
+            DdlSection::Partitions => unreachable!("it isn't split"),
         };
         assert!(first.starts_with(expected), "{section:?}: {first}");
     }
@@ -2928,6 +2929,102 @@ async fn a_tables_ddl_makes_the_same_table_again() {
     assert_eq!(without_use(&after), without_use(&before), "{}", script.text);
     assert_eq!(table_ddl("sqz_ddl", "Order", &after, options), script);
     db.batch_execute("DROP SCHEMA sqz_ddl CASCADE; DROP ROLE sqz_ddl_reader;")
+        .await
+        .unwrap();
+}
+
+/// A partitioned table says what it is split into, each partition whose it
+/// is, and their scripts put them all back.
+#[tokio::test]
+async fn a_table_says_its_partitions_and_makes_them_again() {
+    use sequelizer_engine::DdlOptions;
+    use sequelizer_pg::ddl::table_ddl;
+
+    let db = admin().await;
+    db.batch_execute(
+        "DROP SCHEMA IF EXISTS sqz_split CASCADE; CREATE SCHEMA sqz_split;
+         CREATE TABLE sqz_split.views (id int, at date NOT NULL, place text, PRIMARY KEY (id, at, place))
+             PARTITION BY RANGE (at);
+         CREATE INDEX views_place ON sqz_split.views (place);
+         CREATE TABLE sqz_split.\"Views 25\" PARTITION OF sqz_split.views
+             FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');
+         CREATE TABLE sqz_split.views_26 PARTITION OF sqz_split.views
+             FOR VALUES FROM ('2026-01-01') TO ('2027-01-01') PARTITION BY LIST (place);
+         CREATE TABLE sqz_split.views_26_in PARTITION OF sqz_split.views_26 FOR VALUES IN ('in');
+         CREATE TABLE sqz_split.views_26_uk PARTITION OF sqz_split.views_26 FOR VALUES IN ('uk');
+         CREATE TABLE sqz_split.views_rest PARTITION OF sqz_split.views DEFAULT;
+         CREATE TABLE sqz_split.empty (id int) PARTITION BY HASH (id);
+         INSERT INTO sqz_split.views SELECT g, '2026-05-01', CASE WHEN g % 2 = 0 THEN 'in' ELSE 'uk' END
+             FROM generate_series(1, 200) g;
+         ANALYZE sqz_split.views;",
+    )
+    .await
+    .unwrap();
+    let server = server().await;
+    let table = async |name: &str| server.table("sqz_split", name).await.unwrap().unwrap();
+
+    let whole = table("views").await;
+    let split = whole.details.partitions.as_ref().unwrap();
+    assert_eq!(&*split.by, "RANGE (at)");
+    let said: Vec<_> = split
+        .parts
+        .iter()
+        .map(|p| (&*p.name, &*p.holds, p.by.as_deref(), p.rows))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            (
+                "Views 25",
+                "FROM ('2025-01-01') TO ('2026-01-01')",
+                None,
+                Some(0)
+            ),
+            (
+                "views_26",
+                "FROM ('2026-01-01') TO ('2027-01-01')",
+                Some("LIST (place)"),
+                Some(200)
+            ),
+            ("views_rest", "DEFAULT", None, Some(0)),
+        ]
+    );
+    assert!(split.parts.iter().all(|p| p.bytes > 0));
+    assert!(
+        split
+            .parts
+            .iter()
+            .all(|p| p.schema.as_deref() == Some("sqz_split"))
+    );
+    assert_eq!(whole.details.part_of, None);
+    let empty = table("empty").await.details.partitions.unwrap();
+    assert_eq!((&*empty.by, empty.parts.len()), ("HASH (id)", 0));
+
+    let part = table("Views 25").await;
+    let of = part.details.part_of.as_ref().unwrap();
+    assert_eq!((&*of.schema, &*of.name), ("sqz_split", "views"));
+    assert_eq!(part.details.partitions, None);
+
+    let options = DdlOptions::default();
+    let script = table_ddl("sqz_split", "views", &whole, options);
+    let own = table_ddl("sqz_split", "Views 25", &part, options);
+    db.batch_execute("DROP TABLE sqz_split.views")
+        .await
+        .unwrap();
+    db.batch_execute(&script.text)
+        .await
+        .unwrap_or_else(|error| panic!("{error:?}\n{}", script.text));
+    // One partition alone, made on its own and put in its place.
+    db.batch_execute("DROP TABLE sqz_split.\"Views 25\"")
+        .await
+        .unwrap();
+    db.batch_execute(&own.text)
+        .await
+        .unwrap_or_else(|error| panic!("{error:?}\n{}", own.text));
+    let again = table("views").await;
+    assert_eq!(table_ddl("sqz_split", "views", &again, options), script);
+    assert!(again.details.indexes.iter().all(|index| index.valid));
+    db.batch_execute("DROP SCHEMA sqz_split CASCADE")
         .await
         .unwrap();
 }

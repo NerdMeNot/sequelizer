@@ -350,6 +350,57 @@ fn rows_are_paged_along_the_key() {
     assert_eq!(found[1].1.as_deref(), Some("bo@x"));
 }
 
+/// What a table is split into, in the server's order; one split again is
+/// one line, and one that isn't split has none.
+#[test]
+fn a_table_says_its_partitions() {
+    let shop = Shop::with("CREATE TABLE plain (id INT NOT NULL)");
+    shop.run(
+        "CREATE TABLE views (id INT NOT NULL, at DATE NOT NULL) PARTITION BY RANGE COLUMNS (at) (
+             PARTITION p9 VALUES LESS THAN ('2025-01-01'),
+             PARTITION p10 VALUES LESS THAN ('2026-01-01'),
+             PARTITION later VALUES LESS THAN (MAXVALUE))",
+    );
+    shop.run(
+        "CREATE TABLE places (id INT NOT NULL, place INT NOT NULL)
+             PARTITION BY LIST (place) SUBPARTITION BY HASH (id) SUBPARTITIONS 2 (
+             PARTITION home VALUES IN (1, 2), PARTITION away VALUES IN (3))",
+    );
+    shop.run("CREATE TABLE spread (id INT NOT NULL) PARTITION BY HASH (id) PARTITIONS 3");
+    let split = |table: &str| {
+        let table = shop.server.whole_table("main", table).unwrap().unwrap();
+        table.details.partitions
+    };
+    let said = |table: &str| {
+        let split = split(table).unwrap();
+        assert!(
+            split
+                .parts
+                .iter()
+                .all(|p| p.schema.is_none() && p.bytes > 0)
+        );
+        let parts = split.parts.into_iter();
+        let parts: Vec<String> = parts
+            .map(|p| format!("{}: {} {}", p.name, p.holds, p.by.unwrap_or_default()))
+            .collect();
+        (split.by.to_string(), parts.join("; "))
+    };
+    let (by, parts) = said("views");
+    assert_eq!(by, "RANGE COLUMNS (at)");
+    assert_eq!(
+        parts,
+        "p9: LESS THAN ('2025-01-01') ; p10: LESS THAN ('2026-01-01') ; \
+         later: LESS THAN MAXVALUE "
+    );
+    let (by, parts) = said("places");
+    assert_eq!(by, "LIST (place)");
+    assert_eq!(parts, "home: IN (1,2) HASH (id); away: IN (3) HASH (id)");
+    let (by, parts) = said("spread");
+    assert_eq!(by, "HASH (id)");
+    assert_eq!(parts, "p0:  ; p1:  ; p2:  ");
+    assert_eq!(split("plain"), None);
+}
+
 fn filter(column: &str, type_name: &str, test: Test) -> Filter {
     Filter {
         column: column.into(),

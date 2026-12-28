@@ -16,7 +16,8 @@ use sequelizer_engine::rows::{
     TableRows,
 };
 use sequelizer_engine::{
-    About, DdlOptions, DdlSection, Engine, Grant, Privileges, Script, Shape, TableDetails, Writes,
+    About, DdlOptions, DdlSection, Engine, Grant, Partition, Partitions, Privileges, Script, Shape,
+    TableDetails, Writes,
 };
 
 use crate::catalog::json_column;
@@ -495,9 +496,8 @@ impl MySql {
         })
     }
 
-    /// A table's details, and the statement that makes it.
-    pub fn whole_table(&self, _schema: &str, table: &str) -> Result<Option<Table>> {
-        let index_columns = self.index_columns();
+    /// Where a table's checks and everyone's rights on it are read from.
+    fn checks_and_grants(&self, table: &str) -> (String, String) {
         let of = of_table(table);
         let checks = if self.engine == Engine::MariaDb {
             format!(
@@ -523,6 +523,14 @@ impl MySql {
              UNION ALL SELECT GRANTEE, PRIVILEGE_TYPE FROM information_schema.USER_PRIVILEGES) p \
              WHERE GRANTEE NOT LIKE '''mysql.%' AND GRANTEE NOT LIKE '''mariadb.sys%'"
         );
+        (checks, grants)
+    }
+
+    /// A table's details, and the statement that makes it.
+    pub fn whole_table(&self, _schema: &str, table: &str) -> Result<Option<Table>> {
+        let index_columns = self.index_columns();
+        let of = of_table(table);
+        let (checks, grants) = self.checks_and_grants(table);
         let read = together(
             &self.side,
             &[
@@ -564,10 +572,27 @@ impl MySql {
                     ),
                 ),
                 Part::new(&["GRANTEE", "PRIVILEGE_TYPE"], grants),
+                Part::new(
+                    &PARTITIONS,
+                    format!(
+                        "FROM information_schema.PARTITIONS \
+                         WHERE {of} AND PARTITION_NAME IS NOT NULL"
+                    ),
+                ),
             ],
         )?;
-        let Ok([about, columns, indexes, keys, checks, triggers, grants]) =
-            <[Vec<Row>; 7]>::try_from(read)
+        let Ok(
+            [
+                about,
+                columns,
+                indexes,
+                keys,
+                checks,
+                triggers,
+                grants,
+                parts,
+            ],
+        ) = <[Vec<Row>; 8]>::try_from(read)
         else {
             return Err(garbled());
         };
@@ -584,6 +609,7 @@ impl MySql {
                 checks,
                 triggers,
                 grants: &grants,
+                parts,
             },
         )?;
         let sql = self.made("TABLE", table)?.unwrap_or_default();
@@ -603,7 +629,9 @@ impl MySql {
             checks,
             mut triggers,
             grants,
+            mut parts,
         } = lists;
+        by_number(&mut parts, 0);
         by_number(&mut columns, 8);
         by_number(&mut triggers, 5);
         let json: Vec<String> = checks
@@ -639,13 +667,6 @@ impl MySql {
             .collect();
         let is_mine = |points: &&Points| points.table.eq_ignore_ascii_case(table);
         let mine: Vec<Points> = keys.iter().filter(is_mine).cloned().collect();
-        let (user, host) = text(about, 5).rsplit_once('@').unwrap_or_default();
-        let me = format!("'{user}'@'{host}'");
-        let has_role = text(about, 6) != "NONE";
-        let may_delete = has_role
-            || grants
-                .iter()
-                .any(|row| text(row, 0) == me && text(row, 1) == "DELETE");
         let checks: Vec<Row> = checks
             .into_iter()
             // That one is the column's type.
@@ -684,12 +705,14 @@ impl MySql {
             row_security: false,
             writes: Writes {
                 insert: may_insert,
-                delete: may_delete,
+                delete: may_delete(about, grants),
             },
             policies: Vec::new(),
             grants: granted(grants),
             depends_on: Vec::new(),
             used_by: self.used_by(table)?,
+            partitions: partitions(&parts),
+            part_of: None,
             columns,
         };
         Ok((details, key))
@@ -761,6 +784,81 @@ struct Lists<'a> {
     checks: Vec<Row>,
     triggers: Vec<Row>,
     grants: &'a [Row],
+    parts: Vec<Row>,
+}
+
+/// Whether this login may delete the table's rows: by a right of its own, or
+/// by a role's, which the server is left to say.
+fn may_delete(about: &Row, grants: &[Row]) -> bool {
+    let (user, host) = text(about, 5).rsplit_once('@').unwrap_or_default();
+    let me = format!("'{user}'@'{host}'");
+    let has_role = text(about, 6) != "NONE";
+    has_role
+        || grants
+            .iter()
+            .any(|row| text(row, 0) == me && text(row, 1) == "DELETE")
+}
+
+/// What is asked of each partition. One split again has a line for each of
+/// the parts it is split into.
+const PARTITIONS: [&str; 10] = [
+    "PARTITION_ORDINAL_POSITION",
+    "PARTITION_NAME",
+    "PARTITION_METHOD",
+    "PARTITION_EXPRESSION",
+    "PARTITION_DESCRIPTION",
+    "SUBPARTITION_METHOD",
+    "SUBPARTITION_EXPRESSION",
+    "TABLE_ROWS",
+    "DATA_LENGTH",
+    "INDEX_LENGTH",
+];
+
+/// The partitions, in the server's order: `rows` are sorted by it.
+fn partitions(rows: &[Row]) -> Option<Partitions> {
+    // `RANGE COLUMNS` and "`at`" as `RANGE COLUMNS (at)`.
+    let split = |row: &Row, at: usize| {
+        let method = owned(row, at)?;
+        let on = text(row, at + 1).replace('`', "");
+        Some(if on.is_empty() {
+            method
+        } else {
+            format!("{method} ({on})").into()
+        })
+    };
+    let by = split(rows.first()?, 2)?;
+    let mut parts: Vec<Partition> = Vec::new();
+    for row in rows {
+        let count = number::<u64>(row, 7);
+        let bytes = number::<u64>(row, 8).unwrap_or(0) + number::<u64>(row, 9).unwrap_or(0);
+        match parts.last_mut() {
+            Some(part) if *part.name == *text(row, 1) => {
+                part.rows = part.rows.zip(count).map(|(one, other)| one + other);
+                part.bytes += bytes;
+            }
+            _ => parts.push(Partition {
+                schema: None,
+                name: text(row, 1).into(),
+                holds: holds(text(row, 2), text(row, 4)).into(),
+                by: split(row, 5),
+                rows: count,
+                bytes,
+            }),
+        }
+    }
+    Some(Partitions { by, parts })
+}
+
+/// Which rows a partition keeps, as `CREATE TABLE` says it; the ones the
+/// server spreads by a hash say nothing.
+fn holds(method: &str, limit: &str) -> String {
+    match limit {
+        "" => String::new(),
+        "MAXVALUE" => "LESS THAN MAXVALUE".to_owned(),
+        _ if method.starts_with("RANGE") => format!("LESS THAN ({limit})"),
+        _ if method.starts_with("LIST") => format!("IN ({limit})"),
+        _ => limit.to_owned(),
+    }
 }
 
 /// Each login's rights on the table, wherever they were given.

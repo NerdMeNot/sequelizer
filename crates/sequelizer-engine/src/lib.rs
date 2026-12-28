@@ -72,8 +72,9 @@ mod table;
 pub mod xlsx;
 pub use table::{
     About, ColumnDefault, ColumnDetail, Constraint, ConstraintKind, DdlOptions, DdlSection,
-    Dependency, Distinct, Fires, Grant, Index, IndexKind, Maintained, Policy, Privileges,
-    Reference, Script, Shape, TabCounts, TableDetails, Trigger, TriggerState, Writes, short_type,
+    Dependency, Distinct, Fires, Grant, Index, IndexKind, Maintained, PartOf, Partition,
+    Partitions, Policy, Privileges, Reference, Script, Shape, TabCounts, TableDetails, Trigger,
+    TriggerState, Writes, short_type,
 };
 
 /// A database engine Sequelizer can connect to.

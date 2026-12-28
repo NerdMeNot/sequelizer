@@ -1,5 +1,5 @@
 //! One table's details for the table view, read into
-//! [`sequelizer_engine::TableDetails`]: eleven catalog queries that go out
+//! [`sequelizer_engine::TableDetails`]: twelve catalog queries that go out
 //! together (one round trip), each finding the table by schema and name.
 //! Sizes come from the files' sizes, one call each for this one table;
 //! nothing is counted or scanned.
@@ -11,8 +11,8 @@ use std::time::SystemTime;
 
 use sequelizer_engine::{
     About, ColumnDefault, ColumnDetail, Constraint, ConstraintKind, Dependency, Distinct, Fires,
-    Grant, Index, IndexKind, Maintained, Policy, Privileges, Reference, Shape, TableDetails,
-    Trigger, TriggerState, Writes,
+    Grant, Index, IndexKind, Maintained, PartOf, Partition, Partitions, Policy, Privileges,
+    Reference, Shape, TableDetails, Trigger, TriggerState, Writes,
 };
 use tokio_postgres::Row;
 use tokio_postgres::types::Type;
@@ -56,8 +56,17 @@ const ABOUT: &str = concat!(
             (SELECT sp.spcname::text FROM pg_catalog.pg_tablespace sp
              WHERE sp.oid = c.reltablespace),
             pg_catalog.has_table_privilege(c.oid, 'INSERT'),
-            pg_catalog.has_table_privilege(c.oid, 'DELETE')
+            pg_catalog.has_table_privilege(c.oid, 'DELETE'),
+            whole.nspname, whole.relname,
+            pg_catalog.pg_get_expr(c.relpartbound, c.oid)
      FROM t JOIN pg_catalog.pg_class c ON c.oid = t.oid
+     LEFT JOIN LATERAL (
+        SELECT pn.nspname, pc.relname
+        FROM pg_catalog.pg_inherits i
+        JOIN pg_catalog.pg_class pc ON pc.oid = i.inhparent
+        JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace
+        WHERE i.inhrelid = c.oid AND c.relispartition
+     ) whole ON true
      -- Activity: a partitioned table's is its partitions' (counts summed,
      -- the latest time each).
      CROSS JOIN LATERAL (
@@ -318,6 +327,26 @@ pub(crate) use used_by;
 /// the Relations tab, so they are left out.
 const USED_BY: &str = concat!(table!(), used_by!());
 
+/// The table's partitions, those right under it: one split again counts
+/// what is under it as its own. One never analyzed has no estimate, which
+/// isn't the same as no rows.
+const PARTITIONS: &str = concat!(
+    table!(),
+    "SELECT n.nspname, c.relname, pg_catalog.pg_get_expr(c.relpartbound, c.oid),
+            CASE WHEN c.relkind = 'p' THEN pg_catalog.pg_get_partkeydef(c.oid) END,
+            held.rows, held.bytes
+     FROM t JOIN pg_catalog.pg_inherits i ON i.inhparent = t.oid
+     JOIN pg_catalog.pg_class c ON c.oid = i.inhrelid AND c.relispartition
+     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+     CROSS JOIN LATERAL (
+        SELECT pg_catalog.sum(CASE WHEN pc.reltuples >= 0 THEN pc.reltuples END)::int8 AS rows,
+               pg_catalog.sum(pg_catalog.pg_total_relation_size(pc.oid))::int8 AS bytes
+        FROM pg_catalog.pg_partition_tree(c.oid) p
+        JOIN pg_catalog.pg_class pc ON pc.oid = p.relid WHERE p.isleaf
+     ) held
+     ORDER BY c.relname COLLATE \"C\", n.nspname COLLATE \"C\""
+);
+
 /// The pieces of DDL only the script needs.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Shapes {
@@ -355,7 +384,7 @@ impl Server {
             [(&schema, Type::TEXT), (&name, Type::TEXT)];
         let (
             (about, columns, constraints, indexes, references, triggers),
-            (policies, grants, key, depends_on, used_by),
+            (policies, grants, key, depends_on, used_by, parts),
         ) = tokio::try_join!(
             async {
                 tokio::try_join!(
@@ -374,6 +403,7 @@ impl Server {
                     self.client.query_typed(KEY, &params),
                     self.client.query_typed(DEPENDS_ON, &params),
                     self.client.query_typed(USED_BY, &params),
+                    self.client.query_typed(PARTITIONS, &params),
                 )
             },
         )?;
@@ -384,7 +414,14 @@ impl Server {
             insert: about.try_get(19)?,
             delete: about.try_get(20)?,
         };
+        let part_of = read_part_of(about)?;
         let (about, row_security, mut shapes) = read_about(about)?;
+        let parts = present(parts.iter().map(read_partition))?;
+        let partitions = shapes.partition_key.as_ref().map(|by| Partitions {
+            // The script keeps its own.
+            by: by.clone(),
+            parts,
+        });
         let (columns, collations): (Vec<_>, Vec<_>) = columns
             .iter()
             .map(read_column)
@@ -416,6 +453,8 @@ impl Server {
                     .map(read_dependency)
                     .collect::<Result<_>>()?,
                 used_by: used_by.iter().map(read_dependency).collect::<Result<_>>()?,
+                partitions,
+                part_of,
             },
             shapes,
             key: key.first().map(read_key).transpose()?,
@@ -511,6 +550,42 @@ fn read_about(row: &Row) -> Result<(About, bool, Shapes)> {
         collations: Vec::new(),
     };
     Ok((about, row.try_get(7)?, shapes))
+}
+
+/// `FOR VALUES FROM (…) TO (…)` as `FROM (…) TO (…)`: every one but the
+/// default starts with the same words.
+fn bounds(said: &str) -> &str {
+    said.strip_prefix("FOR VALUES ").unwrap_or(said)
+}
+
+fn read_part_of(row: &Row) -> Result<Option<PartOf>> {
+    let (Some(schema), Some(name), Some(holds)) = (
+        row.try_get::<_, Option<&str>>(21)?,
+        row.try_get::<_, Option<&str>>(22)?,
+        row.try_get::<_, Option<&str>>(23)?,
+    ) else {
+        return Ok(None);
+    };
+    Ok(Some(PartOf {
+        schema: schema.into(),
+        name: name.into(),
+        holds: bounds(holds).into(),
+    }))
+}
+
+/// `None` for one dropped since the list was read.
+fn read_partition(row: &Row) -> Result<Option<Partition>> {
+    let Some(holds) = row.try_get::<_, Option<&str>>(2)? else {
+        return Ok(None);
+    };
+    Ok(Some(Partition {
+        schema: Some(row.try_get::<_, &str>(0)?.into()),
+        name: row.try_get::<_, &str>(1)?.into(),
+        holds: bounds(holds).into(),
+        by: row.try_get::<_, Option<&str>>(3)?.map(Into::into),
+        rows: unsigned(row.try_get(4)?),
+        bytes: unsigned(row.try_get(5)?).unwrap_or(0),
+    }))
 }
 
 fn read_column(row: &Row) -> Result<(ColumnDetail, Option<Box<str>>)> {

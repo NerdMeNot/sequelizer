@@ -1,7 +1,7 @@
 //! SQL carried to another environment's window: the boards' M3.
 //!
-//! ⌃⌘↓ and ⌃⌘↑ open the next or the
-//! previous environment of this database, in pipeline order, in its own
+//! ⌃⌘↓ and ⌃⌘↑ go to the next or the
+//! previous environment of this database, in pipeline order, in the same
 //! window, with the tab's SQL in a new tab there, unrun. That tab says
 //! where it came from. On a protected environment its first run waits for
 //! the database's name, typed where its results will be: SQL written
@@ -213,7 +213,7 @@ impl Shell {
                 .child(icon(Icon::Play, ICON, palette.muted))
                 .child(div().title().child(format!("Not run on {environment}")))
                 .child(div().body().text_color(rgb(palette.muted)).child(format!(
-                    "This SQL came from {}'s window, which keeps its tab and results.",
+                    "This SQL came from {}, where its tab is kept.",
                     arrived.from
                 )))
                 .child(

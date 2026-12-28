@@ -53,7 +53,9 @@ pub async fn open(options: &ConnectOptions<'_>, report: Report<'_>) -> Result<Op
     let (client, driver, ended) = match sign_in(options, stream, report).await {
         Ok(signed) => signed,
         Err(error) => {
-            let better = dialer.knows_why(error.connect_problem()).await;
+            let better = dialer
+                .knows_why(error.connect_problem(), Engine::Postgres)
+                .await;
             return Err(better.map_or(error, |why| Error::Way(Box::new(why))));
         }
     };

@@ -22,15 +22,21 @@ impl std::fmt::Debug for Address {
     }
 }
 
-/// How an address may start, and whether what follows is encrypted.
-const STARTS: [(&str, bool); 6] = [
-    ("libsql://", true),
-    ("turso://", true),
-    ("https://", true),
-    ("wss://", true),
-    ("http://", false),
-    ("ws://", false),
+/// How an address may start, and whether what follows is encrypted, where
+/// that says: Turso's own two don't.
+const STARTS: [(&str, Option<bool>); 6] = [
+    ("libsql://", None),
+    ("turso://", None),
+    ("https://", Some(true)),
+    ("wss://", Some(true)),
+    ("http://", Some(false)),
+    ("ws://", Some(false)),
 ];
+
+/// Whether a server of this name is this Mac's own.
+fn is_here(host: &str) -> bool {
+    matches!(host, "localhost" | "127.0.0.1" | "[::1]")
+}
 
 impl Address {
     pub fn read(text: &str) -> Result<Self> {
@@ -48,14 +54,14 @@ impl Address {
                 head.eq_ignore_ascii_case(start)
                     .then(|| Some((text.get(start.len()..)?, *is_encrypted)))?
             })
-            .unwrap_or((text, true));
+            .unwrap_or((text, None));
         let mut url = Url::parse(&format!("https://{rest}")).map_err(|_| not_one())?;
         let mut is_encrypted = is_encrypted;
         let mut token = None;
         for (name, value) in url.query_pairs() {
             match &*name {
                 "authToken" | "auth_token" if !value.is_empty() => token = Some((*value).into()),
-                "tls" => is_encrypted = &*value != "0",
+                "tls" => is_encrypted = Some(&*value != "0"),
                 _ => {}
             }
         }
@@ -66,6 +72,8 @@ impl Address {
             (host, Some(port)) => format!("{host}:{port}"),
             (host, None) => host.to_owned(),
         };
+        // One on this Mac, as `turso dev` starts, has no certificate.
+        let is_encrypted = is_encrypted.unwrap_or_else(|| !name.is_some_and(is_here));
         let start = if is_encrypted { "https" } else { "http" };
         Ok(Self {
             url: format!("{start}://{host}{}", url.path()).into(),
@@ -86,13 +94,21 @@ impl Address {
         self.host.split(':').next().unwrap_or(&self.host)
     }
 
+    fn host_name(&self) -> &str {
+        let port = self.host.rsplit_once(':');
+        // The colons inside an IPv6 address aren't a port's.
+        port.filter(|(_, port)| !port.ends_with(']'))
+            .map_or(&*self.host, |(name, _)| name)
+    }
+
     /// The address as people write it, without its token.
     #[must_use]
     pub fn shown(&self) -> String {
         let url = self.url.trim_end_matches('/');
         match url.strip_prefix("https://") {
-            Some(rest) => format!("libsql://{rest}"),
-            None => url.to_owned(),
+            // Read back, libSQL's own start says no encryption on this Mac.
+            Some(rest) if !is_here(self.host_name()) => format!("libsql://{rest}"),
+            _ => url.to_owned(),
         }
     }
 
@@ -143,10 +159,26 @@ mod tests {
                 "http://localhost:8080/",
                 "localhost",
             ),
+            ("libsql://db.internal?tls=0", "http://db.internal/", "db"),
+            ("https://[::1]:8080", "https://[::1]:8080/", "["),
+            // `turso dev` has no certificate; what is asked for stays.
+            ("127.0.0.1:8080", "http://127.0.0.1:8080/", "127.0.0.1"),
+            (
+                "libsql://localhost:8080",
+                "http://localhost:8080/",
+                "localhost",
+            ),
+            (
+                "https://localhost:8080",
+                "https://localhost:8080/",
+                "localhost",
+            ),
         ] {
             let read = Address::read(text).unwrap();
             assert_eq!(read.token, None);
             assert_eq!((&*read.url, read.name()), (url, name));
+            // It is kept as shown, and must come back the same.
+            assert_eq!(&*Address::read(&read.shown()).unwrap().url, url);
         }
         let read = Address::read("libsql://a.turso.io?authToken=ey.x").unwrap();
         assert_eq!(read.token.as_deref(), Some("ey.x"));

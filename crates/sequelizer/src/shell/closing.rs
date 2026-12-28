@@ -34,6 +34,7 @@ impl Closing {
             Self::Connection => "Closing the connection",
             Self::App => "Quitting",
             Self::Database => "Connecting again",
+            Self::Switch => "Going to another connection",
         }
     }
 
@@ -43,6 +44,7 @@ impl Closing {
             Self::Window | Self::Connection => "Close Anyway",
             Self::App => "Quit Anyway",
             Self::Database => "Go On Anyway",
+            Self::Switch => "Go Anyway",
         }
     }
 }
@@ -87,6 +89,12 @@ impl QueryTab {
         })
     }
 
+    /// The query running here, which stops with its connection.
+    fn stops(&self) -> Option<String> {
+        (self.object.is_none() && self.running.is_some())
+            .then(|| format!("The query running in {} stops.", self.name()))
+    }
+
     /// The statement running here changes something, and goes on without
     /// anybody to see how it ends.
     fn leaves_behind(&self, dialect: Dialect) -> Option<String> {
@@ -110,10 +118,20 @@ impl Shell {
         let goes = closing != Closing::Database;
         let dialect = self.source.dialect;
         let left = self.tabs.iter().filter(|_| goes);
-        let left = left.filter_map(|tab| tab.leaves_behind(dialect));
+        let left = left.filter_map(|tab| {
+            let stops = || tab.stops().filter(|_| closing == Closing::Switch);
+            tab.leaves_behind(dialect).or_else(stops)
+        });
+        // Going elsewhere is a press, not an end: what still works is said.
+        let writes = closing == Closing::Switch && self.assistant.read(cx).busy();
+        let answer = writes.then(|| "The answer being written in Converse stops.".to_owned());
         let board = self.dashboards.view.read(cx).unfinished();
         let question = self.questions.view.read(cx).unfinished();
-        rows.chain(left).chain(board).chain(question).collect()
+        rows.chain(left)
+            .chain(answer)
+            .chain(board)
+            .chain(question)
+            .collect()
     }
 
     fn in_transaction(&self) -> bool {
@@ -147,6 +165,7 @@ impl Shell {
                 Closing::Window | Closing::Connection => "Roll Back and Close",
                 Closing::App => "Roll Back and Quit",
                 Closing::Database => "Roll Back and Go On",
+                Closing::Switch => "Roll Back and Go",
             };
             let title = format!("A transaction is open on {}", self.label());
             (title, rolls, button)

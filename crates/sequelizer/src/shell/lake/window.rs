@@ -102,7 +102,9 @@ impl Shell {
             });
             let id = same.map(|one| one.id);
             cx.update(|cx| match id {
-                Some(id) => windows::open_saved(id, Then::See(Pending::Monitor), cx),
+                Some(id) => {
+                    windows::open_saved(id, Then::See(Pending::Monitor), windows::Place::Here, cx);
+                }
                 None => windows::show_launcher(Ask::New(Some(url.into())), cx),
             });
         })

@@ -9,8 +9,11 @@ connection, and what you know about it (questions, dashboards, what columns mean
 
 ## Moving between them
 
-- The name in the title bar switches between them.
+- The name in the title bar switches between them, in the same window. Your tabs and SQL are kept for when you come
+  back. If a query is running or a transaction is open, Sequelizer asks first.
+- To have two side by side, hold ⌘ as you pick one, or press **Open in a new window**.
 - ⌃⌘↓ takes the SQL you are writing to the next environment. It isn't run until you say so.
+- The title bar always says which one you are on. A protected one is filled with its colour.
 - **Compare with…** in ⌘K shows a table or a query here beside another environment.
 
 ## Protected ones

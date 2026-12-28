@@ -166,9 +166,7 @@ impl Form {
     pub(super) fn environment_menu(&self, palette: &Palette, cx: &Context<Self>) -> Stateful<Div> {
         let (typed, exact) = self.environment_typed(cx);
         let needle = typed.to_lowercase();
-        let database = self.called(cx);
-        let suggested =
-            guess::environment(&self.environments, &self.names_there(cx), database).map(|e| e.id);
+        let suggested = self.environment_there(cx).map(|e| e.id);
         let rows = self
             .environments
             .iter()

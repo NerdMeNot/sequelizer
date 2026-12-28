@@ -67,7 +67,7 @@ impl Render for Form {
             .w(px(COLUMN))
             .flex_none()
             .pt(px(if self.first && !self.is_lake() {
-                72.
+                40.
             } else {
                 28.
             }))
@@ -170,7 +170,7 @@ impl Form {
             .gap(px(S1))
             // Said once, as someone arrives.
             .when(self.first, |d| {
-                d.child(div().pb(px(S3)).child(mark(56., palette)))
+                d.child(div().pb(px(S3)).child(mark(40., palette)))
             })
             .child(div().heading().child(
                 // A cheap reference to the text.

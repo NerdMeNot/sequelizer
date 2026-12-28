@@ -347,3 +347,153 @@ fn what_could_not_be_kept_is_said(cx: &TestAppContext) {
     click("unkept-read", cx);
     assert!(cx.debug_bounds("unkept").is_none());
 }
+
+/// Going to another connection happens in the window it is asked from,
+/// which keeps what it holds until the other's server answers.
+#[gpui::test]
+fn another_connection_takes_the_window_it_is_asked_from(cx: &TestAppContext) {
+    let (window, cx) = opening(target().port, false, Then::AsLeft, cx);
+    cx.update(|_, cx| crate::frame::bind_keys(cx));
+    let (first, second) = cx.update(|_, cx| {
+        let local = cx.global::<Local>();
+        let second = super::saved_to(local, "template1").id;
+        let all = local.ask(|store| store.connections());
+        let all = crate::db::server_tests::wait(all).unwrap().unwrap();
+        let first = all.iter().find(|s| s.id != second).unwrap().id;
+        (first, second)
+    });
+    cx.update(|_, cx| cx.defer(windows::saved_changed));
+    cx.run_until_parked();
+    let home = cx.read(|cx| window.read(cx).unwrap().home().clone());
+    let sign_in = |cx: &mut VisualTestContext| {
+        until(cx, "the password is asked for", |cx| {
+            cx.debug_bounds("saved-password").is_some()
+        });
+        home.update(cx, |home, cx| home.type_password("sqz", cx));
+        cx.run_until_parked();
+        click("connect-saved", cx);
+    };
+    let go = |id: i64, then: Then, cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            cx.defer(move |cx| windows::open_saved(id, then, windows::Place::Here, cx));
+        });
+        cx.run_until_parked();
+        until(cx, "why it waits", |cx| {
+            home.read_with(cx, |h, _| h.in_use())
+        });
+        cx.executor().advance_clock(windows::PATIENCE);
+    };
+    let holds = |cx: &VisualTestContext| cx.read(|cx| window.read(cx).unwrap().saved());
+
+    sign_in(cx);
+    until(cx, "the first", |cx| holds(cx) == Some(first));
+    let before = shell(window, cx).unwrap();
+    until(cx, "its tabs", |cx| {
+        before.read_with(cx, |s, _| {
+            matches!(s.keeping, crate::shell::left_off::Keeping::On { .. })
+        })
+    });
+    before.update_in(cx, |s, window, cx| {
+        s.new_tab("SELECT 1 AS here", window, cx);
+    });
+
+    // Its password is asked for over the workspace, which stays: esc.
+    go(second, carried(), cx);
+    until(cx, "the password is asked for", |cx| {
+        cx.debug_bounds("saved-password").is_some()
+    });
+    assert_eq!(holds(cx), Some(first));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("saved-password").is_none(), "gone back");
+    assert_eq!(shell(window, cx).as_ref(), Some(&before));
+
+    go(second, carried(), cx);
+    sign_in(cx);
+    until(cx, "the second", |cx| holds(cx) == Some(second));
+    assert_eq!(cx.windows().len(), 1, "the same window");
+    let there = shell(window, cx).unwrap();
+    until(cx, "what it was opened for", |cx| {
+        there.read_with(cx, |s, cx| {
+            s.active_tab()
+                .is_some_and(|tab| tab.editor.read(cx).text() == "SELECT 7")
+        })
+    });
+
+    // A transaction is asked about before anything goes.
+    super::closing::begin(&there, cx);
+    go(first, Then::AsLeft, cx);
+    sign_in(cx);
+    until(cx, "it to ask", |cx| cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert_eq!(shell(window, cx).as_ref(), Some(&there), "it stays");
+    assert!(cx.debug_bounds("saved-password").is_none(), "and is shown");
+    go(first, Then::AsLeft, cx);
+    sign_in(cx);
+    until(cx, "it to ask", |cx| cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Roll Back and Go");
+    until(cx, "the first again", |cx| holds(cx) == Some(first));
+    let back = shell(window, cx).unwrap();
+    until(cx, "its SQL, as it was left", |cx| {
+        back.read_with(cx, |s, cx| {
+            s.tabs
+                .iter()
+                .any(|tab| tab.editor.read(cx).text() == "SELECT 1 AS here")
+        })
+    });
+
+    // Another window, only because it is asked for.
+    cx.update(|_, cx| {
+        cx.defer(move |cx| {
+            windows::open_saved(second, Then::AsLeft, windows::Place::New, cx);
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 2);
+    assert_eq!(holds(cx), Some(first));
+}
+
+/// The next environment and back leaves one tab with the SQL, not two.
+#[gpui::test]
+fn sql_carried_back_is_the_tab_it_came_from(cx: &TestAppContext) {
+    let sent = Then::Write {
+        sql: "SELECT 7".into(),
+        from: Some("staging".into()),
+    };
+    let (window, cx) = opening(target().port, false, sent, cx);
+    cx.update(|_, cx| {
+        let left = sequelizer_store::LeftOff {
+            active: 0,
+            tabs: vec![sequelizer_store::KeptTab::Query(
+                sequelizer_store::KeptQuery {
+                    sql: "SELECT 7".into(),
+                    ..sequelizer_store::KeptQuery::default()
+                },
+            )],
+        };
+        let keeping = cx.global::<Local>().ask(move |store| {
+            let id = store.connections()?.first().map_or(0, |s| s.id);
+            store.keep_tabs(id, &left)
+        });
+        crate::db::server_tests::wait(keeping).unwrap().unwrap();
+    });
+    let home = cx.read(|cx| window.read(cx).unwrap().home().clone());
+    until(cx, "the password is asked for", |cx| {
+        cx.debug_bounds("saved-password").is_some()
+    });
+    home.update(cx, |home, cx| home.type_password("sqz", cx));
+    cx.run_until_parked();
+    click("connect-saved", cx);
+    until(cx, "its window", |cx| shell(window, cx).is_some());
+    let shell = shell(window, cx).unwrap();
+    until(cx, "its tabs", |cx| {
+        shell.read_with(cx, |s, _| {
+            matches!(s.keeping, crate::shell::left_off::Keeping::On { .. })
+        })
+    });
+    shell.read_with(cx, |s, cx| {
+        let same = |tab: &&crate::shell::QueryTab| tab.editor.read(cx).text() == "SELECT 7";
+        assert_eq!(s.tabs.iter().filter(same).count(), 1);
+    });
+}

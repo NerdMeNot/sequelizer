@@ -19,6 +19,7 @@ The whole list is in the app: Help › Keyboard Shortcuts. These are the ones wo
 | ⌃⇥ and ⌃⇧⇥ | Next and previous tab |
 | ⇧⌘H | All connections |
 | ⌥⌘N | New connection |
+| ⇧⌘N | New window |
 | ⌘, | Settings |
 
 ## Writing SQL

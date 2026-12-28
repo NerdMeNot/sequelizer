@@ -18,7 +18,7 @@ use sequelizer_pg::Tls;
 
 use super::guess::explain;
 use crate::assets::Icon;
-use crate::db::{self, Credentials, Target};
+use crate::db::{self, Credentials, Stopped, Target};
 use crate::io::Io;
 use crate::theme::size::{RADIUS, S1, S2, S4, S6};
 use crate::theme::ty::Type as _;
@@ -38,6 +38,10 @@ pub enum CheckEvent {
     LakeIn(Box<str>),
     /// The files are in this store, and no key was given: ask for one.
     KeyFor(ObjectStore),
+    /// It is this kind of server: connect to it as one.
+    As(Engine),
+    /// The one named isn't there: open this, which nearly always is.
+    Database(&'static str),
 }
 
 /// The store that turned `problem`'s read down for want of a key, as the
@@ -67,6 +71,17 @@ const fn encrypt_instead(problem: ConnectProblem, tls: Tls, may_turn_off: bool) 
     }
 }
 
+/// What a check is shown under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Under {
+    /// A saved connection's card: nothing there changes it.
+    Card,
+    /// The form of one that is saved.
+    Edit,
+    /// The form of a new one.
+    New,
+}
+
 /// How the check ended, once it has.
 #[derive(Debug)]
 enum Outcome {
@@ -80,6 +95,18 @@ enum Outcome {
         /// The schemas that hold a lake, where the one looked in doesn't.
         lakes: Box<[Box<str>]>,
     },
+}
+
+impl Outcome {
+    fn of(error: &db::Error) -> Self {
+        Self::Failed {
+            problem: error.connect_problem(),
+            message: error.to_string().into(),
+            host_key: error.unknown_host_key().cloned(),
+            // The box keeps its own to show.
+            lakes: error.lakes_found().into(),
+        }
+    }
 }
 
 /// Who connects where, for the steps' words.
@@ -304,7 +331,11 @@ pub fn lines(who: &Who, steps: &[Checked], failed: Option<&str>, ended: bool) ->
         .map(|stage| {
             let of = stage.steps(through);
             let taken = || steps.iter().filter(|c| of.contains(&c.step));
-            let took = taken().map(|c| c.took).reduce(|a, b| a + b);
+            // None where it wasn't measured by itself.
+            let took = taken()
+                .map(|c| c.took)
+                .reduce(|a, b| a + b)
+                .filter(|took| !took.is_zero());
             let stopped_here = taken().any(|c| c.level == Level::Failed);
             let last = of
                 .last()
@@ -357,8 +388,10 @@ pub struct Check {
     /// Encryption may be turned off: no cloud's login needs it, and no
     /// certificate was chosen for it.
     may_turn_off: bool,
-    /// What it says to change can be pressed: it is under a form.
-    in_form: bool,
+    /// The database to open instead of one that isn't there.
+    usual: Option<&'static str>,
+    /// Where it is, which says what of it can be pressed.
+    under: Under,
     /// Kept so the check is not dropped; dropping it would stop it.
     _task: Task<()>,
 }
@@ -376,11 +409,7 @@ impl std::fmt::Debug for Check {
 impl Check {
     /// Starts checking at once. Nothing is stored, whatever the password.
     pub fn start(target: Target, credentials: Credentials, cx: &Context<Self>) -> Self {
-        let who = Who::of(&target);
-        let (tls, has_key) = (target.tls, target.keys.is_some());
-        let files = &target.tls_files;
-        let may_turn_off =
-            target.login.is_none() && files.ca.is_none() && files.client_cert.is_none();
+        let check = Self::of(&target);
         let ready = windows::prepared(target, cx);
         let task = cx.spawn(async move |check, cx| {
             let target = ready.await;
@@ -400,13 +429,7 @@ impl Check {
                     version: tested.version.to_string().into(),
                     took: tested.took,
                 },
-                Err(error) => Outcome::Failed {
-                    problem: error.connect_problem(),
-                    message: error.to_string().into(),
-                    host_key: error.unknown_host_key().cloned(),
-                    // The box keeps its own to show.
-                    lakes: error.lakes_found().into(),
-                },
+                Err(error) => Outcome::of(&error),
             };
             check
                 .update(cx, |check, cx| {
@@ -416,24 +439,61 @@ impl Check {
                 .ok();
         });
         Self {
-            who,
+            _task: task,
+            ..check
+        }
+    }
+
+    /// The steps of a connection to `target` that `stopped`: nothing is
+    /// tried again.
+    pub fn stopped(target: &Target, stopped: Stopped) -> Self {
+        let Stopped { mut steps, error } = stopped;
+        let problem = error.connect_problem();
+        // A lake opens in one go: its files come after its catalog.
+        let is_files = matches!(
+            problem,
+            ConnectProblem::FilesRefused | ConnectProblem::FilesUnreachable
+        );
+        if is_files && steps.is_empty() {
+            steps.push(Checked {
+                step: Step::Catalog,
+                level: Level::Ok,
+                detail: Box::default(),
+                error: None,
+                took: Duration::ZERO,
+            });
+        }
+        Self {
+            steps,
+            outcome: Some(Outcome::of(&error)),
+            ..Self::of(target)
+        }
+    }
+
+    /// One to `target`, before anything of it is known.
+    fn of(target: &Target) -> Self {
+        let files = &target.tls_files;
+        Self {
+            who: Who::of(target),
             steps: Vec::new(),
             outcome: None,
-            tls,
-            has_key,
-            may_turn_off,
-            in_form: false,
-            _task: task,
+            tls: target.tls,
+            has_key: target.keys.is_some(),
+            may_turn_off: target.login.is_none()
+                && files.ca.is_none()
+                && files.client_cert.is_none(),
+            usual: target
+                .engine()
+                .usual_database()
+                .filter(|usual| *usual != &*target.database),
+            under: Under::Card,
+            _task: Task::ready(()),
         }
     }
 
     /// Under a form, which can change what it says to.
-    #[must_use]
-    pub fn in_form(self) -> Self {
-        Self {
-            in_form: true,
-            ..self
-        }
+    pub const fn set_in_form(&mut self, is_edit: bool) {
+        self.under = if is_edit { Under::Edit } else { Under::New };
     }
 
     /// What stopped it, once it has stopped.
@@ -510,7 +570,7 @@ impl Check {
     /// Whether what would get past it is a press away here: trying the
     /// same again isn't what to do then.
     pub fn has_instead(&self) -> bool {
-        self.in_form
+        self.under != Under::Card
             && match &self.outcome {
                 Some(Outcome::Failed {
                     problem,
@@ -521,10 +581,26 @@ impl Check {
                     !lakes.is_empty()
                         || host_key.is_some()
                         || self.wants_key().is_some()
-                        || encrypt_instead(*problem, self.tls, self.may_turn_off).is_some()
+                        || (matches!(problem, ConnectProblem::OtherServer(Some(_)))
+                            // A saved connection stays its engine's.
+                            && self.under == Under::New)
+                        || self.another_database().is_some()
+                        || self.encrypt_instead().is_some()
                 }
                 _ => false,
             }
+    }
+
+    /// A database whose address says whether it is encrypted has no setting
+    /// of its own to change.
+    fn encrypt_instead(&self) -> Option<TlsMode> {
+        let problem = self.problem().filter(|_| !self.who.engine.takes_token())?;
+        encrypt_instead(problem, self.tls, self.may_turn_off)
+    }
+
+    fn another_database(&self) -> Option<&'static str> {
+        self.usual
+            .filter(|_| self.problem() == Some(ConnectProblem::NoSuchDatabase))
     }
 
     /// The one change that would get past what stopped it, to press here
@@ -561,7 +637,29 @@ impl Check {
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(CheckEvent::KeyFor(store))));
             return Some(column.child(button));
         }
-        let tls = encrypt_instead(*problem, self.tls, self.may_turn_off)?;
+        if let ConnectProblem::OtherServer(Some(engine)) = *problem {
+            let label = format!("Connect to it as {}", engine.display_name());
+            let button = Button::new("connect-as", label)
+                .kind(Kind::Primary)
+                .small()
+                .render(palette)
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(CheckEvent::As(engine))));
+            return Some(column.child(button));
+        }
+        if let Some(usual) = self.another_database() {
+            let button = Button::new("usual-database", format!("Open {usual} instead"))
+                .kind(Kind::Primary)
+                .small()
+                .render(palette)
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(CheckEvent::Database(usual))));
+            let means = "Nearly every server has it, and the others are listed there.";
+            return Some(
+                column
+                    .child(div().text_color(rgb(palette.muted)).child(means))
+                    .child(button),
+            );
+        }
+        let tls = self.encrypt_instead()?;
         let (label, means) = match tls {
             TlsMode::Off => (
                 "Connect without encryption",
@@ -639,8 +737,10 @@ impl Render for Check {
             }) => {
                 let says_more = match problem {
                     ConnectProblem::NoFile
-                    | ConnectProblem::NoTls
+                    | ConnectProblem::OtherServer(_)
                     | ConnectProblem::VerifyFirst => false,
+                    // Where the address decides, it says how to write it.
+                    ConnectProblem::NoTls => self.who.engine.takes_token(),
                     // The key is shown under it, to be trusted.
                     ConnectProblem::SshHostUnknown | ConnectProblem::SshHostChanged => {
                         host_key.is_none()

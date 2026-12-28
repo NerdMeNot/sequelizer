@@ -12,7 +12,8 @@ The first time Sequelizer opens, it asks for a database.
 Nothing is saved until the database has answered. If it doesn't, Sequelizer says which step failed.
 [Connecting](connecting.md) covers SSH, proxies, clouds and lakes.
 
-Each connection has a window of its own, which opens next time as you left it. ⇧⌘H shows all your connections.
+⇧⌘H shows all your connections. Picking another one opens it in the same window, and each opens as you left it. For a
+second window, press ⇧⌘N, or hold ⌘ as you pick.
 
 ## Find your way round
 

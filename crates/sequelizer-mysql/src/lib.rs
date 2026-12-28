@@ -238,10 +238,20 @@ async fn open(options: &ConnectOptions<'_>, report: Report<'_>) -> Result<(Door,
         is_sure: options.tls == Tls::VerifyFull,
         patience: options.timeout,
     };
-    let opened = match door.enter(stream, report).await {
+    // PostgreSQL waits to be spoken to, as this does.
+    let entering = door
+        .dialer
+        .unless_another(Engine::MySql, door.enter(stream, report));
+    let entered = entering
+        .await
+        .unwrap_or_else(|why| Err(Error::Way(Box::new(why))));
+    let opened = match entered {
         Ok(opened) => opened,
         Err(error) => {
-            let better = door.dialer.knows_why(error.connect_problem()).await;
+            let better = door
+                .dialer
+                .knows_why(error.connect_problem(), Engine::MySql)
+                .await;
             return Err(better.map_or(error, |why| Error::Way(Box::new(why))));
         }
     };

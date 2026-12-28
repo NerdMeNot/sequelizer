@@ -199,7 +199,7 @@ impl Shell {
             QuestionsEvent::Elsewhere(id, saved) => {
                 // Opened once this is drawn.
                 let (saved, then) = (saved.id, Then::See(Pending::Question(*id)));
-                cx.defer(move |cx| windows::open_saved(saved, then, cx));
+                cx.defer(move |cx| windows::open_saved(saved, then, windows::Place::Here, cx));
             }
             QuestionsEvent::Dashboard(id) => self.show_dashboard(*id, window, cx),
             QuestionsEvent::Listed => self.questions_listed(cx),

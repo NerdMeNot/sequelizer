@@ -147,7 +147,7 @@
     return {
       ready, trips, stops: servers[where].stops,
       open: plain ? ['Paste its URL under Paste a URL, and the parts are read from it. Or press Fill it in and type them:', `${e.url}://${user}@${host}:${e.port}/shop`] : ['Press Fill it in, and type:'],
-      groups: [['The database', [['Host', hostSay, host], ['Port', 'Usually this one', String(e.port)], ['Database', 'The one to open', 'shop'], ['User', userSay, user]]],
+      groups: [['The database', [['Host', hostSay, host], ['Port', 'Usually this one', String(e.port)], ['Database', pg ? 'The one to open. Empty opens postgres, and lists the others' : 'The one to open', 'shop'], ['User', userSay, user]]],
         ...(way.length ? [['The way there', way]] : []), ['Signing in', signs], ['Encryption', [encryption]]],
     };
   };

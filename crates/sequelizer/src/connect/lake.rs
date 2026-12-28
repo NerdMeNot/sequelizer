@@ -163,6 +163,10 @@ impl Form {
                 field.set_placeholder(engine.default_port().to_string());
                 cx.notify();
             });
+            self.database.update(cx, |field, cx| {
+                field.set_placeholder(engine.usual_database().unwrap_or_default());
+                cx.notify();
+            });
             self.file_hint(cx);
             self.edited(cx);
         }
@@ -179,7 +183,7 @@ impl Form {
         }
         match self.lake.file(cx) {
             Some(path) if self.is_lake() => sequelizer_engine::lake::name_of(path),
-            _ => self.database.read(cx).text().trim(),
+            _ => self.database_or_usual(cx),
         }
     }
 

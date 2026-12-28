@@ -107,8 +107,8 @@ impl Shell {
         }
     }
 
-    /// Opens (or brings forward) `id`'s window, with this tab's SQL in a
-    /// new tab there, unrun.
+    /// Goes to `id` in this window (or brings its own forward), with this
+    /// tab's SQL in a new tab there, unrun.
     pub(super) fn switch_to(&self, id: i64, cx: &mut Context<Self>) {
         let Some(other) = self.siblings.iter().find(|s| s.id == id) else {
             return;
@@ -123,7 +123,7 @@ impl Shell {
         // Its tab says where the SQL came from.
         let from = self.environment().map(|e| Box::<str>::from(&*e.name));
         let then = sql.map_or(Then::AsLeft, |sql| Then::Write { sql, from });
-        cx.defer(move |cx| windows::open_saved(id, then, cx));
+        cx.defer(move |cx| windows::open_saved(id, then, windows::Place::Here, cx));
         cx.notify();
     }
 

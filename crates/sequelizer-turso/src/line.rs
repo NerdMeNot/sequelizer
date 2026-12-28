@@ -434,6 +434,11 @@ fn lost(error: &reqwest::Error, address: &Address) -> Error {
             ConnectProblem::UnknownHost,
             format!("there is no server called {host}"),
         )
+    } else if why.contains("corrupt message") {
+        (
+            ConnectProblem::NoTls,
+            format!("{host} answers, but not encrypted: start its address with http://"),
+        )
     } else if why.contains("certificate") || why.contains("tls") || why.contains("handshake") {
         (
             ConnectProblem::Tls,

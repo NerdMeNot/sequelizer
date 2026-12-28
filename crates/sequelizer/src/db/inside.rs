@@ -44,7 +44,7 @@ use super::lake::{self, LakeRequest, opened_at};
 use super::mysql;
 use super::storage::SignedIn;
 use super::{
-    Drafted, Error, ImportPlan, Kept, Mention, Named, Read, Request, Rows, Shape, Target,
+    Drafted, Error, ImportPlan, Kept, Mention, Named, Read, Request, Rows, Say, Shape, Target,
     WholeRows, tell,
 };
 
@@ -645,6 +645,7 @@ pub(super) async fn open(
     target: Target,
     read: Read,
     queue: mpsc::Receiver<Request>,
+    mut say: Say,
 ) -> Result<(Opened, watch::Receiver<bool>), Error> {
     let (reply, opened) = oneshot::channel();
     let io = Handle::current();
@@ -669,7 +670,7 @@ pub(super) async fn open(
                 }
                 None if target.lake.is_none() => {
                     let options = read.mysql_options(&target);
-                    let open = MySql::connect(&io, &options, &mut |_| ());
+                    let open = MySql::connect(&io, &options, &mut say);
                     hold(
                         open.map_err(Error::from),
                         reply,

@@ -25,7 +25,7 @@ use super::token::{secret_label, secret_name};
 use super::{Ask, Connections, plainly};
 use crate::ai_switch;
 use crate::assets::Icon;
-use crate::db::{self, Connection, Credentials, Password, Target};
+use crate::db::{self, Connection, Credentials, Password, Stopped, Target};
 use crate::field::TextField;
 use crate::io::Io;
 use crate::local::Local;
@@ -155,6 +155,13 @@ impl Card {
         matches!(self.state, State::Connecting { .. })
     }
 
+    /// The password's field, while it is asked for.
+    pub(super) fn asked_password(&self, cx: &App) -> Option<gpui::FocusHandle> {
+        self.wanted
+            .is_some()
+            .then(|| self.password.read(cx).focus_handle(cx))
+    }
+
     /// Whether it says why the last try failed.
     pub(super) const fn stopped(&self) -> bool {
         matches!(self.state, State::Failed { .. } | State::Problem(_))
@@ -229,7 +236,7 @@ impl Connections {
         if self.open.contains(&saved.id) {
             let id = saved.id;
             let then = std::mem::take(&mut self.card.then);
-            cx.defer(move |cx| windows::open_saved(id, then, cx));
+            cx.defer(move |cx| windows::open_saved(id, then, windows::Place::Here, cx));
             return;
         }
         // The attempt keeps its own copy of the settings.
@@ -251,12 +258,13 @@ impl Connections {
     /// is missing, else the steps where they say more.
     fn card_failed(
         &mut self,
-        (problem, why): (ConnectProblem, String),
-        target: Target,
-        credentials: Credentials,
+        why: String,
+        target: &Target,
+        stopped: Stopped,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let problem = stopped.error.connect_problem();
         let password = matches!(
             problem,
             ConnectProblem::PasswordNeeded | ConnectProblem::PasswordRefused
@@ -269,7 +277,7 @@ impl Connections {
                 | ConnectProblem::TimedOut
                 | ConnectProblem::NoSuchDatabase
         );
-        let steps = (!password && !said).then(|| Self::steps(target, credentials, window, cx));
+        let steps = (!password && !said).then(|| Self::steps(target, stopped, window, cx));
         self.card.state = State::Failed {
             why: why.into(),
             steps,
@@ -307,14 +315,9 @@ impl Connections {
         }
     }
 
-    /// The connection taken again step by step, to say where it stops.
-    fn steps(
-        target: Target,
-        credentials: Credentials,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Steps {
-        let check = cx.new(|cx| Check::start(target, credentials, cx));
+    /// The steps it took, to say where it stopped.
+    fn steps(target: &Target, stopped: Stopped, window: &Window, cx: &mut Context<Self>) -> Steps {
+        let check = cx.new(|_| Check::stopped(target, stopped));
         let events = cx.subscribe_in(&check, window, |page, _, event: &CheckEvent, window, cx| {
             // The rest is only offered under a form.
             let CheckEvent::Trust(key) = event else {
@@ -607,6 +610,8 @@ impl Connections {
         let busy = self.card.connecting();
         let connect = if busy {
             "Cancel"
+        } else if open && self.holds == self.selected {
+            "Go back to it"
         } else if open {
             "Show window"
         } else if matches!(self.card.state, State::Failed { .. }) && self.card.wanted.is_none() {
@@ -903,6 +908,17 @@ impl Connections {
                 .on_click(cx.listener(|page, _, _, cx| {
                     page.card.asking = Asking::Where;
                     cx.notify();
+                }))
+        }))
+        // Beside the connection this window holds, which Connect replaces.
+        .children((self.over && !open).then(|| {
+            Button::new("open-new-window", "Open in a new window")
+                .icon(Icon::Out)
+                .render(palette)
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.defer(move |cx| {
+                        windows::open_saved(id, Then::AsLeft, windows::Place::New, cx);
+                    });
                 }))
         }))
         .child(div().flex_1())
@@ -1314,18 +1330,17 @@ impl Attempt {
         // The target goes to the IO thread; the steps may need it again.
         let going = target.clone();
         let Ok(opening) =
-            cx.update(|_, cx| Connection::open(cx.global::<Io>(), going, credentials()))
+            cx.update(|_, cx| Connection::open_saying(cx.global::<Io>(), going, credentials()))
         else {
             return;
         };
         let connection = match opening.await {
             Ok(connection) => connection,
-            Err(error) => {
-                let problem = error.connect_problem();
-                let why = plainly(problem, &target, &error.to_string());
-                let credentials = credentials();
+            Err(stopped) => {
+                let error = &stopped.error;
+                let why = plainly(error.connect_problem(), &target, &error.to_string());
                 page.update_in(cx, |page, window, cx| {
-                    page.card_failed((problem, why), target, credentials, window, cx);
+                    page.card_failed(why, &target, stopped, window, cx);
                 })
                 // The window closed meanwhile.
                 .ok();

@@ -18,8 +18,8 @@ use crate::local::Local;
 use crate::theme::Palette;
 use crate::theme::size::{HAIR, ICON, ICON_SMALL, RADIUS, S1, S2};
 use crate::theme::ty::Type as _;
-use crate::ui::{backdrop, dot, environment_pill, icon, menu_panel, menu_rule, tip};
-use crate::windows::{self, Then};
+use crate::ui::{backdrop, dot, environment_mark, icon, icon_button, menu_panel, menu_rule, tip};
+use crate::windows::{self, Place, Then};
 
 /// The menu's width.
 const MENU: f32 = 300.;
@@ -73,14 +73,15 @@ impl Shell {
         .detach();
     }
 
-    /// Opens `id`'s workspace in this window, or shows it if it is open.
-    fn go_to_saved(&mut self, id: i64, cx: &mut Context<Self>) {
+    /// Goes to `id` in this window, or in another where the person asked;
+    /// one that has a window is brought forward.
+    fn go_to_saved(&mut self, id: i64, place: Place, cx: &mut Context<Self>) {
         self.places.open = false;
         cx.notify();
         if self.saved.as_ref().is_some_and(|s| s.id == id) {
             return;
         }
-        cx.defer(move |cx| windows::open_saved(id, Then::AsLeft, cx));
+        cx.defer(move |cx| windows::open_saved(id, Then::AsLeft, place, cx));
     }
 
     /// What the window holds: the database's name, its environment, and
@@ -110,10 +111,15 @@ impl Shell {
             })
             .child(div().body().medium().child(name))
             .children(elsewhere.map(|text| div().text_color(rgb(palette.muted)).child(text)))
-            .children(
-                self.environment()
-                    .map(|e| environment_pill(e.name.to_string(), palette.hue(e.hue), palette)),
-            )
+            .children(self.environment().map(|e| {
+                // The one thing that says where a write would land.
+                environment_mark(
+                    e.name.to_string(),
+                    palette.hue(e.hue),
+                    e.is_protected(),
+                    palette,
+                )
+            }))
             .child(icon(Icon::ChevronDown, ICON_SMALL, palette.muted))
             .on_click(cx.listener(|shell, _, _, cx| shell.toggle_places(cx)));
         div()
@@ -264,8 +270,12 @@ fn environment(
     } else {
         ""
     };
+    let group = SharedString::from(format!("place-{id}"));
     div()
         .id(("place", u64::try_from(id).unwrap_or_default()))
+        .debug_selector(move || format!("place-{id}"))
+        // A cheap reference to the text.
+        .group(group.clone())
         .h(px(32.))
         .flex_none()
         // In line with the database's name, past its mark.
@@ -285,6 +295,14 @@ fn environment(
         })
         .child(dot(palette.hue(member.environment.hue), 8.))
         .child(member.environment.name.to_string())
+        .children(member.apart.as_ref().map(|apart| {
+            div()
+                .small()
+                .min_w_0()
+                .truncate()
+                .text_color(rgb(palette.muted))
+                .child(apart.to_string())
+        }))
         .when(member.replica, |row| {
             row.child(
                 div()
@@ -295,5 +313,25 @@ fn environment(
         })
         .child(div().flex_1())
         .child(div().caption().text_color(rgb(palette.muted)).child(said))
-        .on_click(cx.listener(move |shell, _, _, cx| shell.go_to_saved(id, cx)))
+        .when(said.is_empty(), |row| {
+            row.child(
+                icon_button(
+                    ("place-new", u64::try_from(id).unwrap_or_default()),
+                    Icon::Out,
+                    palette.muted,
+                    palette,
+                )
+                .debug_selector(move || format!("place-new-{id}"))
+                .invisible()
+                .group_hover(group, gpui::Styled::visible)
+                .tooltip(tip("Open in a new window", Some("⌘ click")))
+                .on_click(cx.listener(move |shell, _, _, cx| {
+                    cx.stop_propagation();
+                    shell.go_to_saved(id, Place::New, cx);
+                })),
+            )
+        })
+        .on_click(cx.listener(move |shell, event, _, cx| {
+            shell.go_to_saved(id, Place::pressed(event), cx);
+        }))
 }

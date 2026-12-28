@@ -18,6 +18,7 @@ use gpui::{
     ScrollHandle, SharedString, Subscription, Task, WeakEntity, Window, point, px,
 };
 use sequelizer_engine::address::ServerAddress;
+use sequelizer_engine::pasted;
 use sequelizer_engine::storage::StoreKeys;
 use sequelizer_engine::way::Way;
 use sequelizer_engine::{
@@ -390,6 +391,11 @@ fn address_field(engine: Engine, cx: &mut App) -> Entity<TextField> {
     cx.new(|cx| TextField::new("", cx).mono().with_placeholder(hint))
 }
 
+/// The database's field: the one its engine always has stands in it.
+fn database_field(text: &str, engine: Engine, cx: &mut App) -> Entity<TextField> {
+    plain(text, engine.usual_database().unwrap_or_default(), cx)
+}
+
 /// A field for plain text.
 pub(super) fn plain(
     text: &str,
@@ -482,7 +488,7 @@ impl Form {
         let name = plain("", "", cx);
         let host = plain(saved.map_or("", |s| &s.host), "", cx);
         let port = plain(&port, engine.default_port().to_string(), cx);
-        let database = plain(saved.map_or("", |s| &s.database), "", cx);
+        let database = database_field(saved.map_or("", |s| &s.database), engine, cx);
         let user = plain(saved.map_or("", |s| &s.user), "", cx);
         let password = secret(saved.is_some(), cx);
         let way = saved.and_then(|s| s.way.as_ref());
@@ -768,7 +774,6 @@ impl Form {
     fn follow_defaults(&mut self, cx: &mut Context<Self>) {
         self.cloud_sql_follows(cx);
         let host: Box<str> = self.host.read(cx).text().trim().into();
-        let database: Box<str> = self.called(cx).into();
         if !self.chosen.tls {
             self.tls = if guess::on_this_mac(&host) || self.via().encrypts() {
                 TlsMode::Off
@@ -777,8 +782,7 @@ impl Form {
             };
         }
         if !self.chosen.environment
-            && let Some(guess) =
-                guess::environment(&self.environments, &self.names_there(cx), &database)
+            && let Some(guess) = self.environment_there(cx)
             && guess.id != self.environment.id
         {
             // The form's pick, kept apart from the list it came from.
@@ -873,6 +877,27 @@ impl Form {
             || (self.is_edit() && self.engine.is_mysql() && other.is_mysql())
     }
 
+    /// The server is one of `engine`'s, whatever the address said: it says
+    /// so from now on.
+    fn connect_as(&mut self, engine: Engine, cx: &mut Context<Self>) {
+        let url = pasted::bare(self.url.read(cx).text());
+        let said = url
+            .split_once("://")
+            .map(|(_, rest)| format!("{}://{rest}", engine.url_scheme()));
+        if let Some(url) = said {
+            self.url.update(cx, |field, cx| field.set_text(&url, cx));
+        }
+        self.pick_engine(engine, cx);
+    }
+
+    /// The database typed; where none is, the one its engine always has.
+    pub(super) fn database_or_usual<'a>(&self, cx: &'a App) -> &'a str {
+        match self.database.read(cx).text().trim() {
+            "" => self.engine.usual_database().unwrap_or_default(),
+            typed => typed,
+        }
+    }
+
     /// Why what was pasted can't be read.
     pub(super) fn unreadable(&mut self, error: &db::Error) {
         self.url_problem = Some(format!("This can’t be read yet: {error}").into());
@@ -929,21 +954,23 @@ impl Form {
     /// Whether there is something to connect to: where, what and as whom.
     pub(super) fn filled(&self, cx: &App) -> bool {
         let server = self.is_file()
-            || [&self.host, &self.database, &self.user]
-                .into_iter()
-                .all(|field| !field.read(cx).text().trim().is_empty());
+            || (!self.database_or_usual(cx).is_empty()
+                && [&self.host, &self.user]
+                    .into_iter()
+                    .all(|field| !field.read(cx).text().trim().is_empty()));
         server
             && (!self.is_lake() || self.lake_filled(cx))
             && (!self.is_one_place() || !self.file.text(cx).is_empty())
     }
 
-    /// What is still to be filled in, once something has been: a button
-    /// that can't be pressed says why.
+    /// What is still to be filled in: a button that can't be pressed says
+    /// why. Not over an address still to be pasted, whose field says it.
     pub(super) fn wanting(&self, cx: &App) -> Option<Box<str>> {
-        let begun = [&self.url, &self.host, &self.database, &self.user]
-            .into_iter()
-            .chain([&self.file.path, &self.lake.path])
-            .any(|field| !field.read(cx).text().trim().is_empty());
+        let begun = self.tab == Tab::Details
+            || [&self.url, &self.host, &self.database, &self.user]
+                .into_iter()
+                .chain([&self.file.path, &self.lake.path])
+                .any(|field| !field.read(cx).text().trim().is_empty());
         if !begun || self.url_problem.is_some() || self.filled(cx) {
             return None;
         }
@@ -968,7 +995,8 @@ impl Form {
         let (host, database, user) = if self.is_file() {
             (Box::from(""), self.called(cx).into(), Box::from(""))
         } else {
-            (text(&self.host), text(&self.database), text(&self.user))
+            let database = self.database_or_usual(cx).into();
+            (text(&self.host), database, text(&self.user))
         };
         let missing: Vec<&str> = [("host", &host), ("database", &database), ("user", &user)]
             .into_iter()
@@ -976,7 +1004,11 @@ impl Form {
             .map(|(what, _)| what)
             .collect();
         if !missing.is_empty() {
-            return Err(format!("Fill in the {}.", missing.join(", ")).into());
+            let missing = match missing.as_slice() {
+                [most @ .., last] if !most.is_empty() => format!("{} and {last}", most.join(", ")),
+                one => one.concat(),
+            };
+            return Err(format!("Fill in the {missing}.").into());
         }
         let port = if self.is_file() {
             0
@@ -1455,7 +1487,8 @@ impl Form {
         match self.attempt(cx) {
             Ok(attempt) => {
                 let (target, credentials) = (attempt.typed.target(), attempt.credentials());
-                self.check(target, credentials, true, cx);
+                let check = cx.new(|cx| Check::start(target, credentials, cx));
+                self.check(&check, true, cx);
             }
             Err(why) => self.invalid(why, cx),
         }
@@ -1488,16 +1521,11 @@ impl Form {
         })
     }
 
-    /// Step by step, in place: after a connect that failed, or for Test.
-    fn check(
-        &mut self,
-        target: Target,
-        credentials: Credentials,
-        test: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let check = cx.new(|cx| Check::start(target, credentials, cx).in_form());
-        let events = cx.subscribe(&check, |form, _, event: &CheckEvent, cx| {
+    /// Step by step, in place: of a connect that failed, or for Test.
+    fn check(&mut self, check: &Entity<Check>, test: bool, cx: &mut Context<Self>) {
+        let is_edit = self.is_edit();
+        check.update(cx, |check, _| check.set_in_form(is_edit));
+        let events = cx.subscribe(check, |form, _, event: &CheckEvent, cx| {
             let test = matches!(form.state, State::Checked { test: true, .. });
             match event {
                 CheckEvent::Trust(key) => {
@@ -1512,6 +1540,10 @@ impl Form {
                 }
                 CheckEvent::Encrypt(tls) => form.pick_tls(*tls, cx),
                 CheckEvent::LakeIn(schema) => form.lake_in(schema, cx),
+                CheckEvent::As(engine) => form.connect_as(*engine, cx),
+                CheckEvent::Database(name) => form
+                    .database
+                    .update(cx, |field, cx| field.set_text(name, cx)),
                 CheckEvent::KeyFor(store) => {
                     // To be filled in first: nothing to try yet.
                     let field = form.store.ask_for_key(*store).focus_handle(cx);
@@ -1526,11 +1558,12 @@ impl Form {
                 form.connect(cx);
             }
         });
-        let follow = cx.observe(&check, |_, _, cx| {
+        let follow = cx.observe(check, |_, _, cx| {
             cx.notify();
         });
         self.state = State::Checked {
-            check,
+            // A handle is a cheap reference.
+            check: check.clone(),
             test,
             _events: events,
             _follow: follow,
@@ -1616,14 +1649,21 @@ impl Attempt {
     async fn run(self, form: WeakEntity<Form>, cx: &mut AsyncApp) {
         let ready = cx.update(|cx| windows::prepared(self.typed.target(), cx));
         let target = ready.await;
-        // The target goes to the IO thread; the check may need it again.
-        let opening =
-            cx.update(|cx| Connection::open(cx.global::<Io>(), target.clone(), self.credentials()));
-        let Ok(connection) = opening.await else {
-            let credentials = self.credentials();
-            form.update(cx, |form, cx| form.check(target, credentials, false, cx))
+        // The target goes to the IO thread; its steps' words need it too.
+        let opening = cx.update(|cx| {
+            Connection::open_saying(cx.global::<Io>(), target.clone(), self.credentials())
+        });
+        let connection = match opening.await {
+            Ok(connection) => connection,
+            Err(stopped) => {
+                form.update(cx, |form, cx| {
+                    let check = cx.new(|_| Check::stopped(&target, stopped));
+                    form.check(&check, false, cx);
+                })
+                // The form closed first.
                 .ok();
-            return;
+                return;
+            }
         };
         let stale = !self.keeps_ssh_secret() && self.passphrase.is_none();
         let Self {
@@ -1854,6 +1894,32 @@ mod tests {
         });
     }
 
+    /// Past a bastion, `localhost` is the bastion's own, and a production
+    /// there is never taken for this Mac's.
+    #[gpui::test]
+    fn a_bastions_localhost_is_not_this_macs(cx: &mut TestAppContext) {
+        let environments = ["local", "staging", "production"]
+            .iter()
+            .filter_map(|name| Environment::starting(name))
+            .zip(1..)
+            .map(|(environment, id)| Environment { id, ..environment })
+            .collect();
+        let (form, cx) =
+            cx.add_window_view(|_, cx| Form::new(None, environments, Vec::new(), true, cx));
+        form.update(cx, |form, cx| {
+            let address = "postgres://ana@localhost/shop";
+            form.url.update(cx, |url, cx| url.set_text(address, cx));
+            form.url_typed(cx);
+            assert_eq!(&*form.environment.name, "local");
+            form.go_via(Via::Bastion, cx);
+            assert_eq!(&*form.environment.name, "staging");
+            form.bastion
+                .update(cx, |field, cx| field.set_text("gate.prod.example", cx));
+            form.edited(cx);
+            assert_eq!(&*form.environment.name, "production");
+        });
+    }
+
     #[gpui::test]
     fn a_proxys_password_is_never_the_bastions(cx: &mut TestAppContext) {
         let (form, cx) =
@@ -2001,6 +2067,57 @@ mod tests {
             form.user.update(cx, |user, cx| user.set_text("ada", cx));
             assert_eq!(form.wanting(cx), None);
             assert_eq!(form.left_out, user, "it stays where it is typed");
+        });
+    }
+
+    /// Nobody has to know what a database is called to see a server's.
+    #[gpui::test]
+    fn a_form_says_what_it_waits_for_and_opens_the_usual_database(cx: &mut TestAppContext) {
+        let (form, cx) =
+            cx.add_window_view(|_, cx| Form::new(None, Vec::new(), Vec::new(), true, cx));
+        form.update(cx, |form, cx| {
+            form.tab = Tab::Details;
+            let wanting = |form: &Form, cx: &App| form.wanting(cx);
+            assert_eq!(
+                wanting(form, cx).as_deref(),
+                Some("Fill in the host and user.")
+            );
+            form.host.update(cx, |f, cx| f.set_text("db.example", cx));
+            form.user.update(cx, |f, cx| f.set_text("ada", cx));
+            assert_eq!(wanting(form, cx), None);
+            assert_eq!(&*form.typed(cx).ok().unwrap().database, "postgres");
+            // MySQL has none that everyone may open.
+            form.pick_engine(Engine::MySql, cx);
+            assert_eq!(wanting(form, cx).as_deref(), Some("Fill in the database."));
+        });
+    }
+
+    #[gpui::test]
+    fn what_a_terminal_is_told_fills_the_form(cx: &mut TestAppContext) {
+        let (form, cx) =
+            cx.add_window_view(|_, cx| Form::new(None, Vec::new(), Vec::new(), true, cx));
+        form.update(cx, |form, cx| {
+            for (pasted, engine, database) in [
+                ("psql -h db.example -U ada shop", Engine::Postgres, "shop"),
+                ("mysql -h db.example -u ada -p shop", Engine::MySql, "shop"),
+                (
+                    "export DATABASE_URL=\"postgresql://ada@db.example/mysql?schema=public\"",
+                    Engine::Postgres,
+                    "mysql",
+                ),
+            ] {
+                form.url.update(cx, |url, cx| url.set_text(pasted, cx));
+                form.url_typed(cx);
+                assert_eq!(form.url_problem, None, "{pasted}");
+                let typed = form.typed(cx).ok().unwrap();
+                assert_eq!((typed.engine, &*typed.database), (engine, database));
+                assert_eq!((&*typed.host, &*typed.user), ("db.example", "ada"));
+            }
+            // The server was another kind: so is the address from now on.
+            form.connect_as(Engine::MariaDb, cx);
+            form.url_typed(cx);
+            assert_eq!(form.engine, Engine::MariaDb);
+            assert_eq!(&*form.typed(cx).ok().unwrap().database, "mysql");
         });
     }
 

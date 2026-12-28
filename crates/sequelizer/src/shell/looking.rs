@@ -91,7 +91,9 @@ impl Shell {
                     self.show_tab(active, window, cx);
                 } else {
                     let id = *id;
-                    cx.defer(move |cx| windows::open_saved(id, Then::AsLeft, cx));
+                    cx.defer(move |cx| {
+                        windows::open_saved(id, Then::AsLeft, windows::Place::Here, cx);
+                    });
                 }
             }
             FinderEvent::GoToTab { window: at, number } => {
@@ -107,7 +109,9 @@ impl Shell {
                 // The other window keeps its own copy of the name.
                 let table = Pending::Table((schema.clone(), name.clone()));
                 let id = *id;
-                cx.defer(move |cx| windows::open_saved(id, Then::See(table), cx));
+                cx.defer(move |cx| {
+                    windows::open_saved(id, Then::See(table), windows::Place::Here, cx);
+                });
             }
             FinderEvent::Command(index) => {
                 let active = self.active;

@@ -2,6 +2,10 @@
 
 ⌥⌘N starts a new connection from anywhere.
 
+Paste what you have: a URL, the `DATABASE_URL=…` line it is in, a `jdbc:` address, or the `psql` or `mysql` command you
+use in a terminal. Settings in it meant for another program are left out. For PostgreSQL you can leave the database
+empty: Sequelizer opens `postgres`, and lists the others there.
+
 ## Which databases
 
 | Database | Versions | What you give it |
@@ -57,12 +61,16 @@ To keep the same database's staging and production together, see [Environments](
 ## When it won't connect
 
 Sequelizer connects a step at a time (the bastion, the server, encryption, signing in) and shows the one that
-failed, with what the server said.
+failed, with what the server said. It tries once, so a wrong password is never sent twice.
 
 ![A connection that stopped at its first step, and why](../website/img/win-failed.webp)
 
 | What you see | What to look at |
 |---|---|
+| It is another kind of server | Press **Connect to it as…**: it is MySQL, say, and PostgreSQL was picked |
+| That database doesn't exist | Check its name, or press **Open postgres instead** and pick from the ones there |
+| It said nothing | The port: another program may be on it |
+| A program isn't installed | Install it with the command shown |
 | The server can't be reached | The host and port, a VPN, or whether it needs one of the ways above |
 | Encryption fails | Press what it offers, or add your company's authority under **Certificates…** |
 | There's no lake there | Press the schema it found. If it found none, check the catalog's database |

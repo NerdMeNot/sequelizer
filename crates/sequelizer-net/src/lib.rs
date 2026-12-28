@@ -10,6 +10,7 @@ pub mod proxy;
 pub mod rds;
 pub mod ssh;
 pub mod tls;
+mod who;
 
 use std::fmt::Display;
 use std::io;

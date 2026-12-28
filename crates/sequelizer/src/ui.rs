@@ -258,6 +258,23 @@ pub fn environment_pill(name: impl Into<SharedString>, hue: u32, palette: &Palet
         .child(name.into())
 }
 
+/// [`environment_pill`] in a window's bar, now that one window goes from
+/// one environment to another: a protected one is filled with its colour.
+pub fn environment_mark(
+    name: impl Into<SharedString>,
+    hue: u32,
+    protected: bool,
+    palette: &Palette,
+) -> Div {
+    if protected {
+        environment_pill(name, hue, palette)
+            .bg(rgb(hue))
+            .text_color(rgb(palette.work))
+    } else {
+        environment_pill(name, hue, palette)
+    }
+}
+
 /// A coloured dot: a state at a glance, always beside words saying it.
 pub fn dot(color: u32, size: f32) -> Div {
     div()

@@ -1,9 +1,11 @@
 //! The app's windows (`frame`). Each holds one database connection
 //! completely, as an IDE's window holds one project; a window holding none
-//! is Connections, where they are made and kept. Opening a saved
-//! connection that already has a window brings that window forward;
-//! otherwise a Connections window connects to it and becomes its window
-//! once the server answers. Settings comes over the window in front.
+//! is Connections, where they are made and kept. Going to another
+//! connection happens in the window it was asked from, which keeps what it
+//! holds until the new server answers; one that already has a window is
+//! brought forward instead. Another window opens only when it is asked for
+//! (the person decided, 2026-12-28). Settings and Connections come over
+//! the window in front.
 //!
 //! The windows' handles are app state, changed only from the UI thread
 //! through `cx.update_global`; each drops out when GPUI says it closed.
@@ -12,8 +14,8 @@ use std::future::Future;
 use std::sync::Arc;
 
 use gpui::{
-    App, AppContext, BorrowAppContext as _, Bounds, Context, Entity, Size, TitlebarOptions, Window,
-    WindowBounds, WindowHandle, WindowKind, WindowOptions, point, px, size,
+    App, AppContext, BorrowAppContext as _, Bounds, Context, Entity, Pixels, Size, TitlebarOptions,
+    Window, WindowBounds, WindowHandle, WindowKind, WindowOptions, point, px, size,
 };
 use sequelizer_engine::way::Way;
 use sequelizer_store::{PasswordFrom, SavedConnection};
@@ -122,14 +124,22 @@ impl gpui::Global for Windows {}
 /// rail, list, editor and results no longer fit.
 const WINDOW: (f32, f32) = (1440., 900.);
 const WINDOW_MIN: (f32, f32) = (900., 560.);
+/// How far another window is from the one in front.
+const CASCADE: f32 = 28.;
+/// How long going to another connection leaves what the window shows in
+/// place: most servers answer sooner, and the change is one frame.
+pub const PATIENCE: std::time::Duration = std::time::Duration::from_millis(300);
 
-fn options(title: &str, (width, height): (f32, f32), min: (f32, f32), cx: &App) -> WindowOptions {
+fn options(
+    title: &str,
+    (width, height): (f32, f32),
+    min: (f32, f32),
+    beside: Option<Bounds<Pixels>>,
+    cx: &App,
+) -> WindowOptions {
+    let bounds = beside.unwrap_or_else(|| Bounds::centered(None, size(px(width), px(height)), cx));
     WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-            None,
-            size(px(width), px(height)),
-            cx,
-        ))),
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions {
             // The title is the system's (the Window menu, Mission Control);
             // the bar itself is drawn by the view.
@@ -305,8 +315,21 @@ fn find(cx: &App, which: impl Fn(&Frame, &App) -> bool) -> Option<WindowHandle<F
 /// `open_window_sync` is made public for this by `vendor/PATCHES.md`. A
 /// window that could not open is reported and gives `None`.
 fn new_frame(cx: &mut App) -> Option<WindowHandle<Frame>> {
+    // Beside the one in front, never exactly over it, where it would look
+    // as if nothing opened.
+    let beside = cx.active_window().and_then(|front| {
+        let bounds = front.update(cx, |_, window, _| window.window_bounds());
+        match bounds {
+            Ok(WindowBounds::Windowed(front)) => Some(Bounds::new(
+                front.origin + point(px(CASCADE), px(CASCADE)),
+                front.size,
+            )),
+            // Filling the screen, or closing.
+            _ => None,
+        }
+    });
     let opened = cx.open_window_sync(
-        options("Sequelizer", WINDOW, WINDOW_MIN, cx),
+        options("Sequelizer", WINDOW, WINDOW_MIN, beside, cx),
         |window, cx| {
             time_first_frame(window, cx);
             cx.new(|cx| Frame::new(window, cx))
@@ -325,17 +348,25 @@ fn new_frame(cx: &mut App) -> Option<WindowHandle<Frame>> {
     }
 }
 
-/// The Home window, opened now if none is open.
-fn home(cx: &mut App) -> Option<WindowHandle<Frame>> {
-    find(cx, |frame, _| frame.is_home()).or_else(|| new_frame(cx))
-}
-
-/// The window in front, if it is one of ours; else Home.
+/// The window in front, if it is one of ours; else the one opened last,
+/// as when the app itself isn't in front; else a new one.
 fn front(cx: &mut App) -> Option<WindowHandle<Frame>> {
     let front = cx.active_window().and_then(|w| w.downcast::<Frame>());
     front
         .filter(|f| frames(cx).contains(f))
-        .or_else(|| home(cx))
+        .or_else(|| frames(cx).last().copied())
+        .or_else(|| new_frame(cx))
+}
+
+/// New Window (⇧⌘N): Connections, in a window of its own.
+pub fn new_window(cx: &mut App) {
+    cx.defer(|cx| {
+        if let Some(handle) = new_frame(cx) {
+            in_frame(handle, cx, |frame, window, cx| {
+                frame.show_home(Ask::List, window, cx);
+            });
+        }
+    });
 }
 
 /// Acts on `handle`'s frame and brings its window forward. `None` when the
@@ -546,7 +577,7 @@ pub fn settings_at(page: Page, cx: &mut App) -> Option<InWindow<Settings>> {
     .map(|view| InWindow { frame, view })
 }
 
-/// Home, in its window, asked to show `ask`.
+/// Connections over the window in front, asked to show `ask`.
 pub fn show_launcher(ask: Ask, cx: &mut App) {
     cx.defer(move |cx| launch(ask, cx));
 }
@@ -554,7 +585,7 @@ pub fn show_launcher(ask: Ask, cx: &mut App) {
 /// [`show_launcher`] at once: as the app starts, when no window is in the
 /// middle of anything and what follows needs one to be there.
 pub fn launch(ask: Ask, cx: &mut App) {
-    if let Some(handle) = home(cx) {
+    if let Some(handle) = front(cx) {
         in_frame(handle, cx, |frame, window, cx| {
             frame.show_home(ask, window, cx);
         });
@@ -562,10 +593,8 @@ pub fn launch(ask: Ask, cx: &mut App) {
 }
 
 /// The workspace for `opening`: the window its saved connection already
-/// has, brought forward; else the Connections window `at` it was opened
-/// from, which becomes it; else a window of its own. Any other
-/// Connections window left idle by it closes (one in the middle of
-/// something stays).
+/// has, brought forward; else the window `at` it was opened from, which
+/// lets go of what it held; else a window of its own.
 pub fn open_work(
     opening: Opening,
     at: Option<WindowHandle<Frame>>,
@@ -573,56 +602,83 @@ pub fn open_work(
 ) -> Option<InWindow<Shell>> {
     let saved = opening.saved_id();
     let existing = saved.and_then(|id| find(cx, |frame, _| frame.saved() == Some(id)));
-    let here = at.filter(|at| at.read(cx).is_ok_and(Frame::is_home));
-    let (frame, fresh) = match (existing, here) {
-        (Some(frame), _) => (frame, false),
-        (None, Some(frame)) => (frame, true),
-        (None, None) => (new_frame(cx)?, true),
+    let frame = match existing.or(at) {
+        Some(frame) => frame,
+        None => new_frame(cx)?,
     };
     let act = |frame: &mut Frame, window: &mut Window, cx: &mut Context<Frame>| {
         frame.open_work(opening, window, cx)
     };
-    let view = if here == Some(frame) {
-        // It is where the person pressed Connect, a while ago by now:
-        // whatever they have gone to meanwhile stays in front.
+    let view = if at == Some(frame) {
+        // It is where the person asked, a while ago by now: whatever they
+        // have gone to meanwhile stays in front.
         frame.update(cx, act).ok()?
     } else {
         in_frame(frame, cx, act)?
     };
-    if fresh {
-        let idle: Vec<_> = frames(cx)
-            .into_iter()
-            .filter(|f| *f != frame)
-            .filter(|f| {
-                f.read(cx)
-                    .is_ok_and(|home| home.is_home() && !home.in_use(cx))
-            })
-            .collect();
-        cx.defer(move |cx| {
-            for handle in idle {
-                handle
-                    .update(cx, |_, window, _| window.remove_window())
-                    // Already closed: nothing to do.
-                    .ok();
-            }
-        });
-    }
     Some(InWindow { frame, view })
 }
 
-/// [`open_work`], from the Connections window `at`, with `then` shown in
-/// it.
+/// [`open_work`], from the window `at`, with `then` shown in it. Where that
+/// would lose something the window holds, it asks first, and stays as it is
+/// if the person does.
 pub fn open_from(at: Option<WindowHandle<Frame>>, opening: Opening, then: Then, cx: &mut App) {
+    let id = opening.saved_id();
+    let has_window = id.is_some_and(|id| find(cx, |frame, _| frame.saved() == Some(id)).is_some());
+    let asked = at.filter(|_| !has_window).and_then(|at| {
+        // A window closing meanwhile has nothing to lose.
+        at.update(cx, |frame, window, cx| frame.ask_to_switch(window, cx))
+            .ok()?
+            .map(|agrees| (at, agrees))
+    });
+    let Some((frame, agrees)) = asked else {
+        open_now(at, opening, then, cx);
+        return;
+    };
+    cx.spawn(async move |cx| {
+        let goes = agrees.await;
+        cx.update(|cx| {
+            if goes {
+                open_now(at, opening, then, cx);
+            } else {
+                in_frame(frame, cx, Frame::show_work);
+            }
+        });
+    })
+    .detach();
+}
+
+fn open_now(at: Option<WindowHandle<Frame>>, opening: Opening, then: Then, cx: &mut App) {
     if let Some(shell) = open_work(opening, at, cx) {
         then.show(&shell, cx);
     }
 }
 
+/// Which window a connection opens in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    /// The one it is asked from.
+    Here,
+    /// Another, as the person asked.
+    New,
+}
+
+impl Place {
+    /// ⌘ held as something is pressed asks for another window.
+    pub fn pressed(event: &gpui::ClickEvent) -> Self {
+        if event.modifiers().platform {
+            Self::New
+        } else {
+            Self::Here
+        }
+    }
+}
+
 /// Opens saved connection `id` with `then` shown: its window brought
-/// forward if it has one. Else it is connected to in a Connections
-/// window, which becomes its workspace only once the server answers, and
-/// says why in plain words if it doesn't.
-pub fn open_saved(id: i64, then: Then, cx: &mut App) {
+/// forward if it has one. Else it is connected to from the window `place`
+/// says, which holds it only once the server answers, and says why in
+/// plain words if it doesn't.
+pub fn open_saved(id: i64, then: Then, place: Place, cx: &mut App) {
     if let Some(frame) = find(cx, |frame, _| frame.saved() == Some(id)) {
         let view = in_frame(frame, cx, Frame::show_work);
         if let Some(view) = view.flatten() {
@@ -630,11 +686,13 @@ pub fn open_saved(id: i64, then: Then, cx: &mut App) {
         }
         return;
     }
-    // One in the middle of something else is left to it.
-    let free = find(cx, |frame, cx| frame.is_home() && !frame.busy(cx));
-    if let Some(handle) = free.or_else(|| new_frame(cx)) {
+    let handle = match place {
+        Place::Here => front(cx),
+        Place::New => new_frame(cx),
+    };
+    if let Some(handle) = handle {
         in_frame(handle, cx, |frame, window, cx| {
-            frame.show_home(Ask::Open(id, then), window, cx);
+            frame.go_to(id, then, window, cx);
         });
     }
 }

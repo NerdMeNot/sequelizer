@@ -197,6 +197,19 @@ impl Drop for Running {
     }
 }
 
+/// How a program that isn't here is installed, with Homebrew.
+fn install(program: &str) -> &'static str {
+    match program {
+        "kubectl" => ": brew install kubectl",
+        "aws" => ": brew install awscli",
+        "session-manager-plugin" => {
+            ", and aws needs it for this: brew install --cask session-manager-plugin"
+        }
+        "cloud-sql-proxy" => ": brew install cloud-sql-proxy",
+        _ => "",
+    }
+}
+
 impl Running {
     /// Where its port is: `localhost` is either to some of them.
     #[must_use]
@@ -245,14 +258,14 @@ impl Running {
         let missing = |what: &str| {
             WayFailure::new(
                 ConnectProblem::HelperMissing,
-                format!("{what} isn’t on this Mac"),
+                format!("{what} isn’t on this Mac{}", install(what)),
             )
         };
         if !is_there(program, &path) {
             return Err(missing(program));
         }
         if matches!(helper, Helper::Ssm { .. }) && !is_there("session-manager-plugin", &path) {
-            return Err(missing("session-manager-plugin, which aws needs for this,"));
+            return Err(missing("session-manager-plugin"));
         }
         let (child, mut lines) = spawn(&job, &path)
             .map_err(|error| failed(format!("{program} didn’t start: {error}")))?;

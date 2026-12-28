@@ -34,6 +34,7 @@ impl Error {
             Self::Way(failure) => failure.problem,
             Self::Refused(_)
             | Self::Unexpected(_)
+            | Self::Address(_)
             | Self::Parameters(_)
             | Self::Password(_)
             | Self::RolledBack

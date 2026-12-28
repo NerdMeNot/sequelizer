@@ -123,6 +123,7 @@ pub struct ImportPlan {
     pub key: Vec<Box<str>>,
 }
 use sequelizer_engine::address::ServerAddress;
+use sequelizer_engine::pasted::{self, Command};
 use sequelizer_engine::result::{Origin, Outcome, Page};
 pub use sequelizer_engine::rows::{
     CommonValues, Export, Fields, Member, Part, RowKey, RowValue, RowsPlan, TableQuery, TableRows,
@@ -1265,20 +1266,10 @@ pub fn test(
         // A test never stores: Remember is only tried.
         let credentials = credentials.tried_only();
         // A view that went away stops listening; the test still finishes.
-        let mut say = move |step| {
+        let mut say: Say = Box::new(move |step| {
             steps.send(step).ok();
-        };
-        let started = std::time::Instant::now();
-        let read = Read::of(&target, credentials).await?;
-        if target.login.is_some() {
-            say(Checked {
-                step: Step::Login,
-                level: Level::Ok,
-                detail: Box::default(),
-                error: None,
-                took: started.elapsed(),
-            });
-        }
+        });
+        let read = read_saying(&target, credentials, &mut say).await?;
         if target.has_a_thread() {
             let started = std::time::Instant::now();
             let io = tokio::runtime::Handle::current();
@@ -1301,8 +1292,15 @@ pub fn test(
     })
 }
 
-/// Reads what is typed as an address: a URL, key=value, or an address.
+/// Reads what is typed as an address: a URL, key=value, an address, or the
+/// command that opens it in a terminal.
 pub fn read_address(text: &str) -> Result<ServerAddress, Error> {
+    let whole = match pasted::command(text) {
+        Some(Command::Parts(read)) => return Ok(*read),
+        Some(Command::Address(whole)) => Some(whole),
+        None => None,
+    };
+    let text = pasted::bare(whole.as_deref().unwrap_or(text));
     match sequelizer_mysql::read_url(text) {
         Some(read) => Ok(read?),
         None => Ok(sequelizer_pg::read_address(text)?),
@@ -1696,7 +1694,8 @@ pub(crate) fn options<'a>(
 /// Opens a `Server`, reading or storing the password as `password` says.
 /// Runs on the IO thread; the Keychain is touched on its blocking pool.
 pub(crate) async fn connect(target: &Target, credentials: Credentials) -> Result<Server, Error> {
-    Ok(connect_keeping(target, credentials).await?.0)
+    let mut say: Say = Box::new(|_| ());
+    Ok(connect_keeping(target, credentials, &mut say).await?.0)
 }
 
 /// The secrets a connection signed in with, kept by its task to open more
@@ -1728,11 +1727,35 @@ impl Kept {
 async fn connect_keeping(
     target: &Target,
     credentials: Credentials,
+    say: &mut Say,
 ) -> Result<(Server, Kept), Error> {
-    let mut read = Read::of(target, credentials).await?;
-    let server = Server::connect(&read.options(target)).await?;
+    let mut read = read_saying(target, credentials, say).await?;
+    let server = Server::connect_saying(&read.options(target), say).await?;
     remember_all(std::mem::take(&mut read.remember)).await?;
     Ok((server, read.kept()))
+}
+
+/// Who hears of each step of connecting as it ends.
+type Say = Box<dyn FnMut(Checked) + Send>;
+
+/// What to sign in with, saying so where a cloud gives it.
+async fn read_saying(
+    target: &Target,
+    credentials: Credentials,
+    say: &mut Say,
+) -> Result<Read, Error> {
+    let started = std::time::Instant::now();
+    let read = Read::of(target, credentials).await?;
+    if target.login.is_some() {
+        say(Checked {
+            step: Step::Login,
+            level: Level::Ok,
+            detail: Box::default(),
+            error: None,
+            took: started.elapsed(),
+        });
+    }
+    Ok(read)
 }
 
 /// Stores secrets only after they were accepted: a typo never lands among
@@ -1748,6 +1771,13 @@ fn gone() -> Error {
     Error::here("the connection has closed")
 }
 
+/// A connection that couldn't be made: how far it got, and why no further.
+#[derive(Debug)]
+pub struct Stopped {
+    pub steps: Vec<Checked>,
+    pub error: Error,
+}
+
 impl Connection {
     /// Connects on the IO thread. The returned future can be awaited from
     /// any executor and owns everything it needs.
@@ -1756,18 +1786,49 @@ impl Connection {
         target: Target,
         credentials: Credentials,
     ) -> impl Future<Output = Result<Self, Error>> + use<> {
+        Self::open_with(io, target, credentials, Box::new(|_| ()))
+    }
+
+    /// [`Self::open`], and the steps it took, to say where it stopped: the
+    /// server is never tried a second time to find out, which a login with
+    /// few tries left could not afford.
+    pub fn open_saying(
+        io: &Io,
+        target: Target,
+        credentials: Credentials,
+    ) -> impl Future<Output = Result<Self, Stopped>> + use<> {
+        let (steps, mut taken) = mpsc::unbounded_channel();
+        let say = Box::new(move |step| {
+            // Nobody waits for it any more.
+            steps.send(step).ok();
+        });
+        let opening = Self::open_with(io, target, credentials, say);
+        async move {
+            opening.await.map_err(|error| {
+                let steps = std::iter::from_fn(|| taken.try_recv().ok()).collect();
+                Stopped { steps, error }
+            })
+        }
+    }
+
+    fn open_with(
+        io: &Io,
+        target: Target,
+        credentials: Credentials,
+        mut say: Say,
+    ) -> impl Future<Output = Result<Self, Error>> + use<> {
         let by_cloud = target.login.is_some();
         let task = io.spawn(async move {
             // A few queued requests at most: a view waits for each reply.
             let (requests, queue) = mpsc::channel(8);
             if target.has_a_thread() {
                 let picked = target.engine();
-                let mut read = Read::of(&target, credentials).await?;
+                let mut read = read_saying(&target, credentials, &mut say).await?;
                 let accepted = std::mem::take(&mut read.remember);
                 // The lake's thread has the target; the window keeps the
                 // names it shows.
                 let (database, user) = (target.database.clone(), target.user.clone());
-                let (opened, ended) = inside::open(target, read, queue).await?;
+                let (opened, ended) = inside::open(target, read, queue, say).await?;
                 remember_all(accepted).await?;
                 return Ok(Self {
                     requests,
@@ -1785,7 +1846,7 @@ impl Connection {
                     ended,
                 });
             }
-            let (server, kept) = connect_keeping(&target, credentials).await?;
+            let (server, kept) = connect_keeping(&target, credentials, &mut say).await?;
             let connection = Self {
                 requests,
                 database: target.database,
@@ -3102,7 +3163,10 @@ mod tests {
     use sequelizer_engine::{Route, SshKey};
     use sequelizer_pg::Tls;
 
-    use super::{Password, Target, Way, read_passphrase};
+    use sequelizer_engine::ConnectProblem;
+    use sequelizer_engine::Step;
+
+    use super::{Connection, Credentials, Password, Target, Way, read_passphrase};
 
     fn target(route: Option<Route>) -> Target {
         Target {
@@ -3131,6 +3195,57 @@ mod tests {
             .block_on(read_passphrase(target, passphrase))
             .unwrap()
             .0
+    }
+
+    /// A login has only so many tries before it is locked: saying where a
+    /// connection stopped never costs it a second one.
+    #[test]
+    fn a_connection_that_stops_says_where_after_one_sign_in() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (came, comers) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                came.send(()).unwrap();
+                let mut said = [0; 512];
+                assert!(stream.read(&mut said).unwrap() > 0);
+                // A password, please; then no.
+                stream.write_all(b"R\0\0\0\x08\0\0\0\x03").unwrap();
+                assert!(stream.read(&mut said).unwrap() > 0);
+                let no = b"SFATAL\0C28P01\0Mpassword authentication failed\0\0";
+                let length = u32::try_from(no.len() + 4).unwrap().to_be_bytes();
+                stream.write_all(&[b"E", &length[..], no].concat()).unwrap();
+            }
+        });
+        let target = Target {
+            host: "127.0.0.1".into(),
+            port,
+            tls: Tls::Off,
+            ..target(None)
+        };
+        let credentials = Credentials {
+            password: Password::Given("wrong".into()),
+            passphrase: Password::None,
+            key_file: Password::None,
+            tls_key: Password::None,
+            storage: Password::None,
+        };
+        let io = crate::io::Io::start().unwrap();
+        let opening = Connection::open_saying(&io, target, credentials);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let stopped = runtime.block_on(opening).err().unwrap();
+        assert_eq!(
+            stopped.error.connect_problem(),
+            ConnectProblem::PasswordRefused
+        );
+        let last = stopped.steps.last().unwrap();
+        assert_eq!(last.step, Step::SignIn);
+        assert!(last.error.is_some());
+        assert_eq!(comers.try_iter().count(), 1);
     }
 
     /// The Keychain may ask the person, so a passphrase is read only when a

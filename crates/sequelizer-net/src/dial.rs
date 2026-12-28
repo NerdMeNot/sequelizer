@@ -4,20 +4,22 @@
 
 use std::io;
 use std::net::SocketAddr;
+use std::pin::pin;
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::Duration;
 
 use socket2::{SockRef, TcpKeepalive};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpSocket, TcpStream};
 
-use sequelizer_engine::ConnectProblem;
 use sequelizer_engine::way::ProxyKind;
+use sequelizer_engine::{ConnectProblem, Engine};
 
-use crate::WayFailure;
 use crate::helper::Held;
 use crate::proxy::{self, Login};
 use crate::ssh::Tunnel;
+use crate::{WayFailure, who};
 
 /// Anything a connection can run over.
 pub trait Wire: AsyncRead + AsyncWrite + Unpin + Send + 'static {}
@@ -50,16 +52,43 @@ pub enum Dialer {
 
 impl Dialer {
     /// Why a connection it made ended before the server let anyone in
-    /// (`problem`), where what is on the way knows better.
-    pub async fn knows_why(&self, problem: ConnectProblem) -> Option<WayFailure> {
+    /// (`problem`), where what is on the way knows better, or it is another
+    /// server than the `expected` one that answers.
+    pub async fn knows_why(&self, problem: ConnectProblem, expected: Engine) -> Option<WayFailure> {
         let may = matches!(
             problem,
             ConnectProblem::HungUp | ConnectProblem::Unreachable | ConnectProblem::Tls
         );
-        match self {
+        let told = match self {
             Self::Helper(held) if may => held.complaint().await,
             _ => None,
+        };
+        match told {
+            Some(told) => Some(told),
+            None => who::is_another(self, problem, expected).await,
         }
+    }
+
+    /// `work`, with the server this reaches; or, where it takes a while and
+    /// another than the `expected` one is what answers, that, at once.
+    pub async fn unless_another<T>(
+        &self,
+        expected: Engine,
+        work: impl Future<Output = T>,
+    ) -> Result<T, WayFailure> {
+        let mut work = pin!(work);
+        let mut asking = pin!(async {
+            tokio::time::sleep(who::PATIENCE).await;
+            match who::is_another(self, ConnectProblem::Other, expected).await {
+                Some(failure) => failure,
+                None => std::future::pending().await,
+            }
+        });
+        std::future::poll_fn(|cx| match work.as_mut().poll(cx) {
+            Poll::Ready(done) => Poll::Ready(Ok(done)),
+            Poll::Pending => asking.as_mut().poll(cx).map(Err),
+        })
+        .await
     }
 }
 

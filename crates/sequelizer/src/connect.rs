@@ -16,6 +16,7 @@ use sequelizer_store::{Environment, Group, SavedConnection, Scope};
 
 use crate::assets::Icon;
 use crate::field::{FieldEvent, TextField};
+use crate::frame::PageEvent;
 use crate::local::Local;
 use crate::theme::size::{HAIR, RADIUS, RADIUS_LARGE, S1, S2, S3, S4, TITLE_BAR};
 use crate::theme::ty::Type;
@@ -84,6 +85,12 @@ pub struct Connections {
     form: Option<FormScreen>,
     /// Asked for before the list arrived.
     pending: Option<Ask>,
+    /// It is over the window's connection, whose bar has the way back.
+    over: bool,
+    /// The saved connection that window holds.
+    holds: Option<i64>,
+    /// The form was asked for from there, and goes back there once done.
+    returns: bool,
     /// The shown connection's card: its password, and how connecting went.
     card: saved::Card,
     _password_events: Subscription,
@@ -93,7 +100,10 @@ impl Focusable for Connections {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         match &self.form {
             Some(form) => form.view.read(cx).focus_handle(cx),
-            None => self.focus.clone(),
+            None => self
+                .card
+                .asked_password(cx)
+                .unwrap_or_else(|| self.focus.clone()),
         }
     }
 }
@@ -127,6 +137,9 @@ impl Connections {
             selected: None,
             form: None,
             pending: None,
+            over: false,
+            holds: None,
+            returns: false,
             card: saved::Card::new(password),
             _password_events: password_events,
         };
@@ -233,8 +246,37 @@ impl Connections {
         .detach();
     }
 
+    /// Whether it is over a workspace, as it is drawn next.
+    pub const fn set_over(&mut self, over: bool, holds: Option<i64>) {
+        self.over = over;
+        self.holds = holds;
+    }
+
+    /// Asked for from the window's workspace: `here`, its own connection,
+    /// is the one shown, and a form `returns` there.
+    pub fn come_from(&mut self, here: Option<i64>, returns: bool, cx: &mut Context<Self>) {
+        self.returns = returns;
+        if here.is_some() && self.form.is_none() {
+            self.select(here, cx);
+        }
+    }
+
+    /// Whatever is being connected to is let go: the person went back.
+    pub fn stop_connecting(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.pending, Some(Ask::Open(..))) {
+            self.pending = None;
+        }
+        // Nor does what stopped it wait there for the next try.
+        if self.card.connecting() || self.card.stopped() {
+            self.card.reset(cx);
+            self.load_recent(cx);
+        }
+        cx.notify();
+    }
+
     /// Shows what `ask` names. Before the list has arrived it waits for it.
     pub fn show(&mut self, ask: Ask, window: &mut Window, cx: &mut Context<Self>) {
+        self.returns = false;
         let Some(saved) = &self.saved else {
             self.pending = Some(ask);
             return;
@@ -375,7 +417,12 @@ impl Connections {
 
     fn form_event(&mut self, event: &FormEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
-            FormEvent::Cancelled => self.close_form(window, cx),
+            FormEvent::Cancelled => {
+                self.close_form(window, cx);
+                if std::mem::take(&mut self.returns) {
+                    cx.emit(PageEvent::Done);
+                }
+            }
             FormEvent::Opened {
                 saved,
                 connection,
@@ -509,7 +556,7 @@ impl Render for Connections {
             .bg(rgb(palette.work))
             .text_color(rgb(palette.work_text))
             .body()
-            .child(Self::title_bar(palette, cx))
+            .children((!self.over).then(|| Self::title_bar(palette, cx)))
             .child(body)
     }
 }

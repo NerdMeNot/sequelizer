@@ -25,10 +25,8 @@ fn sections() -> [Section; 7] {
             "Connections and windows",
             vec![
                 ("New connection", Box::new(crate::NewConnection)),
-                (
-                    "All connections, or a new window",
-                    Box::new(crate::ShowConnections),
-                ),
+                ("All connections", Box::new(crate::ShowConnections)),
+                ("New window", Box::new(crate::NewWindow)),
                 ("Settings", Box::new(crate::ShowSettings)),
                 ("Close window", Box::new(crate::CloseWindow)),
                 ("Minimise", Box::new(crate::Minimize)),
@@ -223,10 +221,8 @@ pub fn commands(can: Capabilities) -> Vec<(&'static str, Box<dyn Action>)> {
             Box::new(crate::CycleWindows),
         ),
         ("New connection", Box::new(crate::NewConnection)),
-        (
-            "All connections, or a new window",
-            Box::new(crate::ShowConnections),
-        ),
+        ("All connections", Box::new(crate::ShowConnections)),
+        ("New window", Box::new(crate::NewWindow)),
         ("Settings", Box::new(crate::ShowSettings)),
         ("Keyboard shortcuts", Box::new(crate::ShowShortcuts)),
         ("Licences", Box::new(crate::ShowLicences)),
@@ -324,10 +320,7 @@ fn first() -> Vec<(&'static str, Box<dyn Action>)> {
             "Same query on the next environment",
             Box::new(shell::NextEnvironment),
         ),
-        (
-            "All connections, or a new window",
-            Box::new(crate::ShowConnections),
-        ),
+        ("All connections", Box::new(crate::ShowConnections)),
     ]
 }
 

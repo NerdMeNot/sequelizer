@@ -302,7 +302,9 @@ impl DatabaseView {
                     Button::new(("open-environment", at), "Open")
                         .small()
                         .render(palette)
-                        .on_click(cx.listener(move |_, _, _, cx| Self::open(id, cx)))
+                        .on_click(cx.listener(move |_, event, _, cx| {
+                            Self::open(id, windows::Place::pressed(event), cx);
+                        }))
                         .into_any_element()
                 }))
         });
@@ -315,9 +317,9 @@ impl DatabaseView {
             .children(rows)
     }
 
-    /// Opens (or brings forward) member `id`'s window.
-    fn open(id: i64, cx: &mut Context<Self>) {
-        cx.defer(move |cx| windows::open_saved(id, Then::AsLeft, cx));
+    /// Goes to member `id`, or brings its window forward.
+    fn open(id: i64, place: windows::Place, cx: &mut Context<Self>) {
+        cx.defer(move |cx| windows::open_saved(id, Then::AsLeft, place, cx));
     }
 
     fn drift_card(ready: &Ready, palette: &Palette, cx: &Context<Self>) -> Div {

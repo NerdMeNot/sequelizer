@@ -94,6 +94,9 @@ pub enum Error {
     Refused(#[from] Refused),
     #[error("the server sent {0}, which this build cannot read")]
     Unexpected(Box<str>),
+    /// What was typed or pasted isn't an address, and why.
+    #[error("{0}")]
+    Address(Box<str>),
     /// COMMIT, of a transaction in which a statement had failed.
     #[error(
         "nothing was committed: a statement had failed in this transaction, so the server rolled all of it back"
@@ -448,7 +451,12 @@ impl fmt::Debug for Server {
 impl Server {
     /// Connects, then refuses a server older than Sequelizer supports.
     pub async fn connect(options: &ConnectOptions<'_>) -> Result<Self> {
-        let opened = connect::open(options, &mut |_| {}).await?;
+        Self::connect_saying(options, &mut |_| {}).await
+    }
+
+    /// [`Self::connect`], saying how each step went.
+    pub async fn connect_saying(options: &ConnectOptions<'_>, report: Report<'_>) -> Result<Self> {
+        let opened = connect::open(options, report).await?;
         Ok(Self {
             client: opened.client,
             tls: options.settled().tls,

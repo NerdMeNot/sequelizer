@@ -55,6 +55,7 @@ pub mod monitor;
 mod object;
 pub mod optimise;
 pub mod overview;
+pub mod pasted;
 pub mod plan;
 pub mod profile;
 pub mod question;
@@ -120,6 +121,16 @@ impl Engine {
     #[must_use]
     pub const fn is_mysql(self) -> bool {
         matches!(self, Self::MySql | Self::MariaDb)
+    }
+
+    /// The database nearly every server of it has, opened where none is
+    /// named: from there the others are a press away.
+    #[must_use]
+    pub const fn usual_database(self) -> Option<&'static str> {
+        match self {
+            Self::Postgres => Some("postgres"),
+            _ => None,
+        }
     }
 
     /// Whether a login that names no database is taken to the one called
@@ -812,6 +823,9 @@ pub enum ConnectProblem {
     TimedOut,
     /// It answered, and closed the connection before a word from the server.
     HungUp,
+    /// Another kind of server than the one meant answers there: this one,
+    /// or none that is known.
+    OtherServer(Option<Engine>),
     /// The secure connection could not be made or the certificate failed.
     Tls,
     /// The server offers no encryption, and it was asked for.

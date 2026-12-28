@@ -165,6 +165,9 @@ fn what_keeps_it_from_opening_is_told_apart() {
     assert_eq!(open(AT, None), ConnectProblem::PasswordNeeded);
     assert_eq!(open(AT, Some("eyJ.x.y")), ConnectProblem::PasswordRefused);
     assert_eq!(open(AT, Some("a\nb")), ConnectProblem::PasswordRefused);
+    // There, but not encrypted, which was asked for.
+    let encrypted = AT.replace("http://", "https://");
+    assert_eq!(open(&encrypted, None), ConnectProblem::NoTls);
     assert_eq!(
         open("http://127.0.0.1:9", None),
         ConnectProblem::Unreachable

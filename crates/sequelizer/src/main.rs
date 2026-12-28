@@ -50,6 +50,7 @@ actions!(
         ShowAll,
         NewConnection,
         ShowConnections,
+        NewWindow,
         CloseWindow,
         Minimize,
         Zoom,
@@ -385,6 +386,7 @@ fn bind_app(cx: &mut App) {
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
     cx.on_action(|_: &NewConnection, cx| launch(Ask::New(None), cx));
     cx.on_action(|_: &ShowConnections, cx| launch(Ask::List, cx));
+    cx.on_action(|_: &NewWindow, cx| windows::new_window(cx));
     cx.on_action(|_: &CloseWindow, cx| windows::close_front(cx));
     cx.on_action(|_: &Minimize, cx| with_window(cx, |window| window.minimize_window()));
     cx.on_action(|_: &Zoom, cx| with_window(cx, |window| window.zoom_window()));
@@ -405,7 +407,7 @@ fn bind_app(cx: &mut App) {
         KeyBinding::new("cmd-.", Cancel, None),
         KeyBinding::new("cmd-alt-n", NewConnection, None),
         KeyBinding::new("cmd-shift-h", ShowConnections, None),
-        KeyBinding::new("cmd-shift-n", ShowConnections, None),
+        KeyBinding::new("cmd-shift-n", NewWindow, None),
         KeyBinding::new("cmd-shift-w", CloseWindow, None),
         KeyBinding::new("cmd-m", Minimize, None),
         KeyBinding::new("cmd-`", CycleWindows, None),
@@ -507,7 +509,7 @@ pub fn menus(open: &[Listed], ai: bool) -> Vec<Menu> {
             name: "File".into(),
             disabled: false,
             items: vec![
-                MenuItem::action("New Window", ShowConnections),
+                MenuItem::action("New Window", NewWindow),
                 MenuItem::action("New Connection…", NewConnection),
                 MenuItem::separator(),
                 MenuItem::action("New Query Tab", shell::NewTab),

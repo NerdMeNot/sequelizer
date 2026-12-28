@@ -192,6 +192,10 @@ impl Form {
 
     pub(super) fn go_via(&mut self, via: Via, cx: &mut Context<Self>) {
         self.picked_via = via;
+        // What it asks for comes under it, which may be out of sight.
+        if via != Via::Direct {
+            self.scroll.scroll_to_bottom();
+        }
         self.edited(cx);
     }
 
@@ -214,10 +218,20 @@ impl Form {
     }
 
     /// The names that say which environment the server is in: its own and,
-    /// in a cluster, the cluster's and the namespace's.
+    /// in a cluster, the cluster's and the namespace's. A loopback address
+    /// past a bastion, a proxy or an instance is that machine's, not this
+    /// Mac's: the bastion's name says more.
     pub(super) fn names_there(&self, cx: &App) -> String {
         let host = told_by(self.server(cx));
-        if self.via() != Via::Kubernetes {
+        let via = self.via();
+        if via == Via::Direct {
+            return host.to_owned();
+        }
+        let host = if guess::on_this_mac(host) { "" } else { host };
+        if via == Via::Bastion {
+            return format!("{host} {}", self.bastion.read(cx).text().trim());
+        }
+        if via != Via::Kubernetes {
             return host.to_owned();
         }
         let text = |field: &Entity<TextField>| typed(field, cx).unwrap_or_default();
@@ -226,6 +240,30 @@ impl Form {
             "{host} {} {}",
             text(&fields.context),
             text(&fields.namespace)
+        )
+    }
+
+    /// Whether the database is this Mac's: a file on it, or a server.
+    pub(super) fn is_here(&self, cx: &App) -> bool {
+        if self.engine.takes_token() {
+            let host = sequelizer_turso::Address::name_in(self.file.text(cx));
+            return guess::on_this_mac(host);
+        }
+        if self.is_one_place() {
+            let file = self.file.text(cx);
+            return !file.is_empty() && !file.contains("://");
+        }
+        self.via() == Via::Direct && guess::on_this_mac(self.server(cx))
+    }
+
+    /// The environment suggested for what is typed.
+    pub(super) fn environment_there(&self, cx: &App) -> Option<&sequelizer_store::Environment> {
+        let names = self.names_there(cx);
+        guess::environment(
+            &self.environments,
+            &names,
+            self.called(cx),
+            self.is_here(cx),
         )
     }
 

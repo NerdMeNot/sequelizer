@@ -10,20 +10,41 @@ use tokio_postgres::config::Host;
 
 use crate::Error;
 
+/// What an address looks like, for one that doesn't.
+const LOOKS: &str =
+    "an address looks like postgres://user@host:5432/database, or db.example.com:5432";
+
+fn unreadable(why: impl Into<Box<str>>) -> Error {
+    Error::Address(why.into())
+}
+
+/// The settings of a URL that say where it goes. Every other is for the
+/// program it was written for (Prisma's `schema`, a pooler's
+/// `pgbouncer`), and changes nothing here.
+const SAYS_WHERE: [&str; 6] = ["user", "password", "dbname", "host", "hostaddr", "port"];
+
 /// Reads `text` as a PostgreSQL connection URL or key=value string.
 pub fn parse_url(text: &str) -> Result<ServerAddress, Error> {
     let (rest, sslmode) = take_sslmode(text.trim());
     let tls = match sslmode {
         None => None,
-        Some("disable") => Some(TlsMode::Off),
+        Some("disable" | "false" | "0") => Some(TlsMode::Off),
         // We never fall back to plain text, so "allow" and "prefer" mean
         // encrypted; the form shows it before anything is saved.
-        Some("allow" | "prefer" | "require") => Some(TlsMode::Require),
+        // Node's `no-verify` is what `require` means here.
+        Some("allow" | "prefer" | "require" | "no-verify" | "true" | "1") => Some(TlsMode::Require),
         Some("verify-ca" | "verify-full") => Some(TlsMode::Verify),
-        Some(other) => return Err(Error::Unexpected(format!("sslmode {other:?}").into())),
+        Some(other) => return Err(unreadable(format!("sslmode {other:?} isn’t known"))),
     };
-    let config = tokio_postgres::Config::from_str(&rest)
-        .map_err(|error| Error::Postgres(Box::new(error)))?;
+    let config = tokio_postgres::Config::from_str(&rest).map_err(|error| {
+        // Its words are for programmers: of them, only what is wrong.
+        let mut causes = std::iter::successors(std::error::Error::source(&error), |e| e.source());
+        if causes.any(|cause| cause.to_string().contains("`port`")) {
+            unreadable("its port isn’t a number from 1 to 65535")
+        } else {
+            unreadable(LOOKS)
+        }
+    })?;
     let host = config.get_hosts().first().and_then(|host| match host {
         Host::Tcp(name) => Some(name.as_str().into()),
         // The folder its socket is in.
@@ -83,13 +104,31 @@ pub fn url_of((host, port): (&str, u16), user: &str, database: &str, tls: TlsMod
 /// `user@host:port/database`, or the folder a socket is in).
 pub fn read_address(text: &str) -> Result<ServerAddress, Error> {
     let text = text.trim();
-    if text.contains("://") || text.contains('=') {
+    if let Some((scheme, rest)) = text.split_once("://") {
+        // What follows a plus is the driver's name, not the server's.
+        let engine = scheme.split('+').next().unwrap_or(scheme);
+        return if ["postgres", "postgresql"]
+            .iter()
+            .any(|ours| engine.eq_ignore_ascii_case(ours))
+        {
+            parse_url(&format!("postgres://{rest}"))
+        } else if scheme.contains('=') {
+            parse_url(text)
+        } else if ["http", "https"].contains(&scheme) {
+            Err(unreadable(
+                "a web address opens a libSQL server or a file on the web: pick Turso or DuckDB first",
+            ))
+        } else {
+            Err(unreadable(format!(
+                "Sequelizer has no database whose address starts with {scheme}://"
+            )))
+        };
+    }
+    if text.contains('=') {
         return parse_url(text);
     }
     if text.is_empty() || text.contains(char::is_whitespace) {
-        return Err(Error::Unexpected(
-            "type a postgres:// URL, host=… dbname=…, or host:port".into(),
-        ));
+        return Err(Error::Address(LOOKS.into()));
     }
     if is_socket(text) {
         return Ok(ServerAddress {
@@ -110,9 +149,7 @@ pub fn read_address(text: &str) -> Result<ServerAddress, Error> {
         Some(bracketed) => match bracketed.split_once(']') {
             Some((host, after)) => (host, after.strip_prefix(':')),
             None => {
-                return Err(Error::Unexpected(
-                    "an IPv6 address needs its closing ]".into(),
-                ));
+                return Err(Error::Address("an IPv6 address needs its closing ]".into()));
             }
         },
         None => match address.rsplit_once(':') {
@@ -121,14 +158,16 @@ pub fn read_address(text: &str) -> Result<ServerAddress, Error> {
         },
     };
     if host.is_empty() {
-        return Err(Error::Unexpected("the address has no host".into()));
+        return Err(Error::Address("it has no host".into()));
     }
     let port = match port {
         Some(port) => Some(
             port.parse::<u16>()
                 .ok()
                 .filter(|port| *port > 0)
-                .ok_or_else(|| Error::Unexpected(format!("port {port:?}").into()))?,
+                .ok_or_else(|| {
+                    Error::Address(format!("port {port:?} isn’t a number from 1 to 65535").into())
+                })?,
         ),
         None => None,
     };
@@ -150,11 +189,18 @@ fn take_sslmode(text: &str) -> (String, Option<&str>) {
         let Some((base, query)) = text.split_once('?') else {
             return (text.to_owned(), None);
         };
-        let (kept, modes): (Vec<&str>, Vec<&str>) = query
+        let mode = query
             .split('&')
-            .filter(|pair| !pair.is_empty())
-            .partition(|pair| !pair.starts_with("sslmode="));
-        let mode = modes.last().and_then(|pair| pair.strip_prefix("sslmode="));
+            .filter_map(|pair| pair.split_once('='))
+            .rfind(|(name, _)| matches!(*name, "sslmode" | "ssl"))
+            .map(|(_, value)| value);
+        let kept: Vec<&str> = query
+            .split('&')
+            .filter(|pair| {
+                pair.split_once('=')
+                    .is_some_and(|(name, _)| SAYS_WHERE.contains(&name))
+            })
+            .collect();
         let rest = if kept.is_empty() {
             base.to_owned()
         } else {
@@ -268,6 +314,53 @@ mod tests {
             read_address("host=h dbname=d").unwrap().host.as_deref(),
             Some("h")
         );
+    }
+
+    /// As Prisma, Supabase, `SQLAlchemy`, Node and Java write them.
+    #[test]
+    fn what_other_programs_add_to_a_url_stops_nothing() {
+        for (text, tls) in [
+            (
+                "postgres://ana:pw@h:6543/shop?schema=public&pgbouncer=true",
+                None,
+            ),
+            ("postgresql+asyncpg://ana:pw@h:6543/shop", None),
+            (
+                "POSTGRESQL://ana:pw@h:6543/shop?sslmode=no-verify",
+                Some(TlsMode::Require),
+            ),
+            (
+                "postgresql://h:6543/shop?user=ana&password=pw&ssl=true",
+                Some(TlsMode::Require),
+            ),
+        ] {
+            let read = read_address(text).unwrap();
+            assert_eq!(
+                (read.host.as_deref(), read.port),
+                (Some("h"), Some(6543)),
+                "{text}"
+            );
+            assert_eq!(read.user.as_deref(), Some("ana"), "{text}");
+            assert_eq!(read.password.as_deref(), Some("pw"), "{text}");
+            assert_eq!(read.database.as_deref(), Some("shop"), "{text}");
+            assert_eq!(read.tls, tls, "{text}");
+        }
+    }
+
+    /// In words for whoever typed it, never the parser's own.
+    #[test]
+    fn why_an_address_cant_be_read_is_said_plainly() {
+        for (text, why) in [
+            ("hello world", "looks like postgres://"),
+            ("postgres://h:notaport/db", "its port isn’t a number"),
+            ("mongodb://h/db", "starts with mongodb://"),
+            ("http://127.0.0.1:8080", "pick Turso"),
+            ("color=red", "looks like postgres://"),
+        ] {
+            let said = read_address(text).unwrap_err().to_string();
+            assert!(said.contains(why), "{text}: {said}");
+            assert!(!said.contains("server sent"), "{said}");
+        }
     }
 
     #[test]

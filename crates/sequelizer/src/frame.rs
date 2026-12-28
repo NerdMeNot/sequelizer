@@ -2,7 +2,8 @@
 //! an IDE's window holds one project, or none: then it is Home, the
 //! welcome window, where connections are made and kept. It shows one page
 //! at a time: Home or the connection's workspace, or Settings, which comes
-//! over whatever was shown and goes back to it with the bar's back button or esc. The connection stays open
+//! over whatever was shown and goes back to it with the bar's back button or
+//! esc. Home comes over a workspace the same way. The connection stays open
 //! while another page is shown; a page not drawn reads nothing.
 //!
 //! Light or dark is the app's (`theme::look`), read as each page draws.
@@ -23,7 +24,7 @@ use crate::theme::size::{RADIUS_LARGE, S3, S4, TITLE_BAR};
 use crate::theme::ty::Type as _;
 use crate::theme::{self, Palette};
 use crate::ui::{Button, Kind, popover_shadow};
-use crate::windows::Opening;
+use crate::windows::{Opening, PATIENCE, Then};
 
 actions!(frame, [GoBack]);
 
@@ -37,6 +38,8 @@ pub fn bind_keys(cx: &mut App) {
 pub enum PageEvent {
     /// The person closed this connection's workspace.
     Leave,
+    /// The person is done with what they came to this page for.
+    Done,
 }
 
 /// What closing asks a workspace about.
@@ -50,6 +53,8 @@ pub enum Closing {
     App,
     /// The database it is on, for another or the same one afresh.
     Database,
+    /// This workspace, for another connection in the same window.
+    Switch,
 }
 
 impl EventEmitter<PageEvent> for Shell {}
@@ -63,13 +68,6 @@ enum Page {
     Settings,
 }
 
-impl Page {
-    /// Whether it comes over another and goes back to it.
-    const fn over(self) -> bool {
-        matches!(self, Self::Settings)
-    }
-}
-
 /// The window's connection's workspace.
 struct Open {
     /// The saved connection it works on; `None` for one opened from a URL
@@ -81,8 +79,6 @@ struct Open {
 
 pub struct Frame {
     page: Page,
-    /// Where a page that came over goes back to.
-    back: Page,
     home: Entity<Connections>,
     /// The connection this window holds; `None` makes it Home.
     work: Option<Open>,
@@ -93,6 +89,7 @@ pub struct Frame {
     /// The Window menu ticks the window in front: made again as it changes.
     _activation: Subscription,
     _look: Subscription,
+    _home: Subscription,
 }
 
 impl Frame {
@@ -110,44 +107,72 @@ impl Frame {
         let look = cx.observe_window_appearance(window, |_, window, cx| {
             theme::follow(window.appearance(), cx);
         });
+        let done = cx.subscribe_in(&home, window, |frame, _, event, window, cx| {
+            if *event == PageEvent::Done {
+                frame.go_back(window, cx);
+            }
+        });
         Self {
             page: Page::Home,
-            back: Page::Home,
             home,
             work: None,
             settings: None,
             focus: cx.focus_handle(),
             _activation: activation,
             _look: look,
+            _home: done,
+        }
+    }
+
+    /// Whether `page` comes over another and goes back to it.
+    const fn over(&self, page: Page) -> bool {
+        match page {
+            Page::Settings => true,
+            Page::Home => self.work.is_some(),
+            Page::Work => false,
         }
     }
 
     /// Connections, asked to show `ask`.
     pub fn show_home(&mut self, ask: Ask, window: &mut Window, cx: &mut Context<Self>) {
-        self.home.update(cx, |home, cx| home.show(ask, window, cx));
+        // A form asked for from the workspace goes back there once done.
+        let returns = self.page == Page::Work && matches!(ask, Ask::New(_) | Ask::Edit(_));
+        let here = self.saved().filter(|_| ask == Ask::List);
+        self.home.update(cx, |home, cx| {
+            home.show(ask, window, cx);
+            home.come_from(here, returns, cx);
+        });
         self.go(Page::Home, window, cx);
+    }
+
+    /// Goes to saved connection `id` in this window, with `then` shown. The
+    /// workspace it holds stays, in view a moment longer, until the server
+    /// answers; Connections says how it goes where that takes longer.
+    pub fn go_to(&mut self, id: i64, then: Then, window: &mut Window, cx: &mut Context<Self>) {
+        self.home
+            .update(cx, |home, cx| home.show(Ask::Open(id, then), window, cx));
+        if self.page != Page::Work {
+            self.go(Page::Home, window, cx);
+            return;
+        }
+        cx.spawn_in(window, async move |frame, cx| {
+            cx.background_executor().timer(PATIENCE).await;
+            frame
+                .update_in(cx, |frame, window, cx| {
+                    let waits = frame.home.read(cx).in_use();
+                    if waits && frame.page == Page::Work && frame.saved() != Some(id) {
+                        frame.go(Page::Home, window, cx);
+                    }
+                })
+                // The window closed meanwhile.
+                .ok();
+        })
+        .detach();
     }
 
     /// The saved connection this window holds, if it holds one.
     pub fn saved(&self) -> Option<i64> {
         self.work.as_ref().and_then(|open| open.saved)
-    }
-
-    /// Whether this is Home: a window holding no connection.
-    pub const fn is_home(&self) -> bool {
-        self.work.is_none()
-    }
-
-    /// Whether Home is in the middle of something (a form, a check) that
-    /// closing it would lose.
-    pub fn busy(&self, cx: &App) -> bool {
-        self.home.read(cx).busy()
-    }
-
-    /// Whether Home shows something the person has yet to read: it is
-    /// busy, or says why a connection couldn't be made.
-    pub fn in_use(&self, cx: &App) -> bool {
-        self.home.read(cx).in_use()
     }
 
     #[cfg(all(test, feature = "server-tests"))]
@@ -168,8 +193,8 @@ impl Frame {
     }
 
     /// The workspace for `opening`, in this window: the one it holds if it
-    /// is the same saved connection, else a new one. Only a Home window is
-    /// given a new connection (`windows::open_work` sees to it).
+    /// is the same saved connection, else a new one, in place of any it
+    /// held (`windows::open_from` asked first).
     pub fn open_work(
         &mut self,
         opening: Opening,
@@ -190,9 +215,14 @@ impl Frame {
             }
             return shell;
         }
+        if let Some(before) = self.work.take() {
+            // Its tabs are written before another window can ask for them.
+            before.shell.update(cx, |shell, cx| shell.keep_last(cx));
+        }
         let shell = cx.new(|cx| Shell::new(opening, window, cx));
         let events = cx.subscribe_in(&shell, window, |frame, _, event, window, cx| match *event {
             PageEvent::Leave => frame.leave(window, cx),
+            PageEvent::Done => {}
         });
         self.work = Some(Open {
             saved,
@@ -228,12 +258,10 @@ impl Frame {
 
     /// Shows `page`, with the keyboard there and the window named for it.
     fn go(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
-        if page.over() && !self.page.over() {
-            self.back = self.page;
-        }
         self.page = page;
         let title = match page {
-            Page::Home | Page::Work => self.holds(cx),
+            Page::Home => SharedString::from("Connections"),
+            Page::Work => self.holds(cx),
             Page::Settings => SharedString::from("Settings"),
         };
         window.set_window_title(&title);
@@ -256,9 +284,14 @@ impl Frame {
 
     /// Back from a page that came over another.
     fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let back = match self.back {
-            Page::Work if self.work.is_none() => Page::Home,
-            back => back,
+        if self.page == Page::Home {
+            // One being connected to would take the window later.
+            self.home.update(cx, Connections::stop_connecting);
+        }
+        let back = if self.work.is_some() {
+            Page::Work
+        } else {
+            Page::Home
         };
         self.go(back, window, cx);
     }
@@ -342,6 +375,18 @@ impl Frame {
         }
     }
 
+    /// Asks before another connection takes this window from the one it
+    /// holds; `None` where nothing would be lost.
+    pub fn ask_to_switch(
+        &self,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<impl Future<Output = bool> + use<>> {
+        self.shell()?.update(cx, |shell, cx| {
+            shell.ask_before(Closing::Switch, window, cx)
+        })
+    }
+
     /// Asks before quitting loses anything in this window; `None` where
     /// nothing would be.
     pub fn ask_to_quit(
@@ -371,15 +416,13 @@ impl Frame {
     /// The bar over a page that came over another: the way back, and the
     /// page's name.
     fn bar(&self, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
-        let back: SharedString = match self.back {
-            Page::Work => self
-                .shell()
-                .map_or_else(|| "Connections".into(), |shell| shell.read(cx).label()),
-            _ => "Connections".into(),
-        };
+        let back: SharedString = self
+            .shell()
+            .map_or_else(|| "Connections".into(), |shell| shell.read(cx).label());
         let title = match self.page {
             Page::Settings => "Settings",
-            Page::Home | Page::Work => "",
+            Page::Home => "Connections",
+            Page::Work => "",
         };
         div()
             .id("frame-bar")
@@ -461,14 +504,18 @@ impl Render for Frame {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Entity handles are cheap references.
         let page: Option<AnyView> = match self.page {
-            Page::Home => Some(self.home.clone().into()),
+            Page::Home => {
+                let (over, holds) = (self.work.is_some(), self.saved());
+                self.home.update(cx, |home, _| home.set_over(over, holds));
+                Some(self.home.clone().into())
+            }
             Page::Work => self.shell().map(|shell| shell.clone().into()),
             Page::Settings => self.settings.clone().map(Into::into),
         };
         let palette = theme::palette(cx);
         let root = div().ui().relative().size_full().flex().flex_col();
         let unkept = Self::unkept(palette, cx);
-        if !self.page.over() {
+        if !self.over(self.page) {
             return root.children(page).children(unkept);
         }
         root.key_context("Over")

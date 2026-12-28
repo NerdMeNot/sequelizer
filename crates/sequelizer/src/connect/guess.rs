@@ -12,11 +12,13 @@ use crate::db::Target;
 
 /// The environment a connection to `database` on `host` is put in: guessed
 /// from its names, the person's first of that kind (the one its names
-/// name, if any); else the first shared one.
+/// name, if any); else, for one that is `here`, on this Mac, the first
+/// personal one, and for any other the first shared one.
 pub fn environment<'a>(
     environments: &'a [Environment],
     host: &str,
     database: &str,
+    here: bool,
 ) -> Option<&'a Environment> {
     let first = |kind: Protection| environments.iter().find(|e| e.protection == kind);
     let named = |kind: Protection| {
@@ -27,6 +29,7 @@ pub fn environment<'a>(
     };
     Protection::guess(host, database)
         .and_then(|kind| named(kind).or_else(|| first(kind)))
+        .or_else(|| first(Protection::Personal).filter(|_| here))
         .or_else(|| first(Protection::Shared))
         .or_else(|| environments.iter().find(|e| !e.is_protected()))
 }
@@ -184,6 +187,9 @@ pub fn plainly(problem: ConnectProblem, target: &Target, message: &str) -> Strin
             _ => {}
         }
     }
+    if let Some(words) = plainly_another(problem, target, &at) {
+        return words;
+    }
     match problem {
         ConnectProblem::UnknownHost => format!(
             "There’s no server called {host} that this Mac can find. Check its name, or whether you need a VPN."
@@ -201,9 +207,6 @@ pub fn plainly(problem: ConnectProblem, target: &Target, message: &str) -> Strin
             ),
             None => format!("Nothing is answering at {at}. Is the database running?"),
         },
-        ConnectProblem::HungUp => format!(
-            "Something at {at} closed the connection before the database said a word. It may be stopped or still starting behind it."
-        ),
         ConnectProblem::TimedOut => format!(
             "{at} didn’t answer in time. A firewall may be in the way, or you may need a VPN."
         ),
@@ -226,6 +229,24 @@ pub fn plainly(problem: ConnectProblem, target: &Target, message: &str) -> Strin
         | ConnectProblem::HelperFailed
         | ConnectProblem::ProxyFailed => message.to_owned(),
         _ => format!("{}.", explain(problem, target.engine()).0),
+    }
+}
+
+/// Why, where what answers at `at` isn't the server meant.
+fn plainly_another(problem: ConnectProblem, target: &Target, at: &str) -> Option<String> {
+    match problem {
+        ConnectProblem::OtherServer(Some(found)) => Some(format!(
+            "{at} is a {} server, and this connection is to {}. Check the port, or make a new connection for it.",
+            found.display_name(),
+            target.engine().display_name()
+        )),
+        ConnectProblem::OtherServer(None) => Some(format!(
+            "Something at {at} takes the connection and says nothing. The port may be another program’s."
+        )),
+        ConnectProblem::HungUp => Some(format!(
+            "Something at {at} closed the connection before the database said a word. It may be stopped or still starting behind it."
+        )),
+        _ => None,
     }
 }
 
@@ -308,8 +329,8 @@ const fn explain_way(problem: ConnectProblem) -> Option<(&'static str, &'static 
             "The proxy answers. Check the database’s host and port as the proxy sees them, that it is the kind of proxy picked, and that its rules allow the port.",
         )),
         ConnectProblem::HelperMissing => Some((
-            "The program that opens the way isn’t here",
-            "Sequelizer looks for it where programs are usually installed. Install it, or reach the database another way.",
+            "a program it needs isn’t installed",
+            "Install it, then try again; or reach the database another way.",
         )),
         ConnectProblem::HelperFailed => Some((
             "The way there failed",
@@ -323,6 +344,37 @@ const fn explain_way(problem: ConnectProblem) -> Option<(&'static str, &'static 
     }
 }
 
+/// The same for a file, a lake and the store its files are in.
+const fn explain_files(problem: ConnectProblem) -> Option<(&'static str, &'static str)> {
+    match problem {
+        ConnectProblem::NoLake => Some((
+            "There’s no lake there yet",
+            "Nothing in that place is a DuckLake. Check the catalog’s database and schema, or make a new lake there.",
+        )),
+        ConnectProblem::HeldElsewhere => Some((
+            "Another program has it open",
+            "A DuckDB file is open in one program at a time. Close it there, then try again. A lake can be listed in PostgreSQL instead, and shared.",
+        )),
+        ConnectProblem::NoFile => Some((
+            "There’s no file there",
+            "Check where it is, or make a new database there.",
+        )),
+        ConnectProblem::NotThatFile => Some((
+            "That file is something else",
+            "It isn’t a database of the engine picked, or it is damaged.",
+        )),
+        ConnectProblem::FilesRefused => Some((
+            "The files wouldn’t open with that key",
+            "The store turned it down. Check the key, its secret and the region, and that it may read what is there.",
+        )),
+        ConnectProblem::FilesUnreachable => Some((
+            "The files in the store couldn’t be reached",
+            "Check the store’s address and region, or that what is there hasn’t moved.",
+        )),
+        _ => None,
+    }
+}
+
 /// What to say about a failed connect: a headline and what to try. The
 /// words hold for every engine.
 pub fn explain(problem: ConnectProblem, engine: Engine) -> (String, &'static str) {
@@ -331,7 +383,7 @@ pub fn explain(problem: ConnectProblem, engine: Engine) -> (String, &'static str
     {
         return (headline.into(), advice);
     }
-    if let Some((headline, advice)) = explain_way(problem) {
+    if let Some((headline, advice)) = explain_way(problem).or_else(|| explain_files(problem)) {
         return (headline.into(), advice);
     }
     match problem {
@@ -346,6 +398,14 @@ pub fn explain(problem: ConnectProblem, engine: Engine) -> (String, &'static str
         ConnectProblem::TimedOut => (
             "No answer from the server".into(),
             "Usually a firewall or security group between this Mac and the server; the server itself never saw the attempt.",
+        ),
+        ConnectProblem::OtherServer(Some(found)) => (
+            format!("This is a {} server", found.display_name()),
+            "It answers at this address, and it isn’t the kind picked.",
+        ),
+        ConnectProblem::OtherServer(None) => (
+            "It said nothing".into(),
+            "Something takes connections there, and doesn’t answer as a database does. The port may be another program’s, or the server too busy.",
         ),
         ConnectProblem::HungUp => (
             "It closed the connection".into(),
@@ -386,30 +446,6 @@ pub fn explain(problem: ConnectProblem, engine: Engine) -> (String, &'static str
         ConnectProblem::NotAllowed => (
             "The server doesn’t let this login in".into(),
             "Its access rules have no entry for this address, user and database, or the login can’t sign in. Someone who administers the server can check.",
-        ),
-        ConnectProblem::NoLake => (
-            "There’s no lake there yet".into(),
-            "Nothing in that place is a DuckLake. Check the catalog’s database and schema, or make a new lake there.",
-        ),
-        ConnectProblem::HeldElsewhere => (
-            "Another program has it open".into(),
-            "A DuckDB file is open in one program at a time. Close it there, then try again. A lake can be listed in PostgreSQL instead, and shared.",
-        ),
-        ConnectProblem::NoFile => (
-            "There’s no file there".into(),
-            "Check where it is, or make a new database there.",
-        ),
-        ConnectProblem::NotThatFile => (
-            "That file is something else".into(),
-            "It isn’t a database of the engine picked, or it is damaged.",
-        ),
-        ConnectProblem::FilesRefused => (
-            "The files wouldn’t open with that key".into(),
-            "The store turned it down. Check the key, its secret and the region, and that it may read what is there.",
-        ),
-        ConnectProblem::FilesUnreachable => (
-            "The files in the store couldn’t be reached".into(),
-            "Check the store’s address and region, or that what is there hasn’t moved.",
         ),
         ConnectProblem::NoSuchDatabase => (
             "That database doesn’t exist".into(),
@@ -462,12 +498,15 @@ mod tests {
             env(2, "staging", Protection::Shared, Hue::Amber),
             env(3, "production", Protection::Protected, Hue::Red),
         ];
-        let id = |host| environment(&all, host, "orders").map(|e| e.id);
+        let id = |host| environment(&all, host, "orders", false).map(|e| e.id);
         assert_eq!(id("db.staging.internal"), Some(2));
         assert_eq!(id("db.prod.internal"), Some(3));
         // Nothing in the names: the first shared one.
         assert_eq!(id("10.0.0.4"), Some(2));
-        assert_eq!(environment(&[], "db", "orders"), None);
+        assert_eq!(environment(&[], "db", "orders", true), None);
+        // A file here is this Mac's, unless its name says otherwise.
+        let file = |name| environment(&all, "", name, true).map(|e| e.id);
+        assert_eq!((file("shop"), file("shop-prod")), (Some(1), Some(3)));
     }
 
     #[test]

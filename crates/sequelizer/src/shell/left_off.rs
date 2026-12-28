@@ -75,6 +75,7 @@ impl Shell {
         if left.tabs.is_empty() {
             return;
         }
+        self.drop_carried_twice(&left, cx);
         let opened = self.tabs.len();
         let page = self.tabs.iter().position(QueryTab::is_page);
         let mut in_front = (opened > usize::from(page.is_some()))
@@ -127,6 +128,25 @@ impl Shell {
         self.show_tab(active, window, cx);
         self.focus_guard(window, cx);
         self.read_files_again(cx);
+    }
+
+    /// SQL carried here that a tab left here already holds, as when the
+    /// person goes to the next environment and back: that tab is enough.
+    /// Not where the carried one waits for a name to be typed.
+    fn drop_carried_twice(&mut self, left: &LeftOff, cx: &gpui::App) {
+        let holds = |sql: &str| {
+            left.tabs
+                .iter()
+                .any(|kept| matches!(kept, KeptTab::Query(query) if query.sql.trim() == sql))
+        };
+        let twice = |tab: &QueryTab| {
+            tab.arrived
+                .as_ref()
+                .is_some_and(|arrived| arrived.waits_for_name().is_none())
+                && holds(tab.editor.read(cx).text().trim())
+        };
+        self.tabs.retain(|tab| !twice(tab));
+        self.active = self.active.min(self.tabs.len().saturating_sub(1));
     }
 
     /// A query's tab as it was, unrun.
@@ -211,7 +231,7 @@ impl Shell {
     /// Writes the tabs as the window closes, and nothing after: a read
     /// still in flight can hold this view past the next window's opening,
     /// which must find what was written here and not be written over.
-    pub(super) fn keep_last(&mut self, cx: &gpui::App) {
+    pub fn keep_last(&mut self, cx: &gpui::App) {
         if self.was_emptied() && matches!(self.keeping, Keeping::On { .. }) {
             self.keeping = Keeping::Emptied;
         }

@@ -433,7 +433,7 @@ impl CompareView {
                 },
             };
             let id = side.saved.id;
-            cx.defer(move |cx| windows::open_saved(id, then, cx));
+            cx.defer(move |cx| windows::open_saved(id, then, windows::Place::New, cx));
         }
     }
 
@@ -492,7 +492,7 @@ impl CompareView {
                     .when(self.choosing, |d| d.child(self.choices(palette, cx))),
             )
             .child(
-                Button::new("compare-open-each", "Open each")
+                Button::new("compare-open-each", "Open each in a window")
                     .small()
                     .render(palette)
                     .on_click(cx.listener(|view, _, _, cx| view.open_each(cx))),

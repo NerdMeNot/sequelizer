@@ -931,7 +931,7 @@ impl Finder {
                 let does = match (place.here, place.window) {
                     (true, _) => "This window",
                     (false, true) => "Shows its window",
-                    (false, false) => "Opens its window",
+                    (false, false) => "Goes there",
                 };
                 let name = saved.title();
                 (Icon::Database, name, does.into())
@@ -944,7 +944,7 @@ impl Finder {
                 let does = if place.window {
                     "Shows its window"
                 } else {
-                    "Opens its window"
+                    "Goes there"
                 };
                 (Icon::Table, name, does.into())
             }

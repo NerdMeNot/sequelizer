@@ -25,6 +25,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      # The domain has browsers keep these for four hours. Named with the commit, a page never meets an
+      # older one's styles or scripts.
+      - name: Name the styles and scripts with the commit
+        run: |
+          sed -i -E "s#\"(/?(site|connect)\.(css|js))\"#\"\1?v=${GITHUB_SHA::12}\"#g" website/*.html
+          ! grep -nE '"/?(site|connect)\.(css|js)"' website/*.html
       # The first deploy creates the project; later ones find it there.
       - name: Make sure the Pages project exists
         uses: cloudflare/wrangler-action@v4

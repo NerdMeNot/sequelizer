@@ -17,6 +17,15 @@ pub enum Error {
     /// The catalog's file isn't there.
     #[error("there is no file at {0}")]
     NoCatalog(Box<str>),
+    /// The PostgreSQL schema looked in has no lake, and others there do.
+    #[error(
+        "There is no lake in the schema {looked_in}. This database has one in {}.",
+        found.join(", ")
+    )]
+    InAnotherSchema {
+        looked_in: Box<str>,
+        found: Box<[Box<str>]>,
+    },
     /// The `DuckDB` file isn't there.
     #[error("there is no file at {0}")]
     NoFile(Box<str>),
@@ -56,6 +65,16 @@ impl Error {
             Self::Engine(failure) => Some(failure),
             Self::Files(error) => error.failure(),
             _ => None,
+        }
+    }
+
+    /// The schemas of the catalog's database that do hold a lake, where
+    /// the one looked in doesn't.
+    #[must_use]
+    pub fn lakes_found(&self) -> &[Box<str>] {
+        match self {
+            Self::InAnotherSchema { found, .. } => found,
+            _ => &[],
         }
     }
 
@@ -107,7 +126,7 @@ impl Error {
     #[must_use]
     pub fn connect_problem(&self) -> ConnectProblem {
         match self {
-            Self::NoCatalog(_) => return ConnectProblem::NoLake,
+            Self::NoCatalog(_) | Self::InAnotherSchema { .. } => return ConnectProblem::NoLake,
             Self::NoFile(_) => return ConnectProblem::NoFile,
             Self::OpenAsAnother(_) => return ConnectProblem::HeldElsewhere,
             _ => {}
@@ -133,6 +152,8 @@ impl Error {
             ConnectProblem::PasswordNeeded
         } else if said(&["password authentication failed"]) {
             ConnectProblem::PasswordRefused
+        } else if said(&["pg_hba.conf"]) && said(&["no encryption", "SSL off"]) {
+            ConnectProblem::TlsWanted
         } else if said(&["no pg_hba.conf entry", "is not permitted to log in"]) {
             ConnectProblem::NotAllowed
         } else if said(&["could not translate host name"]) {
@@ -145,11 +166,9 @@ impl Error {
             "No route to host",
         ]) {
             ConnectProblem::Unreachable
-        } else if said(&[
-            "SSL error",
-            "certificate verify failed",
-            "server does not support SSL",
-        ]) {
+        } else if said(&["server does not support SSL"]) {
+            ConnectProblem::NoTls
+        } else if said(&["SSL error", "certificate verify failed"]) {
             ConnectProblem::Tls
         } else if said(&["database \"", "does not exist"])
             && failure.message.contains("FATAL")
@@ -348,6 +367,10 @@ mod tests {
         assert_eq!(
             problem("connection to server at \"127.0.0.1\", port 1 failed: Connection refused"),
             ConnectProblem::Unreachable
+        );
+        assert_eq!(
+            problem("FATAL:  no pg_hba.conf entry for host \"::1\", user \"a\", no encryption"),
+            ConnectProblem::TlsWanted
         );
         assert_eq!(
             problem("FATAL:  database \"x\" does not exist"),

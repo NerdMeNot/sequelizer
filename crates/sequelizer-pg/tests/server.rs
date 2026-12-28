@@ -7000,12 +7000,8 @@ mod optimise {
             .unwrap()
     }
 
-    /// One test, as the parts share the schema.
-    #[tokio::test]
-    async fn an_index_is_found_tried_and_undone() {
-        let db = seed().await;
-        let server = server().await;
-        let facts = facts(&server).await;
+    /// The queries and the table's indexes, as the server keeps them.
+    fn what_was_read(facts: &Facts) {
         // The catalog's own is left out; what can't be planned keeps its
         // times.
         let ids: Vec<i64> = facts.queries.iter().map(|q| q.id).collect();
@@ -7026,6 +7022,15 @@ mod optimise {
                 ("orders_placed", 1, false),
             ]
         );
+    }
+
+    /// One test, as the parts share the schema.
+    #[tokio::test]
+    async fn an_index_is_found_tried_and_undone() {
+        let db = seed().await;
+        let server = server().await;
+        let facts = facts(&server).await;
+        what_was_read(&facts);
 
         let found = findings(&facts);
         let titles: Vec<String> = found.iter().map(Finding::title).collect();

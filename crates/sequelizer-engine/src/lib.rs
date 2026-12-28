@@ -814,6 +814,14 @@ pub enum ConnectProblem {
     HungUp,
     /// The secure connection could not be made or the certificate failed.
     Tls,
+    /// The server offers no encryption, and it was asked for.
+    NoTls,
+    /// The server turned an unencrypted connection away, and may take an
+    /// encrypted one.
+    TlsWanted,
+    /// The login's password is only sent to a server whose certificate was
+    /// checked.
+    VerifyFirst,
     /// The server asked for a password and none was given.
     PasswordNeeded,
     /// The server checked the password and refused it.

@@ -160,6 +160,53 @@ fn a_lake_in_postgresql_and_s3_is_read_changed_and_looked_back_on() {
     assert_eq!(count(&lake, "FROM orders"), 99_900);
 }
 
+#[test]
+fn a_lake_in_another_schema_is_found() {
+    let servers = Servers::new();
+    servers.make("t_elsewhere");
+    let address = servers.address("t_not_here", Some("sqz"));
+    let error = Lake::open(&address, Opening::default()).unwrap_err();
+    assert_eq!(error.connect_problem(), ConnectProblem::NoLake);
+    let found = error.lakes_found();
+    assert!(
+        found.iter().any(|schema| **schema == *"t_elsewhere"),
+        "{error}"
+    );
+    assert!(
+        error.to_string().contains("in the schema t_not_here"),
+        "{error}"
+    );
+    // This server has no encryption, which is told from one not trusted.
+    let Catalog::Postgres {
+        host,
+        port,
+        user,
+        password,
+        database,
+        ca_file,
+        schema,
+        ..
+    } = address.catalog
+    else {
+        panic!("a PostgreSQL catalog");
+    };
+    let encrypted = Address {
+        catalog: Catalog::Postgres {
+            host,
+            port,
+            user,
+            password,
+            database,
+            ssl_mode: "require",
+            ca_file,
+            schema,
+        },
+        storage: Storage::Plain,
+    };
+    let error = Lake::open(&encrypted, Opening::default()).unwrap_err();
+    assert_eq!(error.connect_problem(), ConnectProblem::NoTls, "{error}");
+}
+
 /// Sessions of this database that have waited on a lock at all.
 const TROUBLE: &str = "SELECT count(*), 7, 3, 100 FROM pg_locks l
     JOIN pg_stat_activity a ON a.pid = l.pid
@@ -260,8 +307,9 @@ fn why_it_would_not_open_is_told_apart_and_never_with_a_secret() {
     };
     let (kind, said) = problem(&nobody.address("t_why", Some("wrong-one")));
     assert_eq!(kind, ConnectProblem::Unreachable, "{said}");
-    let (_, said) = problem(&servers.address("t_nothing", Some("sqz")));
-    assert!(said.contains("DuckLake"), "{said}");
+    let (kind, said) = problem(&servers.address("t_nothing", Some("sqz")));
+    assert_eq!(kind, ConnectProblem::NoLake, "{said}");
+    assert!(said.contains("no lake in the schema t_nothing"), "{said}");
 }
 
 #[test]

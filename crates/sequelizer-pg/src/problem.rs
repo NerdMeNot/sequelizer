@@ -22,7 +22,7 @@ impl Error {
                     Some("28P01") => ConnectProblem::PasswordRefused,
                     // invalid_authorization_specification: no pg_hba.conf
                     // line for this address, or a role that cannot log in.
-                    Some("28000") => ConnectProblem::NotAllowed,
+                    Some("28000") => not_let_in(&error.to_string()),
                     // invalid_catalog_name
                     Some("3D000") => ConnectProblem::NoSuchDatabase,
                     Some(_) => ConnectProblem::Other,
@@ -42,6 +42,20 @@ impl Error {
     }
 }
 
+/// Why the access rules let nobody in: `said` names what the connection
+/// had, and a rule may be for encrypted ones alone.
+fn not_let_in(said: &str) -> ConnectProblem {
+    // PostgreSQL 14's words, and those it had before.
+    if ["no encryption", "SSL off"]
+        .iter()
+        .any(|w| said.contains(w))
+    {
+        ConnectProblem::TlsWanted
+    } else {
+        ConnectProblem::NotAllowed
+    }
+}
+
 /// Looks through an error and what caused it for a TLS or network reason,
 /// or a password the server asked for and was not given.
 fn from_chain(error: &(dyn StdError + 'static)) -> ConnectProblem {
@@ -51,6 +65,10 @@ fn from_chain(error: &(dyn StdError + 'static)) -> ConnectProblem {
         // configuration error whose cause says so.
         if error.to_string() == "password missing" {
             return ConnectProblem::PasswordNeeded;
+        }
+        // Nor this: words alone.
+        if error.to_string() == "server does not support TLS" {
+            return ConnectProblem::NoTls;
         }
         if error.is::<rustls::Error>() {
             return ConnectProblem::Tls;
@@ -77,7 +95,7 @@ mod tests {
 
     use sequelizer_engine::{ConnectProblem, Engine, Unsupported, Version};
 
-    use super::{from_chain, from_io};
+    use super::{from_chain, from_io, not_let_in};
     use crate::Error;
 
     #[test]
@@ -115,6 +133,23 @@ mod tests {
         // The wrapper's own words are the cause's; the chain is what counts.
         assert_eq!(from_chain(&Missing), ConnectProblem::PasswordNeeded);
         assert_eq!(from_chain(&wrapped), ConnectProblem::PasswordNeeded);
+    }
+
+    #[test]
+    fn a_rule_for_encrypted_connections_alone_is_told_apart() {
+        let entry = "no pg_hba.conf entry for host \"10.0.0.9\", user \"ada\", database \"shop\"";
+        let problem = |had: &str| not_let_in(&format!("{entry}, {had}"));
+        assert_eq!(problem("no encryption"), ConnectProblem::TlsWanted);
+        assert_eq!(problem("SSL encryption"), ConnectProblem::NotAllowed);
+        let login = "role \"ada\" is not permitted to log in";
+        assert_eq!(not_let_in(login), ConnectProblem::NotAllowed);
+    }
+
+    /// As the driver says it: words alone, inside its own error.
+    #[test]
+    fn a_server_without_encryption_is_told_from_one_not_trusted() {
+        let said: Box<dyn std::error::Error + Sync + Send> = "server does not support TLS".into();
+        assert_eq!(from_chain(&*said), ConnectProblem::NoTls);
     }
 
     #[test]

@@ -124,6 +124,8 @@ pub struct TextField {
     /// How far the text is scrolled left to keep the cursor in view.
     scroll: Pixels,
     layout: Option<FieldLayout>,
+    /// Where it was drawn last frame, for a page to bring it into view.
+    area: Option<Bounds<Pixels>>,
     selecting: bool,
 }
 
@@ -171,8 +173,14 @@ impl TextField {
             placeholder: SharedString::default(),
             scroll: px(0.),
             layout: None,
+            area: None,
             selecting: false,
         }
+    }
+
+    /// Where it was drawn last frame.
+    pub const fn area(&self) -> Option<Bounds<Pixels>> {
+        self.area
     }
 
     #[must_use]
@@ -545,6 +553,7 @@ impl Element for FieldElement {
         self.view.update(cx, |view, _| {
             view.scroll = scroll;
             view.layout = Some(FieldLayout { origin, line });
+            view.area = Some(bounds);
         });
         frame
     }

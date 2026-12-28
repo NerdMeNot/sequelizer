@@ -27,6 +27,9 @@ pub enum Error {
     Unsupported(#[from] Unsupported),
     #[error("TLS: {0}")]
     Tls(Box<str>),
+    /// The server offers no encryption, and it was asked for.
+    #[error("{0}")]
+    NoTls(Box<str>),
     /// Signing in can't go on, for a reason of its own.
     #[error("{why}")]
     SignIn {
@@ -156,12 +159,15 @@ impl Error {
         match self {
             Self::Unsupported(unsupported) => ConnectProblem::TooOld(*unsupported),
             Self::Tls(_) => ConnectProblem::Tls,
+            Self::NoTls(_) => ConnectProblem::NoTls,
             Self::SignIn { problem, .. } => *problem,
             Self::Network(error) => from_io(error),
             Self::Way(failure) => failure.problem,
             Self::Server { code, .. } => match code {
                 &code::ACCESS_DENIED => ConnectProblem::PasswordRefused,
                 1049 => ConnectProblem::NoSuchDatabase,
+                // `require_secure_transport` is on.
+                3159 => ConnectProblem::TlsWanted,
                 // To the database; from here; not any more; its password ran
                 // out; the account is locked.
                 1044 | 1129 | 1130 | 1820 | 1862 | 3118 | 4151 => ConnectProblem::NotAllowed,
@@ -286,6 +292,10 @@ mod tests {
         assert_eq!(server(1064, "for table 'a'").not_allowed_on(), None);
         assert!(server(1317, "Query execution was interrupted").interrupted());
         assert!(Error::from(io::Error::from(io::ErrorKind::BrokenPipe)).lost());
+        assert_eq!(
+            server(3159, "no").connect_problem(),
+            ConnectProblem::TlsWanted
+        );
         assert_eq!(
             server(1045, "no").connect_problem(),
             ConnectProblem::PasswordRefused

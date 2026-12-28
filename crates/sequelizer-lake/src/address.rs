@@ -104,6 +104,9 @@ impl fmt::Debug for Keys<'_> {
 const STORAGE_SECRET: &str = "sequelizer_storage";
 const CATALOG_SECRET: &str = "sequelizer_catalog";
 
+/// The catalog's own database, attached to look for a lake in it.
+pub(crate) const LOOKED: &str = "sequelizer_looked";
+
 impl Keys<'_> {
     /// The statement that lets the session use them, in place of any it
     /// had.
@@ -255,23 +258,12 @@ impl Catalog<'_> {
             options.push("READ_ONLY".to_owned());
         }
         let path = match self {
-            Self::Postgres {
-                ssl_mode,
-                ca_file,
-                schema,
-                ..
-            } => {
+            Self::Postgres { schema, .. } => {
                 options.push(format!("META_SECRET {}", literal(CATALOG_SECRET)));
                 if let Some(schema) = schema {
                     options.push(format!("METADATA_SCHEMA {}", literal(schema)));
                 }
-                let ca = ca_file.map_or_else(String::new, |file| {
-                    format!(" sslrootcert={}", conninfo(file))
-                });
-                format!(
-                    "postgres:sslmode={}{ca} connect_timeout=10",
-                    conninfo(ssl_mode)
-                )
+                format!("postgres:{}", self.how().unwrap_or_default())
             }
             Self::Sqlite { path } => format!("sqlite:{path}"),
             Self::DuckDb { path } => (*path).to_owned(),
@@ -282,6 +274,34 @@ impl Catalog<'_> {
             name(alias),
             options.join(", ")
         )
+    }
+
+    /// How its server is reached, in libpq's words.
+    fn how(&self) -> Option<String> {
+        let Self::Postgres {
+            ssl_mode, ca_file, ..
+        } = self
+        else {
+            return None;
+        };
+        let ca = ca_file.map_or_else(String::new, |file| {
+            format!(" sslrootcert={}", conninfo(file))
+        });
+        Some(format!(
+            "sslmode={}{ca} connect_timeout=10",
+            conninfo(ssl_mode)
+        ))
+    }
+
+    /// The statement that attaches the catalog's PostgreSQL itself, as
+    /// [`LOOKED`], only to be read.
+    pub(crate) fn look(&self) -> Option<String> {
+        let how = self.how()?;
+        Some(format!(
+            "ATTACH {} AS {LOOKED} (TYPE postgres, SECRET {}, READ_ONLY)",
+            literal(&how),
+            literal(CATALOG_SECRET)
+        ))
     }
 
     /// Where the lake's own tables are, once attached as `alias`: they are
@@ -367,6 +387,8 @@ pub struct Pasted {
     pub catalog: Option<PastedCatalog>,
     /// Where the files are, when it says.
     pub data_path: Option<String>,
+    /// The PostgreSQL schema the lake's own tables are in, when it says.
+    pub schema: Option<String>,
     /// The name after `AS`.
     pub alias: Option<String>,
 }
@@ -425,10 +447,13 @@ pub fn read_address(text: &str) -> Option<Pasted> {
         PastedCatalog::DuckDb(path.to_owned())
     };
     let upper = rest.to_ascii_uppercase();
-    let data_path = upper
-        .find("DATA_PATH")
-        .and_then(|at| rest.get(at..)?.find('\'').map(|quote| at + quote))
-        .and_then(|at| Some(quoted_at(rest, at)?.0));
+    let option = |name: &str| {
+        let at = upper.find(name)?;
+        let quote = rest.get(at..)?.find('\'')?;
+        Some(quoted_at(rest, at + quote)?.0)
+    };
+    let data_path = option("DATA_PATH");
+    let schema = option("METADATA_SCHEMA").filter(|schema| !schema.is_empty());
     let alias = rest
         .split_whitespace()
         .skip_while(|word| !word.eq_ignore_ascii_case("as"))
@@ -441,6 +466,7 @@ pub fn read_address(text: &str) -> Option<Pasted> {
             PastedCatalog::DuckDb(path) | PastedCatalog::Sqlite(path) => !path.is_empty(),
         }),
         data_path,
+        schema,
         alias,
     })
 }
@@ -639,7 +665,7 @@ mod tests {
     fn an_attach_statement_is_read_whole() {
         let read = read_address(
             "ATTACH 'ducklake:postgres:dbname=shop host=db.example.com user=app password=''p w''' \
-             AS lake (DATA_PATH 's3://bucket/shop/');",
+             AS lake (METADATA_SCHEMA 'lake_catalog', DATA_PATH 's3://bucket/shop/');",
         )
         .unwrap();
         let Some(PastedCatalog::Postgres(words)) = read.catalog else {
@@ -655,6 +681,7 @@ mod tests {
         assert_eq!(get("host"), Some("db.example.com"));
         assert_eq!(get("password"), Some("p w"));
         assert_eq!(read.data_path.as_deref(), Some("s3://bucket/shop/"));
+        assert_eq!(read.schema.as_deref(), Some("lake_catalog"));
         assert_eq!(read.alias.as_deref(), Some("lake"));
     }
 

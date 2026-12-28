@@ -240,6 +240,14 @@ impl StoreFields {
         }
     }
 
+    /// Asks for a key to `store`: the field it starts with.
+    pub(super) fn ask_for_key(&mut self, store: ObjectStore) -> &Entity<TextField> {
+        self.picked = true;
+        self.pick(Some(store));
+        let first = asks(store, self.way).first.first().copied();
+        self.field(first.unwrap_or(Ask::Id))
+    }
+
     fn pick(&mut self, store: Option<ObjectStore>) {
         self.store = store;
         let ways = store.map_or(&[][..], ObjectStore::ways);

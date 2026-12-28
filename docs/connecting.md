@@ -22,6 +22,16 @@ For a server, choose **Required** to encrypt, or **Verify the server** to also c
 Use Verify wherever you can. If its certificate comes from an authority of your company's own, add that under
 **Certificates…**; a client certificate goes there too.
 
+You can change this whether you paste a URL or fill in the form. If encryption is what stops a connection, Sequelizer
+says so and offers the next thing to try, such as **Connect without encryption** for a server on your own network that
+has none. It never turns encryption off by itself.
+
+## A DuckLake in a schema of its own
+
+A lake listed in PostgreSQL has its tables in a schema, usually `public`. If yours is in another, type its name under
+**Schema of the catalog**, or paste the whole `ATTACH` statement with its `METADATA_SCHEMA`. If you don't know it, just
+connect: Sequelizer looks for the lake in that database and offers to open the one it finds.
+
 ## When the server isn't reachable directly
 
 Under **Reach it**, for PostgreSQL, MySQL and MariaDB:
@@ -54,7 +64,9 @@ failed, with what the server said.
 | What you see | What to look at |
 |---|---|
 | The server can't be reached | The host and port, a VPN, or whether it needs one of the ways above |
-| Encryption fails | Whether the server speaks TLS at all, or its certificate needs your company's authority |
+| Encryption fails | Press what it offers, or add your company's authority under **Certificates…** |
+| There's no lake there | Press the schema it found. If it found none, check the catalog's database |
+| The store wants a key | Press **Fill in a key**: the lake's files are in a store that isn't open to everyone |
 | Signing in fails | The user and password, and whether that user may connect from where you are |
 
 With the server down, you can still press **Open without connecting** on a saved connection, to read your questions,

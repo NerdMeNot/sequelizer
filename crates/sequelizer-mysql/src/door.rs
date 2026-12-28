@@ -110,7 +110,7 @@ impl Door {
             let started = Instant::now();
             let shaken = async {
                 if hello.can & can::TLS == 0 {
-                    return Err(Error::Tls(
+                    return Err(Error::NoTls(
                         "this server doesn't offer encryption: it has to be given a certificate \
                          first, or Encryption turned off here"
                             .into(),
@@ -301,7 +301,7 @@ impl Door {
                           somewhere else), so the server's certificate has to be checked first: \
                           set Encryption to Verify the server"
                         .into(),
-                    problem: ConnectProblem::Tls,
+                    problem: ConnectProblem::VerifyFirst,
                 });
             }
             _ if self.tls.is_some() || password.is_empty() => None,

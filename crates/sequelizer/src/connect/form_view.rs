@@ -56,9 +56,14 @@ impl Render for Form {
         if std::mem::take(&mut self.file.wants_keyboard) {
             self.focus(window, cx);
         }
+        self.watch(window, cx);
+        if let Some(field) = self.wants_keyboard.take() {
+            window.focus(&field, cx);
+        }
         let palette = theme::palette(cx);
 
         let column = div()
+            .debug_selector(|| "fields-end".to_owned())
             .w(px(COLUMN))
             .flex_none()
             .pt(px(if self.first && !self.is_lake() {
@@ -91,7 +96,14 @@ impl Render for Form {
             .flex()
             .flex_col()
             .gap(px(S4))
-            .children(self.steps(palette))
+            // However much a server says, the fields keep most of the room.
+            .children(self.steps(palette).map(|steps| {
+                div()
+                    .id("connect-steps")
+                    .max_h(window.viewport_size().height * 0.4)
+                    .overflow_y_scroll()
+                    .child(steps)
+            }))
             .child(self.foot(palette, cx));
         div()
             .id("connect-form")
@@ -116,15 +128,40 @@ impl Render for Form {
                     .flex_initial()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
                     .flex()
+                    // As tall as its fields: stretched to the window's
+                    // height, there would be nothing to scroll.
+                    .items_start()
                     .justify_center()
                     .child(column),
             )
+            .child(self.edge(palette))
             .child(foot)
     }
 }
 
 impl Form {
+    /// The line over what is always in view, while there are fields under it
+    /// to scroll to.
+    fn edge(&self, palette: &Palette) -> impl IntoElement + use<> {
+        // A handle is a cheap reference.
+        let scroll = self.scroll.clone();
+        let line = rgb(palette.line);
+        // Drawn after the fields are laid out, so it is never a frame late.
+        gpui::canvas(
+            |_, _, _| (),
+            move |bounds, (), window, _| {
+                if scroll.max_offset().y + scroll.offset().y > px(1.) {
+                    window.paint_quad(gpui::fill(bounds, line));
+                }
+            },
+        )
+        .w(px(COLUMN))
+        .h(px(1.))
+        .flex_none()
+    }
+
     fn heading(&self, palette: &Palette) -> Div {
         div()
             .flex()
@@ -294,6 +331,10 @@ impl Form {
             port if port.is_empty() => self.engine.default_port().to_string().into(),
             port => port,
         };
+        let said = |name, field| {
+            let value = text(field);
+            (!value.is_empty()).then(|| chip(name, value))
+        };
         let parts = div()
             .flex()
             .flex_wrap()
@@ -311,22 +352,33 @@ impl Form {
                     let parts = self.lake_parts(cx).into_iter();
                     d.children(parts.map(|(name, value)| chip(name, value)))
                 } else {
-                    d.child(chip("host", text(&self.host)))
+                    d.children(said("host", &self.host))
                         .child(chip("port", port))
-                        .child(chip("database", text(&self.database)))
-                        .child(chip("user", text(&self.user)))
-                        .child(chip("TLS", tls_word(self.tls).into()))
+                        .children(said("database", &self.database))
+                        .children(said("user", &self.user))
                 }
             });
         body.child(parts)
             .when(!self.is_file(), |d| {
-                self.sign_in_part(d, self.password_row(palette, cx), palette, cx)
-            })
-            .when(!self.is_file() && self.tls != TlsMode::Off, |d| {
-                d.child(div().flex().child(Self::certificates_link(palette, cx)))
-                    .when(self.certificates, |d| self.certificate_rows(d, palette, cx))
+                let d = d.children(self.left_out_row(palette));
+                let d = self.sign_in_part(d, self.password_row(palette, cx), palette, cx);
+                self.encryption_part(d, palette, cx)
+                    .when(self.is_lake(), |d| d.child(self.schema_row(palette)))
             })
             .map(|d| self.last_part(d, palette, cx))
+    }
+
+    /// What the address didn't say, asked for where it was pasted.
+    fn left_out_row(&self, palette: &Palette) -> Option<Div> {
+        let field = |text, field| (1., labeled(palette, text, None, field, false));
+        let database = || field("Database", &self.database);
+        let user = || field("User", &self.user);
+        match (self.left_out.database, self.left_out.user) {
+            (true, true) => Some(row([database(), user()])),
+            (true, false) => Some(row([database()])),
+            (false, true) => Some(row([user()])),
+            (false, false) => None,
+        }
     }
 
     /// The password where the URL is: beside it, whether it is kept.
@@ -446,8 +498,9 @@ impl Form {
         self.way_part(body.child(line), palette, cx)
     }
 
-    fn server_fields(&self, body: Div, palette: &Palette, cx: &Context<Self>) -> Div {
-        let refused = self.password_refused(cx);
+    /// Whether it is encrypted and the server verified, on both ways in:
+    /// what stops a connection is never on the other one.
+    fn encryption_part(&self, body: Div, palette: &Palette, cx: &Context<Self>) -> Div {
         let mode = segmented(
             palette,
             "encryption",
@@ -472,6 +525,12 @@ impl Form {
             )
             .child(mode)
             .child(Self::certificates_link(palette, cx));
+        body.child(encryption)
+            .when(self.certificates, |d| self.certificate_rows(d, palette, cx))
+    }
+
+    fn server_fields(&self, body: Div, palette: &Palette, cx: &Context<Self>) -> Div {
+        let refused = self.password_refused(cx);
         let password = div()
             .flex()
             .flex_col()
@@ -512,9 +571,8 @@ impl Form {
                 ),
                 (1., labeled(palette, "User", None, &self.user, false)),
             ]));
-        self.sign_in_part(body, password, palette, cx)
-            .child(encryption)
-            .when(self.certificates, |d| self.certificate_rows(d, palette, cx))
+        let body = self.sign_in_part(body, password, palette, cx);
+        self.encryption_part(body, palette, cx)
     }
 
     fn certificates_link(palette: &Palette, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -784,17 +842,42 @@ impl Form {
         }
     }
 
-    /// Back to what was typed, after a try that failed: to the token, where
-    /// that is what was wrong.
+    /// Back to what was typed, after a try that failed: to the field that
+    /// was wrong, where one was.
     fn edit_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.engine.takes_token() && self.password_refused(cx) {
-            let token = self.password.read(cx).focus_handle(cx);
-            window.focus(&token, cx);
-            return;
+        let (tab, field) = match self.problem(cx) {
+            // On either way in.
+            Some(ConnectProblem::PasswordRefused | ConnectProblem::PasswordNeeded) => {
+                (self.tab, Some(&self.password))
+            }
+            Some(ConnectProblem::NoSuchDatabase) if !self.is_one_place() => {
+                (Tab::Details, Some(&self.database))
+            }
+            _ => (Tab::Details, None),
+        };
+        let field = field.map(|field| field.read(cx).focus_handle(cx));
+        self.tab = tab;
+        match field {
+            Some(field) => window.focus(&field, cx),
+            None => self.focus(window, cx),
         }
-        self.tab = Tab::Details;
-        self.focus(window, cx);
         cx.notify();
+    }
+
+    /// What Connect will do, or what it still waits for.
+    fn what_happens(&self, cx: &App) -> SharedString {
+        if let Some(wanting) = self.wanting(cx) {
+            return String::from(wanting).into();
+        }
+        match (self.editing.is_some(), self.is_lake()) {
+            (true, false) if self.engine.is_file() => "Saved again once it opens.",
+            (false, false) if self.engine.is_file() => "Saved once it opens.",
+            (true, false) => "Saved again once the server accepts it.",
+            (false, false) => "Saved once the server accepts it.",
+            (true, true) => "Saved again once the lake opens.",
+            (false, true) => "Saved once the lake opens.",
+        }
+        .into()
     }
 
     /// What happens on Connect, and the way forward.
@@ -806,24 +889,19 @@ impl Form {
         };
         let failed = matches!(self.state, State::Checked { test: false, .. }) && !checking;
         let busy = connecting || checking;
+        let has_instead = match &self.state {
+            State::Checked { check, .. } => check.read(cx).has_instead(),
+            _ => false,
+        };
         let (footnote, ink): (SharedString, u32) = match &self.state {
             State::Connecting { .. } => ("".into(), palette.muted),
             State::Checked { test: false, .. } => ("Nothing was saved.".into(), palette.muted),
             // Shown text is owned by the element.
             State::NotSaved(why) => (why.to_string().into(), palette.warning),
             State::Invalid(why) => (why.to_string().into(), palette.danger),
-            State::Idle | State::Checked { test: true, .. } => (
-                match (self.editing.is_some(), self.is_lake()) {
-                    (true, false) if self.engine.is_file() => "Saved again once it opens.",
-                    (false, false) if self.engine.is_file() => "Saved once it opens.",
-                    (true, false) => "Saved again once the server accepts it.",
-                    (false, false) => "Saved once the server accepts it.",
-                    (true, true) => "Saved again once the lake opens.",
-                    (false, true) => "Saved once the lake opens.",
-                }
-                .into(),
-                palette.muted,
-            ),
+            State::Idle | State::Checked { test: true, .. } => {
+                (self.what_happens(cx), palette.muted)
+            }
         };
         let primary = if connecting {
             "Connecting…"
@@ -833,7 +911,7 @@ impl Form {
             "Connect"
         };
         let ready = self.filled(cx) && !busy;
-        let no_lake = failed && self.problem(cx) == Some(ConnectProblem::NoLake);
+        let no_lake = failed && !has_instead && self.problem(cx) == Some(ConnectProblem::NoLake);
         let secondary = if no_lake {
             Button::new("make-new-lake", "Make a new lake…")
                 .render(palette)
@@ -887,22 +965,17 @@ impl Form {
             .when(!connecting, |d| d.child(secondary))
             .child(
                 Button::new("connect", primary)
-                    .kind(Kind::Primary)
+                    .kind(if has_instead {
+                        Kind::Secondary
+                    } else {
+                        Kind::Primary
+                    })
                     .disabled(!ready)
                     .render(palette)
                     .when(ready, |d| {
                         d.on_click(cx.listener(|form, _, _, cx| form.connect(cx)))
                     }),
             )
-    }
-}
-
-/// How encryption reads among a URL's parts.
-const fn tls_word(tls: TlsMode) -> &'static str {
-    match tls {
-        TlsMode::Off => "off",
-        TlsMode::Require => "required",
-        TlsMode::Verify => "verified",
     }
 }
 

@@ -343,7 +343,19 @@ pub fn explain(problem: ConnectProblem, engine: Engine) -> (String, &'static str
         ),
         ConnectProblem::Tls => (
             "The secure connection failed".into(),
-            "The server’s certificate couldn’t be verified, or the server doesn’t offer TLS. Sequelizer never falls back to an unencrypted connection by itself. Choose a weaker setting under Encryption only on a network you trust.",
+            "The server’s certificate couldn’t be verified. If it comes from an authority of your company’s own, add that under Certificates…",
+        ),
+        ConnectProblem::NoTls => (
+            "This server doesn’t offer encryption".into(),
+            "Many don’t, on your own Mac or inside a private network. Sequelizer never turns encryption off by itself.",
+        ),
+        ConnectProblem::TlsWanted => (
+            "The server turned an unencrypted connection away".into(),
+            "Encryption is off here, and it may only let encrypted ones in. If it still says no, its access rules have no entry for this address, user and database.",
+        ),
+        ConnectProblem::VerifyFirst => (
+            "The server has to be verified first".into(),
+            "This login’s password is sent as it is, so only to a server that proves who it is.",
         ),
         ConnectProblem::PasswordNeeded => (
             "This server needs a password".into(),
@@ -367,7 +379,7 @@ pub fn explain(problem: ConnectProblem, engine: Engine) -> (String, &'static str
         ),
         ConnectProblem::NoLake => (
             "There’s no lake there yet".into(),
-            "Nothing in that place is a DuckLake. Check where the catalog is, or make a new lake there.",
+            "Nothing in that place is a DuckLake. Check the catalog’s database and schema, or make a new lake there.",
         ),
         ConnectProblem::HeldElsewhere => (
             "Another program has it open".into(),

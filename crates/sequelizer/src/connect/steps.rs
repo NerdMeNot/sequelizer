@@ -11,8 +11,10 @@ use gpui::{
     Styled as _, Task, Window, div, prelude::*, px, rgb,
 };
 use sequelizer_engine::cloud::Cloud;
+use sequelizer_engine::storage::ObjectStore;
 use sequelizer_engine::way::{Helper, Way};
-use sequelizer_engine::{Checked, ConnectProblem, Engine, HostKey, Level, Step, address};
+use sequelizer_engine::{Checked, ConnectProblem, Engine, HostKey, Level, Step, TlsMode, address};
+use sequelizer_pg::Tls;
 
 use super::guess::explain;
 use crate::assets::Icon;
@@ -30,6 +32,39 @@ use crate::windows;
 pub enum CheckEvent {
     /// Trust this key of a bastion's, then try again.
     Trust(HostKey),
+    /// Encrypt so instead, then try again.
+    Encrypt(TlsMode),
+    /// The lake is in this schema of the catalog's: try again there.
+    LakeIn(Box<str>),
+    /// The files are in this store, and no key was given: ask for one.
+    KeyFor(ObjectStore),
+}
+
+/// The store that turned `problem`'s read down for want of a key, as the
+/// address in `message` says.
+fn store_wanting(problem: ConnectProblem, has_key: bool, message: &str) -> Option<ObjectStore> {
+    if problem != ConnectProblem::FilesRefused || has_key {
+        return None;
+    }
+    message
+        .split(|c: char| c.is_whitespace() || matches!(c, '\'' | '"'))
+        .filter(|word| word.contains("://"))
+        .find_map(ObjectStore::of)
+}
+
+/// The next setting to try where encryption stopped it: the gentlest that
+/// can help, never one that can't. `None`: nothing to press would.
+const fn encrypt_instead(problem: ConnectProblem, tls: Tls, may_turn_off: bool) -> Option<TlsMode> {
+    match (problem, tls) {
+        (ConnectProblem::Tls, Tls::VerifyFull) | (ConnectProblem::TlsWanted, Tls::Off) => {
+            Some(TlsMode::Require)
+        }
+        (ConnectProblem::VerifyFirst, _) => Some(TlsMode::Verify),
+        (ConnectProblem::NoTls, _) | (ConnectProblem::Tls, Tls::Require) if may_turn_off => {
+            Some(TlsMode::Off)
+        }
+        _ => None,
+    }
 }
 
 /// How the check ended, once it has.
@@ -42,6 +77,8 @@ enum Outcome {
         message: Box<str>,
         /// The bastion's key, when it is one Sequelizer hasn't met.
         host_key: Option<HostKey>,
+        /// The schemas that hold a lake, where the one looked in doesn't.
+        lakes: Box<[Box<str>]>,
     },
 }
 
@@ -314,6 +351,14 @@ pub struct Check {
     who: Who,
     steps: Vec<Checked>,
     outcome: Option<Outcome>,
+    tls: Tls,
+    /// A key for the store of its files was given.
+    has_key: bool,
+    /// Encryption may be turned off: no cloud's login needs it, and no
+    /// certificate was chosen for it.
+    may_turn_off: bool,
+    /// What it says to change can be pressed: it is under a form.
+    in_form: bool,
     /// Kept so the check is not dropped; dropping it would stop it.
     _task: Task<()>,
 }
@@ -332,6 +377,10 @@ impl Check {
     /// Starts checking at once. Nothing is stored, whatever the password.
     pub fn start(target: Target, credentials: Credentials, cx: &Context<Self>) -> Self {
         let who = Who::of(&target);
+        let (tls, has_key) = (target.tls, target.keys.is_some());
+        let files = &target.tls_files;
+        let may_turn_off =
+            target.login.is_none() && files.ca.is_none() && files.client_cert.is_none();
         let ready = windows::prepared(target, cx);
         let task = cx.spawn(async move |check, cx| {
             let target = ready.await;
@@ -355,6 +404,8 @@ impl Check {
                     problem: error.connect_problem(),
                     message: error.to_string().into(),
                     host_key: error.unknown_host_key().cloned(),
+                    // The box keeps its own to show.
+                    lakes: error.lakes_found().into(),
                 },
             };
             check
@@ -368,7 +419,20 @@ impl Check {
             who,
             steps: Vec::new(),
             outcome: None,
+            tls,
+            has_key,
+            may_turn_off,
+            in_form: false,
             _task: task,
+        }
+    }
+
+    /// Under a form, which can change what it says to.
+    #[must_use]
+    pub fn in_form(self) -> Self {
+        Self {
+            in_form: true,
+            ..self
         }
     }
 
@@ -432,12 +496,124 @@ impl Check {
     }
 }
 
+impl Check {
+    /// The store that wants a key, where none was given.
+    fn wants_key(&self) -> Option<ObjectStore> {
+        match &self.outcome {
+            Some(Outcome::Failed {
+                problem, message, ..
+            }) => store_wanting(*problem, self.has_key, message),
+            _ => None,
+        }
+    }
+
+    /// Whether what would get past it is a press away here: trying the
+    /// same again isn't what to do then.
+    pub fn has_instead(&self) -> bool {
+        self.in_form
+            && match &self.outcome {
+                Some(Outcome::Failed {
+                    problem,
+                    lakes,
+                    host_key,
+                    ..
+                }) => {
+                    !lakes.is_empty()
+                        || host_key.is_some()
+                        || self.wants_key().is_some()
+                        || encrypt_instead(*problem, self.tls, self.may_turn_off).is_some()
+                }
+                _ => false,
+            }
+    }
+
+    /// The one change that would get past what stopped it, to press here
+    /// rather than to look for in the form.
+    fn instead(&self, palette: &Palette, cx: &Context<Self>) -> Option<Div> {
+        let Some(Outcome::Failed { problem, lakes, .. }) = &self.outcome else {
+            return None;
+        };
+        if !self.has_instead() {
+            return None;
+        }
+        let column = div().flex().flex_col().items_start().gap(px(S2)).pt(px(S1));
+        if !lakes.is_empty() {
+            // A database seldom has more than one or two.
+            let lakes = lakes.iter().take(LAKES).enumerate().map(|(at, schema)| {
+                // Copied into the event: the box keeps its own to show.
+                let picked = schema.clone();
+                Button::new(("lake-in", at), format!("Open the one in {schema}"))
+                    .kind(Kind::Primary)
+                    .small()
+                    .render(palette)
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(CheckEvent::LakeIn(picked.clone()));
+                    }))
+            });
+            return Some(column.children(lakes));
+        }
+        if let Some(store) = self.wants_key() {
+            let label = format!("Fill in a key for {}", store.display_name());
+            let button = Button::new("key-for", label)
+                .kind(Kind::Primary)
+                .small()
+                .render(palette)
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(CheckEvent::KeyFor(store))));
+            return Some(column.child(button));
+        }
+        let tls = encrypt_instead(*problem, self.tls, self.may_turn_off)?;
+        let (label, means) = match tls {
+            TlsMode::Off => (
+                "Connect without encryption",
+                "What you read and write can then be seen on the way: only for your own Mac, or a network you trust.",
+            ),
+            TlsMode::Require => (
+                if self.tls == Tls::Off {
+                    "Encrypt it"
+                } else {
+                    "Encrypt without verifying"
+                },
+                "Nobody on the way can read it, but nothing proves the server is the one you mean.",
+            ),
+            TlsMode::Verify => (
+                "Verify the server",
+                "Its certificate is checked before the password goes.",
+            ),
+        };
+        Some(
+            column
+                .child(div().text_color(rgb(palette.muted)).child(means))
+                .child(
+                    Button::new("encrypt-instead", label)
+                        .kind(Kind::Primary)
+                        .small()
+                        .render(palette)
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(CheckEvent::Encrypt(tls));
+                        })),
+                ),
+        )
+    }
+}
+
+/// As many schemas as are offered at once.
+const LAKES: usize = 4;
+
 impl Render for Check {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = theme::palette(cx);
-        let headline = self
-            .problem()
-            .map(|problem| explain(problem, self.who.engine).0);
+        let wants_key = self.wants_key().is_some();
+        let explained = |problem| {
+            if wants_key {
+                let headline = "the store wants a key".to_owned();
+                return (
+                    headline,
+                    "What is there isn’t open to everyone, and no key was given.",
+                );
+            }
+            explain(problem, self.who.engine)
+        };
+        let headline = self.problem().map(|problem| explained(problem).0);
         let rows = lines(
             &self.who,
             &self.steps,
@@ -459,9 +635,12 @@ impl Render for Check {
                 problem,
                 message,
                 host_key,
+                lakes,
             }) => {
                 let says_more = match problem {
-                    ConnectProblem::NoFile => false,
+                    ConnectProblem::NoFile
+                    | ConnectProblem::NoTls
+                    | ConnectProblem::VerifyFirst => false,
                     // The key is shown under it, to be trusted.
                     ConnectProblem::SshHostUnknown | ConnectProblem::SshHostChanged => {
                         host_key.is_none()
@@ -477,15 +656,18 @@ impl Render for Check {
                         .flex()
                         .flex_col()
                         .gap(px(S1))
-                        .child(explain(*problem, self.who.engine).1)
+                        // Found elsewhere, the message says where.
+                        .children(lakes.is_empty().then(|| explained(*problem).1))
                         // The server's own words, where they say more.
                         .children(says_more.then(|| {
                             div()
-                                .mono()
-                                .text_color(rgb(palette.muted))
+                                .when(lakes.is_empty(), |d| {
+                                    d.mono().text_color(rgb(palette.muted))
+                                })
                                 .child(SharedString::from(message.to_string()))
                         }))
                         .children(self.trust(palette, cx))
+                        .children(self.instead(palette, cx))
                         .into_any_element(),
                 )
             }
@@ -591,7 +773,41 @@ mod tests {
 
     use sequelizer_engine::{Checked, Engine, Level, Route, Step};
 
-    use super::{Cloud, Mark, Way, Who, line_count, lines};
+    use super::{
+        Cloud, ConnectProblem, Mark, ObjectStore, Tls, TlsMode, Way, Who, encrypt_instead,
+        line_count, lines, store_wanting,
+    };
+
+    #[test]
+    fn a_store_that_wants_a_key_is_named_by_what_it_turned_down() {
+        let said = "HTTP GET error reading 's3://lake/shop/a.parquet' (HTTP 403 Forbidden)";
+        let refused = ConnectProblem::FilesRefused;
+        assert_eq!(store_wanting(refused, false, said), Some(ObjectStore::S3));
+        // One was given: it is that one that is wrong.
+        assert_eq!(store_wanting(refused, true, said), None);
+        assert_eq!(store_wanting(refused, false, "HTTP 403"), None);
+        let gone = ConnectProblem::FilesUnreachable;
+        assert_eq!(store_wanting(gone, false, said), None);
+    }
+
+    #[test]
+    fn what_encryption_stopped_offers_one_step_that_can_help() {
+        use ConnectProblem::{NoTls, PasswordRefused, Tls as Failed, TlsWanted, VerifyFirst};
+        for (problem, tls, may_turn_off, offered) in [
+            // A certificate nobody vouches for: still encrypted.
+            (Failed, Tls::VerifyFull, true, Some(TlsMode::Require)),
+            (Failed, Tls::Require, true, Some(TlsMode::Off)),
+            // Encrypting without a check can't help where there is none.
+            (NoTls, Tls::VerifyFull, true, Some(TlsMode::Off)),
+            (NoTls, Tls::VerifyFull, false, None),
+            (Failed, Tls::Require, false, None),
+            (TlsWanted, Tls::Off, true, Some(TlsMode::Require)),
+            (VerifyFirst, Tls::Off, true, Some(TlsMode::Verify)),
+            (PasswordRefused, Tls::VerifyFull, true, None),
+        ] {
+            assert_eq!(encrypt_instead(problem, tls, may_turn_off), offered);
+        }
+    }
 
     fn who(bastion: bool) -> Who {
         Who {

@@ -209,6 +209,9 @@ impl Form {
             }
             None => {}
         }
+        if let Some(schema) = pasted.schema {
+            fill(&self.lake.schema, &schema, cx);
+        }
         if let Some(files) = pasted.data_path {
             fill(&self.lake.files, &files, cx);
         }
@@ -240,6 +243,14 @@ impl Form {
             Ok(read) => self.fill_server(&read, cx),
             Err(error) => self.unreadable(&error),
         }
+    }
+
+    /// The schema the lake turned out to be in.
+    pub(super) fn lake_in(&mut self, schema: &str, cx: &mut Context<Self>) {
+        self.lake
+            .schema
+            .update(cx, |field, cx| field.set_text(schema, cx));
+        self.edited(cx);
     }
 
     /// Make a new lake, asked where there is none: where its files go is

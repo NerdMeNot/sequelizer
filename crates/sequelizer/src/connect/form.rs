@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use gpui::{
     App, AppContext as _, AsyncApp, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    SharedString, Subscription, Task, WeakEntity, Window,
+    ScrollHandle, SharedString, Subscription, Task, WeakEntity, Window, point, px,
 };
 use sequelizer_engine::address::ServerAddress;
 use sequelizer_engine::storage::StoreKeys;
@@ -57,6 +57,9 @@ pub enum FormEvent {
     /// An environment was added: the page's list is out of date.
     EnvironmentAdded,
 }
+
+/// Room kept over a field brought into view: its label's; half of it under.
+const AROUND: f32 = 32.;
 
 /// The two ways to say where the database is. Each is whole: whatever is
 /// needed is on the one shown, and never on the other (the person asked,
@@ -251,6 +254,24 @@ pub struct Form {
     reading: Reading,
     /// The fields' events, kept to stay subscribed.
     _fields: Vec<Subscription>,
+    /// What the address pasted left out, asked for under it.
+    pub(super) left_out: LeftOut,
+    /// How far the fields are scrolled.
+    pub(super) scroll: ScrollHandle,
+    /// The field to go to once it is drawn.
+    pub(super) wants_keyboard: Option<FocusHandle>,
+    /// Every field typed in, to bring the one with the keyboard into view.
+    fields: Vec<Entity<TextField>>,
+    /// Their focus, listened to from the first time the form is drawn.
+    watched: Vec<Subscription>,
+}
+
+/// What an address didn't say that connecting needs. It stays asked for
+/// once typed, or the field would go from under the cursor.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct LeftOut {
+    pub(super) database: bool,
+    pub(super) user: bool,
 }
 
 /// The settings as typed, owned so they can go to the store's thread.
@@ -401,7 +422,12 @@ fn tunnel_fields(
 
 impl Reading {
     /// The files kept for one that is saved are read as the form opens.
-    fn of(saved: Option<&SavedConnection>) -> Self {
+    fn begun(saved: Option<&SavedConnection>, cx: &Context<Form>) -> Self {
+        if let Some(saved) = saved {
+            // Detached: it only fills the form, and does nothing once the
+            // form is gone.
+            Form::load_files(saved.id, cx).detach();
+        }
         Self {
             files: usize::from(saved.is_some()),
             then_connect: false,
@@ -466,36 +492,30 @@ impl Form {
         let (jump, through) = (JumpFields::new(route, cx), ThroughFields::new(way, cx));
         let env_query = plain("", "Find or add an environment", cx);
 
-        let subscriptions = Self::listen(
-            [
-                &name,
-                &host,
-                &port,
-                &database,
-                &user,
-                &password,
-                &bastion,
-                &bastion_port,
-                &ssh_user,
-                &ssh_passphrase,
-            ]
-            .into_iter()
-            .chain(lake.fields())
-            .chain(store.fields())
-            .chain(cloud.fields())
-            .chain(jump.fields())
-            .chain(through.fields())
-            .chain([&file.path]),
-            &url,
-            &env_query,
-            cx,
-        );
-        if let Some(saved) = saved {
-            // Detached: it only fills the form, and does nothing once the
-            // form is gone.
-            Self::load_files(saved.id, cx).detach();
-        }
-        let reading = Reading::of(saved);
+        let fields: Vec<Entity<TextField>> = [
+            &name,
+            &host,
+            &port,
+            &database,
+            &user,
+            &password,
+            &bastion,
+            &bastion_port,
+            &ssh_user,
+            &ssh_passphrase,
+        ]
+        .into_iter()
+        .chain(lake.fields())
+        .chain(store.fields())
+        .chain(cloud.fields())
+        .chain(jump.fields())
+        .chain(through.fields())
+        .chain([&file.path])
+        // An entity handle is a cheap reference.
+        .cloned()
+        .collect();
+        let subscriptions = Self::listen(&fields, &url, &env_query, cx);
+        let reading = Reading::begun(saved, cx);
 
         let form = Self {
             engine,
@@ -544,6 +564,11 @@ impl Form {
             state: State::Idle,
             reading,
             _fields: subscriptions,
+            left_out: LeftOut::default(),
+            scroll: ScrollHandle::new(),
+            wants_keyboard: None,
+            fields,
+            watched: Vec::new(),
         };
         form.name_follows(cx);
         form
@@ -551,13 +576,13 @@ impl Form {
 
     /// Hears the fields: anything typed makes the last result stale, a
     /// URL is read into the others, and return connects.
-    fn listen<'f>(
-        plain: impl Iterator<Item = &'f Entity<TextField>>,
+    fn listen(
+        plain: &[Entity<TextField>],
         url: &Entity<TextField>,
         env_query: &Entity<TextField>,
         cx: &mut Context<Self>,
     ) -> Vec<Subscription> {
-        let typed = plain.map(|field| {
+        let typed = plain.iter().map(|field| {
             cx.subscribe(field, |form, _, event: &FieldEvent, cx| match event {
                 FieldEvent::Changed => form.edited(cx),
                 FieldEvent::Submit => form.connect(cx),
@@ -676,6 +701,48 @@ impl Form {
         self.focus_handle(cx).focus(window, cx);
     }
 
+    /// Listens for the keyboard moving to a field, to bring it into view:
+    /// a form can be longer than its window.
+    pub(super) fn watch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.watched.is_empty() {
+            return;
+        }
+        let handles = self.fields.iter().chain([&self.url]);
+        let handles: Vec<FocusHandle> = handles.map(|field| field.focus_handle(cx)).collect();
+        self.watched = handles
+            .iter()
+            .map(|handle| {
+                cx.on_focus(handle, window, |_, window, cx| {
+                    // Heard while a frame is drawn, when none can be asked for.
+                    cx.defer_in(window, Self::reveal);
+                })
+            })
+            .collect();
+    }
+
+    /// Scrolls the field with the keyboard into view, no further than that.
+    fn reveal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut fields = self.fields.iter().chain([&self.url]);
+        let focused = fields.find(|field| field.focus_handle(cx).is_focused(window));
+        let Some(area) = focused.and_then(|field| field.read(cx).area()) else {
+            return;
+        };
+        let view = self.scroll.bounds();
+        // Its label over it, and its edge under it.
+        let (above, below) = (px(AROUND), px(AROUND / 2.));
+        let offset = self.scroll.offset();
+        let by = if area.top() - above < view.top() {
+            view.top() - area.top() + above
+        } else if area.bottom() + below > view.bottom() {
+            view.bottom() - area.bottom() - below
+        } else {
+            return;
+        };
+        self.scroll
+            .set_offset(point(offset.x, (offset.y + by).min(px(0.))));
+        cx.notify();
+    }
+
     /// Anything typed makes the last result stale.
     pub(super) fn edited(&mut self, cx: &mut Context<Self>) {
         if !matches!(self.state, State::Idle | State::Connecting { .. }) {
@@ -735,6 +802,7 @@ impl Form {
         // Copied: the fields below are updated while it is read.
         let text: Box<str> = self.url.read(cx).text().trim().into();
         self.url_problem = None;
+        self.left_out = LeftOut::default();
         if text.is_empty() {
             return self.edited(cx);
         }
@@ -815,6 +883,10 @@ impl Form {
             .as_deref()
             .filter(|_| self.engine.is_named_after_login());
         let database = read.database.as_deref().or(by_default);
+        self.left_out = LeftOut {
+            database: database.is_none(),
+            user: read.user.is_none(),
+        };
         fill(&self.database, database.unwrap_or_default(), cx);
         fill(&self.user, read.user.as_deref().unwrap_or_default(), cx);
         if let Some(password) = &read.password {
@@ -851,6 +923,19 @@ impl Form {
         server
             && (!self.is_lake() || self.lake_filled(cx))
             && (!self.is_one_place() || !self.file.text(cx).is_empty())
+    }
+
+    /// What is still to be filled in, once something has been: a button
+    /// that can't be pressed says why.
+    pub(super) fn wanting(&self, cx: &App) -> Option<Box<str>> {
+        let begun = [&self.url, &self.host, &self.database, &self.user]
+            .into_iter()
+            .chain([&self.file.path, &self.lake.path])
+            .any(|field| !field.read(cx).text().trim().is_empty());
+        if !begun || self.url_problem.is_some() || self.filled(cx) {
+            return None;
+        }
+        self.typed(cx).err()
     }
 
     /// The form as settings, or why it cannot be used yet.
@@ -1366,18 +1451,29 @@ impl Form {
         test: bool,
         cx: &mut Context<Self>,
     ) {
-        let check = cx.new(|cx| Check::start(target, credentials, cx));
+        let check = cx.new(|cx| Check::start(target, credentials, cx).in_form());
         let events = cx.subscribe(&check, |form, _, event: &CheckEvent, cx| {
-            let CheckEvent::Trust(key) = event;
-            // Copied into the job on the store's thread.
-            let key = key.clone();
-            cx.global::<Local>().send(move |store| {
-                // A key that couldn't be stored is asked about again.
-                let done = store.trust_host_key(&key);
-                store.noted(done);
-            });
-            // The store's jobs run in order: the next try reads it.
             let test = matches!(form.state, State::Checked { test: true, .. });
+            match event {
+                CheckEvent::Trust(key) => {
+                    // Copied into the job on the store's thread.
+                    let key = key.clone();
+                    // The store's jobs run in order: the next try reads it.
+                    cx.global::<Local>().send(move |store| {
+                        // A key that couldn't be stored is asked about again.
+                        let done = store.trust_host_key(&key);
+                        store.noted(done);
+                    });
+                }
+                CheckEvent::Encrypt(tls) => form.pick_tls(*tls, cx),
+                CheckEvent::LakeIn(schema) => form.lake_in(schema, cx),
+                CheckEvent::KeyFor(store) => {
+                    // To be filled in first: nothing to try yet.
+                    let field = form.store.ask_for_key(*store).focus_handle(cx);
+                    form.wants_keyboard = Some(field);
+                    return form.edited(cx);
+                }
+            }
             form.state = State::Idle;
             if test {
                 form.test(cx);
@@ -1729,6 +1825,123 @@ mod tests {
             form.picked_via = Via::Proxy;
             assert_eq!(typed(form), "of the proxy");
             assert!(form.way(cx).unwrap_err().contains("proxy’s host"));
+        });
+    }
+
+    /// The forms' fields were squeezed to the window's height, so nothing
+    /// scrolled and what was below it could never be filled in.
+    #[gpui::test]
+    fn every_field_can_be_reached_in_a_low_window(cx: &mut TestAppContext) {
+        use gpui::{ScrollDelta, ScrollEvent, size};
+
+        let (form, cx) =
+            cx.add_window_view(|_, cx| Form::new(None, Vec::new(), Vec::new(), true, cx));
+        cx.simulate_resize(size(px(900.), px(420.)));
+        for (engine, tab) in Engine::ALL
+            .into_iter()
+            .flat_map(|engine| [(engine, Tab::Url), (engine, Tab::Details)])
+        {
+            form.update(cx, |form, cx| {
+                form.pick_engine(engine, cx);
+                form.tab = tab;
+                form.url
+                    .update(cx, |url, cx| url.set_text("postgres://db.example", cx));
+                form.scroll.set_offset(point(px(0.), px(0.)));
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let (view, longest) = form.read_with(cx, |form, _| {
+                (form.scroll.bounds(), form.scroll.max_offset())
+            });
+            let last = |cx: &mut gpui::VisualTestContext| {
+                cx.debug_bounds("fields-end").expect("the end").bottom()
+            };
+            let hidden = last(cx) - view.bottom();
+            assert!(hidden > px(0.), "{engine:?} {tab:?} fits, so says nothing");
+            assert_eq!(longest.y, hidden, "{engine:?} {tab:?}");
+            cx.simulate_event(ScrollEvent {
+                position: view.center(),
+                delta: ScrollDelta::Pixels(point(px(0.), px(-5_000.))),
+                ..ScrollEvent::default()
+            });
+            cx.run_until_parked();
+            assert_eq!(last(cx), view.bottom(), "{engine:?} {tab:?}");
+        }
+    }
+
+    #[gpui::test]
+    fn the_field_with_the_keyboard_is_in_view(cx: &mut TestAppContext) {
+        let (form, cx) =
+            cx.add_window_view(|_, cx| Form::new(None, Vec::new(), Vec::new(), true, cx));
+        cx.simulate_resize(gpui::size(px(900.), px(420.)));
+        form.update(cx, |form, cx| {
+            form.tab = Tab::Details;
+            form.picked_via = Via::Bastion;
+            cx.notify();
+        });
+        // Only a window in front says where its keyboard is.
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        for pick in [
+            (|form: &Form| form.ssh_user.clone()) as fn(&Form) -> Entity<TextField>,
+            |form| form.host.clone(),
+        ] {
+            let field = form.read_with(cx, |form, _| pick(form));
+            cx.update(|window, cx| field.focus_handle(cx).focus(window, cx));
+            cx.run_until_parked();
+            let area = field.read_with(cx, |field, _| field.area()).unwrap();
+            let view = form.read_with(cx, |form, _| form.scroll.bounds());
+            assert!(
+                area.top() >= view.top() && area.bottom() <= view.bottom(),
+                "{area:?} in {view:?}"
+            );
+        }
+    }
+
+    /// What the address leaves out is asked for under it, and a button
+    /// that can't be pressed says what it waits for.
+    #[gpui::test]
+    fn what_an_address_leaves_out_is_asked_for_beside_it(cx: &mut TestAppContext) {
+        let (form, cx) =
+            cx.add_window_view(|_, cx| Form::new(None, Vec::new(), Vec::new(), true, cx));
+        form.update(cx, |form, cx| {
+            assert_eq!(form.wanting(cx), None, "nothing typed yet");
+            form.url
+                .update(cx, |url, cx| url.set_text("postgres://db.example/shop", cx));
+            form.url_typed(cx);
+            let user = LeftOut {
+                database: false,
+                user: true,
+            };
+            assert_eq!(form.left_out, user);
+            assert_eq!(form.wanting(cx).as_deref(), Some("Fill in the user."));
+            form.user.update(cx, |user, cx| user.set_text("ada", cx));
+            assert_eq!(form.wanting(cx), None);
+            assert_eq!(form.left_out, user, "it stays where it is typed");
+        });
+    }
+
+    /// The whole statement pasted, the schema its lake is in with it.
+    #[gpui::test]
+    fn a_pasted_lake_keeps_its_schema(cx: &mut TestAppContext) {
+        let (form, cx) =
+            cx.add_window_view(|_, cx| Form::new(None, Vec::new(), Vec::new(), true, cx));
+        form.update(cx, |form, cx| {
+            let schema = |form: &Form, cx: &App| {
+                form.typed(cx).ok().and_then(|typed| {
+                    match typed.lake.expect("a lake").place.catalog {
+                        sequelizer_engine::lake::LakeCatalog::Postgres { schema } => schema,
+                        _ => None,
+                    }
+                })
+            };
+            let statement = "ATTACH 'ducklake:postgres:host=127.0.0.1 dbname=flights user=ada' \
+                             AS lake (METADATA_SCHEMA 'lake_catalog')";
+            form.url.update(cx, |url, cx| url.set_text(statement, cx));
+            form.url_typed(cx);
+            assert_eq!(schema(form, cx).as_deref(), Some("lake_catalog"));
+            form.lake_in("another", cx);
+            assert_eq!(schema(form, cx).as_deref(), Some("another"));
         });
     }
 

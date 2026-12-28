@@ -295,7 +295,10 @@ impl Connections {
     ) -> Steps {
         let check = cx.new(|cx| Check::start(target, credentials, cx));
         let events = cx.subscribe_in(&check, window, |page, _, event: &CheckEvent, window, cx| {
-            let CheckEvent::Trust(key) = event;
+            // The rest is only offered under a form.
+            let CheckEvent::Trust(key) = event else {
+                return;
+            };
             // Copied into the job on the store's thread.
             let key = key.clone();
             cx.global::<Local>().send(move |store| {
@@ -402,6 +405,8 @@ impl Connections {
             .size_full()
             .overflow_y_scroll()
             .flex()
+            // As tall as what it holds, or there is nothing to scroll.
+            .items_start()
             .justify_center()
             .child(column)
     }

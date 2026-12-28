@@ -175,6 +175,15 @@ impl Error {
         }
     }
 
+    /// The schemas a lake's catalog could be in instead, where none is in
+    /// the one looked in.
+    pub fn lakes_found(&self) -> &[Box<str>] {
+        match self {
+            Self::Lake(error) => error.lakes_found(),
+            _ => &[],
+        }
+    }
+
     /// The fingerprint of a bastion's key that isn't trusted yet.
     pub fn unknown_host_key(&self) -> Option<&HostKey> {
         match self {

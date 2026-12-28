@@ -23,7 +23,7 @@ use std::cell::Cell as StdCell;
 use std::sync::Arc;
 
 use duckdb::InterruptHandle;
-use sequelizer_engine::{Capabilities, Engine, Transaction, Version};
+use sequelizer_engine::{Capabilities, ConnectProblem, Engine, Transaction, Version};
 
 use address::is_far;
 
@@ -365,8 +365,43 @@ fn attached(
     for secret in secrets.into_iter().flatten() {
         sign_in(&connection, &secret)?;
     }
-    connection.execute_batch(&address.catalog.attach(alias, opening))?;
+    if let Err(error) = connection.execute_batch(&address.catalog.attach(alias, opening)) {
+        let error = Error::from(error);
+        // Where it can't be looked for, what was said stands.
+        let elsewhere = (error.connect_problem() == ConnectProblem::NoLake)
+            .then(|| in_another_schema(&address.catalog, &connection))
+            .flatten();
+        return Err(elsewhere.unwrap_or(error));
+    }
     Ok(connection)
+}
+
+/// Where the catalog's PostgreSQL does have a lake, when the schema looked
+/// in has none: asked once, only after that failed.
+fn in_another_schema(catalog: &Catalog<'_>, connection: &duckdb::Connection) -> Option<Error> {
+    const LAKES: &str = "SELECT n.nspname::text FROM pg_catalog.pg_class c \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE c.relname = 'ducklake_metadata' AND c.relkind = 'r' \
+         AND pg_catalog.has_schema_privilege(n.oid, 'USAGE') ORDER BY 1 LIMIT 20";
+    let Catalog::Postgres { schema, .. } = catalog else {
+        return None;
+    };
+    connection.execute_batch(&catalog.look()?).ok()?;
+    let sql = format!(
+        "SELECT * FROM postgres_query({}, {})",
+        literal(address::LOOKED),
+        literal(LAKES)
+    );
+    let mut asked = connection.prepare(&sql).ok()?;
+    let found: Box<[Box<str>]> = asked
+        .query_map([], |row| row.get::<_, String>(0))
+        .ok()?
+        .filter_map(|name| name.ok().map(Into::into))
+        .collect();
+    (!found.is_empty()).then(|| Error::InAnotherSchema {
+        looked_in: schema.unwrap_or("public").into(),
+        found,
+    })
 }
 
 /// The lake's format, which it says itself.

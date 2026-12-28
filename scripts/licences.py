@@ -11,7 +11,7 @@ and icons the app bundles come first.
 
 Run it after any dependency change; `licences_are_current` (a test in the app,
 which runs it with --check) fails until you do. The Windows graph's sources
-must be on this Mac: `cargo fetch --locked --target x86_64-pc-windows-msvc`.
+must be on this Mac: `cargo fetch --locked`.
 
     python3 scripts/licences.py
 
@@ -71,13 +71,14 @@ BUNDLED = [
 
 def shipped(target):
     """The packages compiled into the app for `target`, as (name, version, licence, repository, dir)."""
-    meta = json.loads(
-        subprocess.run(
-            ["cargo", "metadata", "--locked", "--offline", "--format-version", "1",
-             "--filter-platform", target],
-            cwd=ROOT, check=True, capture_output=True, text=True,
-        ).stdout
+    asked = subprocess.run(
+        ["cargo", "metadata", "--locked", "--offline", "--format-version", "1",
+         "--filter-platform", target],
+        cwd=ROOT, stdout=subprocess.PIPE, text=True,
     )
+    if asked.returncode:
+        sys.exit(f"cargo couldn't list what {target} is built from (above): run `cargo fetch --locked`")
+    meta = json.loads(asked.stdout)
     packages = {p["id"]: p for p in meta["packages"]}
     nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
     root = next(p["id"] for p in meta["packages"] if p["name"] == "sequelizer")

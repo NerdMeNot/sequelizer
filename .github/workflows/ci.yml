@@ -27,5 +27,5 @@ jobs:
       - run: cargo clippy -p sequelizer-ai --all-targets --features bedrock --locked -- -D warnings
       # The licences test reads the Windows graph too, offline: every platform's crates.
       - run: cargo fetch --locked
-      - run: cargo test --workspace --locked
+      - run: cargo test --workspace --locked --no-fail-fast
       - run: cargo test -p sequelizer-ai --features bedrock --locked

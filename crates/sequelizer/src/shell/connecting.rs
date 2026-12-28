@@ -156,6 +156,7 @@ impl Shell {
                         let lists = (&shell.explorer, &shell.saved_sql, &shell.history);
                         Self::opened(&connection, &label, saved, lists, cx);
                         shell.moving.since = Some(SystemTime::now());
+                        shell.moving.is_there();
                         // Open tables are read again from the new database.
                         for tab in &mut shell.tabs {
                             if let Some(object) = &tab.object {
@@ -538,6 +539,7 @@ impl Shell {
                     }
                     // Tries at the connection before would take this one's place.
                     shell.moving.lost = None;
+                    shell.moving.forget();
                     shell.txn.ended();
                     shell.link = Self::connect(target, credentials, label, id, cx);
                     shell.explorer.update(cx, Explorer::clear);

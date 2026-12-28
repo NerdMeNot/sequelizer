@@ -61,6 +61,7 @@ impl Shell {
             shell.watch.in_front = always || window.is_window_active();
             shell.watch_again(cx);
             if window.is_window_active() {
+                shell.come_back_to(cx);
                 shell.look_again(cx);
                 shell.read_files_again(cx);
             }

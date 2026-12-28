@@ -50,6 +50,7 @@ impl Shell {
         how: Explain,
         cx: &mut Context<Self>,
     ) {
+        self.wake(cx);
         // Timing it runs it.
         if how == Explain::Run
             && let Some(index) = self.tab_index(number)
@@ -91,7 +92,10 @@ impl Shell {
         ranges: &[std::ops::Range<usize>],
         cx: &mut Context<Self>,
     ) {
-        if self.link.connection().is_none() || ranges.is_empty() {
+        if self.link.connection().is_none()
+            || ranges.is_empty()
+            || self.waits_for_connection(number, editor, ranges, cx)
+        {
             return;
         }
         let Some(index) = self.tab_index(number) else {

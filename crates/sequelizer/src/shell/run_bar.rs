@@ -131,12 +131,12 @@ impl Shell {
                     }),
             )
             .child(self.divider(palette, cx))
-            // Over the bar, which can't run anything meanwhile, so nothing
+            // Over the bar but for Run, which tries at once, so nothing
             // around it moves.
-            .children(
-                self.lost_banner(palette, cx)
-                    .map(|banner| banner.absolute().inset_0()),
-            )
+            .children(self.lost_banner(palette, cx).map(|banner| {
+                let after_run = S3 + RUN + S3;
+                banner.absolute().inset_0().left(px(after_run))
+            }))
     }
 
     /// Run, or Cancel while it runs: safe to press, so it is not red.

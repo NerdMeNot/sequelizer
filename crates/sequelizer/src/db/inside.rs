@@ -637,7 +637,7 @@ pub(super) struct Opened {
 
 /// Whoever opens one is told so here, with what says it ended: never true
 /// where there is no socket to end.
-type Told = oneshot::Sender<Result<(Opened, watch::Receiver<bool>), Error>>;
+type Told = oneshot::Sender<Result<(Opened, watch::Receiver<bool>, Kept), Error>>;
 
 /// Opens the lake or file at `target` on a thread of its own, which then
 /// answers `queue` until every handle is gone.
@@ -646,7 +646,7 @@ pub(super) async fn open(
     read: Read,
     queue: mpsc::Receiver<Request>,
     mut say: Say,
-) -> Result<(Opened, watch::Receiver<bool>), Error> {
+) -> Result<(Opened, watch::Receiver<bool>, Kept), Error> {
     let (reply, opened) = oneshot::channel();
     let io = Handle::current();
     std::thread::Builder::new()
@@ -724,7 +724,7 @@ impl<'s> Desk<'s> {
 }
 
 /// Says how opening went, and answers what is asked if it went well.
-fn hold<E: Inside>(open: Result<E, Error>, reply: Told, desk: Desk<'_>) {
+fn hold<E: Inside>(open: Result<E, Error>, reply: Told, mut desk: Desk<'_>) {
     let held = match open {
         Ok(held) => held,
         Err(error) => {
@@ -739,7 +739,9 @@ fn hold<E: Inside>(open: Result<E, Error>, reply: Told, desk: Desk<'_>) {
     // Held by this thread: dropped with it, it says the connection ended.
     let (_open, never) = watch::channel(false);
     let ended = opened.ended.take().unwrap_or(never);
-    if reply.send(Ok((opened, ended))).is_ok() {
+    // Answered for elsewhere: this thread may be long at something.
+    let kept = std::mem::take(&mut desk.kept);
+    if reply.send(Ok((opened, ended, kept))).is_ok() {
         serve(&held, desk);
     }
 }
@@ -827,7 +829,7 @@ fn serve<E: Inside>(held: &E, mut desk: Desk<'_>) {
                 }
             },
             request => {
-                answer(held, &desk.kept, request);
+                answer(held, request);
                 None
             }
         };
@@ -884,7 +886,7 @@ fn browse<'c, E: Inside>(
                 if matches!(request, Request::Explain { .. }) || held.transaction().is_open() {
                     rows.pause();
                 }
-                answer(held, &desk.kept, request);
+                answer(held, request);
             }
         }
     }
@@ -925,11 +927,8 @@ fn no_rows() -> Error {
 }
 
 /// Answers one request. A reply nobody waits for any more is fine to drop.
-fn answer<E: Inside>(held: &E, kept: &Kept, request: Request) {
+fn answer<E: Inside>(held: &E, request: Request) {
     match request {
-        Request::Secret { which, reply } => {
-            reply.send(kept.secret(which)).ok();
-        }
         Request::Settle { reply } | Request::Close { reply } => {
             reply.send(Ok(())).ok();
         }

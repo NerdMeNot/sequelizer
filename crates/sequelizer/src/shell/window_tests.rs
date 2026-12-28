@@ -11,6 +11,7 @@ mod closing;
 mod converse;
 mod dashboards;
 mod diagram;
+mod dropped;
 mod file;
 mod kept;
 mod lake;

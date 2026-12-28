@@ -178,16 +178,16 @@ pub enum Secret {
 /// task of the connection opened like it, never to a view.
 #[derive(Debug, Clone)]
 pub struct Spare {
-    requests: mpsc::WeakSender<Request>,
+    secrets: mpsc::WeakSender<AskedSecret>,
 }
 
 impl Spare {
     /// The secret the connection signed in with, if it had one.
     async fn secret(&self, which: Secret) -> Result<Option<Box<str>>, Error> {
-        let requests = self.requests.upgrade().ok_or_else(gone)?;
+        let secrets = self.secrets.upgrade().ok_or_else(gone)?;
         let (reply, answer) = oneshot::channel();
-        requests
-            .send(Request::Secret { which, reply })
+        secrets
+            .send(AskedSecret { which, reply })
             .await
             .map_err(|_| gone())?;
         answer.await.map_err(|_| gone())
@@ -433,11 +433,6 @@ enum Request {
         query: Box<Query>,
         rewritten: Box<str>,
         reply: oneshot::Sender<Result<Vec<Comparison>, Error>>,
-    },
-    /// The secret the connection signed in with, for one opened like it.
-    Secret {
-        which: Secret,
-        reply: oneshot::Sender<Option<Box<str>>>,
     },
     /// After a cancel: see `Server::settle_after_cancel`.
     Settle {
@@ -1222,6 +1217,8 @@ impl TableRead {
 #[derive(Debug, Clone)]
 pub struct Connection {
     requests: mpsc::Sender<Request>,
+    /// The secrets it signed in with, for others like it.
+    secrets: mpsc::Sender<AskedSecret>,
     /// Which database it is connected to, for history and the status bar.
     database: Box<str>,
     /// The login it signed in as, for the toolbar.
@@ -1705,6 +1702,7 @@ pub(crate) async fn connect(target: &Target, credentials: Credentials) -> Result
 
 /// The secrets a connection signed in with, kept by its task to open more
 /// like it.
+#[derive(Default)]
 struct Kept {
     password: Option<Box<str>>,
     passphrase: Option<Box<str>>,
@@ -1713,7 +1711,28 @@ struct Kept {
     storage: Option<Box<str>>,
 }
 
+/// The secret a connection signed in with, for one opened like it.
+struct AskedSecret {
+    which: Secret,
+    reply: oneshot::Sender<Option<Box<str>>>,
+}
+
 impl Kept {
+    /// Answers for them on a task of its own, until the connection's last
+    /// handle goes: a dead connection has something it never finishes at the
+    /// head of its queue, and is just when another like it is wanted.
+    fn answered(self) -> mpsc::Sender<AskedSecret> {
+        let (secrets, mut asked) = mpsc::channel::<AskedSecret>(1);
+        // Detached on purpose: it ends with the last handle.
+        drop(tokio::spawn(async move {
+            while let Some(AskedSecret { which, reply }) = asked.recv().await {
+                // Whoever asked may be gone.
+                reply.send(self.secret(which)).ok();
+            }
+        }));
+        secrets
+    }
+
     fn secret(&self, which: Secret) -> Option<Box<str>> {
         let secret = match which {
             Secret::Password => &self.password,
@@ -1833,10 +1852,11 @@ impl Connection {
                 // The lake's thread has the target; the window keeps the
                 // names it shows.
                 let (database, user) = (target.database.clone(), target.user.clone());
-                let (opened, ended) = inside::open(target, read, queue, say).await?;
+                let (opened, ended, kept) = inside::open(target, read, queue, say).await?;
                 remember_all(accepted).await?;
                 return Ok(Self {
                     requests,
+                    secrets: kept.answered(),
                     database,
                     user,
                     canceller: Stop::Inside(
@@ -1854,6 +1874,7 @@ impl Connection {
             let (server, kept) = connect_keeping(&target, credentials, &mut say).await?;
             let connection = Self {
                 requests,
+                secrets: kept.answered(),
                 database: target.database,
                 user: target.user,
                 canceller: Stop::Pg(Box::new(server.canceller())),
@@ -1864,7 +1885,7 @@ impl Connection {
                 ended: server.ended(),
             };
             // Detached on purpose: the task ends when the last handle drops.
-            drop(tokio::spawn(serve(server, kept, queue)));
+            drop(tokio::spawn(serve(server, queue)));
             Ok(connection)
         });
         async move {
@@ -1877,7 +1898,7 @@ impl Connection {
     /// Keychain again; it doesn't keep this one open.
     pub fn spare(&self) -> Spare {
         Spare {
-            requests: self.requests.downgrade(),
+            secrets: self.secrets.downgrade(),
         }
     }
 
@@ -2598,14 +2619,9 @@ async fn drafted_write(
 
 /// Answers requests until every handle is gone, then closes the
 /// connection by dropping it.
-async fn serve(mut server: Server, kept: Kept, mut queue: mpsc::Receiver<Request>) {
+async fn serve(mut server: Server, mut queue: mpsc::Receiver<Request>) {
     while let Some(request) = queue.recv().await {
-        match request {
-            Request::Secret { which, reply } => {
-                reply.send(kept.secret(which)).ok();
-            }
-            request => answer(&mut server, request).await,
-        }
+        answer(&mut server, request).await;
     }
 }
 
@@ -3037,7 +3053,7 @@ pub(crate) mod server_tests {
         ))
         .unwrap();
         let spare = first.spare();
-        assert!(spare.requests.strong_count() > 0);
+        assert!(spare.secrets.strong_count() > 0);
         let second = wait(Connection::open(
             &io,
             Target {
@@ -3056,7 +3072,7 @@ pub(crate) mod server_tests {
         ))
         .unwrap();
         drop((first, third));
-        assert_eq!(spare.requests.strong_count(), 0);
+        assert_eq!(spare.secrets.strong_count(), 0);
         let after = wait(Connection::open(
             &io,
             target(),

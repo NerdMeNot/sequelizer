@@ -74,6 +74,8 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Got back, the connection reads the tab opened here again.
+        self.wake(cx);
         let Some(connection) = self.link.connection() else {
             return;
         };

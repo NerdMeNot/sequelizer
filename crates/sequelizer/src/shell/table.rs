@@ -940,7 +940,7 @@ impl TableView {
         cx.notify();
     }
 
-    fn table(&self) -> Option<&TableRead> {
+    pub(super) fn table(&self) -> Option<&TableRead> {
         match &self.read {
             Read::Ready(table) => Some(table),
             _ => None,

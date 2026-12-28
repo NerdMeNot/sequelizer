@@ -78,5 +78,7 @@ failed, with what the server said. It tries once, so a wrong password is never s
 | Signing in fails | The user and password, and whether that user may connect from where you are |
 
 With the server down, you can still press **Open without connecting** on a saved connection, to read your questions,
-dashboards, saved SQL and history. If a connection drops while you work, Sequelizer reconnects by itself and keeps
-your tabs.
+dashboards, saved SQL and history. If a connection drops while you work, or your
+Mac was asleep, Sequelizer keeps trying until it is back, and keeps your tabs. Opening a table or running a query tries
+at once. A query you run meanwhile runs by itself if the connection is back within half a minute; after that, run it
+again. If a transaction was open, the server has ended it without saving, and nothing is run for you.

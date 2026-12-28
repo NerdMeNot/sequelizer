@@ -3,22 +3,28 @@
 //!
 //! A connection whose socket ends (the server restarted, the network or
 //! the tunnel dropped) is noticed at once, from the driver, with nothing
-//! polled. The window says so over its work and reconnects by itself, up
-//! to five times with growing waits, with the secrets the old connection
-//! still holds; tabs, their SQL and the results already read stay. Once
-//! back, the explorer and catalog are read again. After the fifth try it
-//! is an ordinary failed connection, with Reconnect.
+//! polled. The window says so over its work and reconnects by itself, with
+//! growing waits and the secrets the old connection still holds, until it
+//! is back or the login is refused; coming to the window, running
+//! something or opening a table tries at once. Tabs, their SQL and the
+//! results already read stay. Once back, the explorer and catalog are read
+//! again, and a query run meanwhile runs, if that was just now.
+//!
+//! A connection can also be dead without a word: the Mac slept, or went to
+//! another network. So the server is asked whether it is there after a
+//! sleep, and as the window comes forward after a while.
 //!
 //! The status bar's connection opens a card: where it is connected and as
 //! whom, since when, Reconnect, Close window, Edit connection, and the
 //! other windows (each window holds one connection).
 
-use std::time::{Duration, SystemTime};
+use std::ops::Range;
+use std::time::{Duration, Instant, SystemTime};
 
 use gpui::{
-    AnyElement, Context, Div, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, anchored, deferred,
-    div, point, prelude::FluentBuilder as _, px, rgb,
+    AnyElement, Context, Div, Entity, FutureExt as _, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window,
+    anchored, deferred, div, point, prelude::FluentBuilder as _, px, rgb,
 };
 use sequelizer_engine::way::Way;
 use sequelizer_engine::{ConnectProblem, TlsMode, Transaction};
@@ -37,10 +43,17 @@ use crate::ui::{Button, Kind, badge, dot, icon, keys_chip, popover_shadow};
 use crate::units;
 use crate::windows;
 
-/// Tries to reconnect before it is left to the person.
-pub(super) const TRIES: u8 = 5;
 /// The wait before the first try, doubled before each after it.
 const FIRST_WAIT: Duration = Duration::from_secs(1);
+/// The longest wait between two tries.
+const LONGEST_WAIT: Duration = Duration::from_secs(30);
+/// How long a query waits for the connection: later, whoever ran it is no
+/// longer watching for it.
+const WAITS: Duration = Duration::from_secs(30);
+/// How long a server is given to say it is there.
+const ANSWERS: Duration = Duration::from_secs(5);
+/// Away from the window this long, or asleep, the server is asked first.
+const AWAY: Duration = Duration::from_secs(60);
 /// The card's width.
 const CARD: f32 = 420.;
 
@@ -57,6 +70,45 @@ pub(super) struct Moving {
     /// The window isn't connected, and wasn't before it began to be again:
     /// the bar over it stays until it is.
     pub(super) offline: bool,
+    /// The server being asked whether it is there.
+    asking: Option<Task<()>>,
+    /// Statements run while the connection was away.
+    waiting: Option<Waiting>,
+    /// When the connection was last known or asked to be there.
+    seen: Option<Seen>,
+}
+
+/// Statements that run once the connection is back.
+struct Waiting {
+    tab: u32,
+    ranges: Box<[Range<usize>]>,
+    /// As they were when Run was pressed: changed since, they don't run.
+    sql: Box<[Box<str>]>,
+    since: Instant,
+}
+
+/// A moment on two clocks: one stops while the Mac sleeps.
+#[derive(Clone, Copy)]
+struct Seen {
+    wall: SystemTime,
+    awake: Instant,
+}
+
+impl Seen {
+    fn now() -> Self {
+        Self {
+            wall: SystemTime::now(),
+            awake: Instant::now(),
+        }
+    }
+
+    /// How long ago it was, and how much of that the Mac slept.
+    fn ago(self) -> (Duration, Duration) {
+        let awake = self.awake.elapsed();
+        // A clock set back since says nothing.
+        let wall = self.wall.elapsed().unwrap_or(awake);
+        (wall, wall.saturating_sub(awake))
+    }
 }
 
 /// A connection that dropped, while it is tried again.
@@ -64,7 +116,14 @@ pub(super) struct Lost {
     /// When it dropped, on this Mac's clock ("14:02"), once read.
     at: Option<Box<str>>,
     /// The try under way or waited for, from 1.
-    attempt: u8,
+    attempt: u32,
+    /// A try is under way, not waited for.
+    trying: bool,
+    /// Someone asked for it during the try under way: if that fails, the
+    /// next comes soon.
+    soon: bool,
+    /// Why the last try failed.
+    why: Option<Box<str>>,
     /// A transaction was open: the server ended it, uncommitted.
     ended_transaction: bool,
     /// The tries; replacing it stops them.
@@ -72,11 +131,33 @@ pub(super) struct Lost {
 }
 
 impl Moving {
+    /// The connection just answered.
+    pub(super) fn is_there(&mut self) {
+        self.seen = Some(Seen::now());
+    }
+
+    /// As if the Mac had slept since the connection last answered.
+    #[cfg(all(test, feature = "server-tests"))]
+    pub(super) fn slept(&mut self) {
+        self.seen = Some(Seen {
+            wall: SystemTime::now() - AWAY,
+            awake: Instant::now(),
+        });
+    }
+
+    /// The window goes to another connection: nothing waits for this one.
+    pub(super) fn forget(&mut self) {
+        self.asking = None;
+        self.waiting = None;
+        self.seen = None;
+    }
+
     /// As a window opens on `link`.
     pub(super) fn of(link: &Link) -> Self {
         Self {
             since: matches!(link, Link::Open { .. }).then(SystemTime::now),
             offline: matches!(link, Link::Offline { .. }),
+            seen: matches!(link, Link::Open { .. }).then(Seen::now),
             ..Self::default()
         }
     }
@@ -101,9 +182,17 @@ impl Shell {
         let Some(connection) = self.link.connection() else {
             return;
         };
-        if !connection.has_ended() || self.moving.lost.is_some() {
+        if connection.has_ended() {
+            self.is_lost(cx);
+        }
+    }
+
+    /// The window's connection is gone: says so, and gets it back.
+    fn is_lost(&mut self, cx: &mut Context<Self>) {
+        if self.moving.lost.is_some() {
             return;
         }
+        self.moving.asking = None;
         for tab in &self.tabs {
             for grid in tab.grids() {
                 grid.update(cx, ResultGrid::lost);
@@ -116,9 +205,16 @@ impl Shell {
         self.txn.ended();
         self.cursor_owner = None;
         self.moving.card = None;
+        if ended_transaction {
+            // What was run next belonged to the transaction.
+            self.moving.waiting = None;
+        }
         self.moving.lost = Some(Lost {
             at: None,
             attempt: 1,
+            trying: false,
+            soon: false,
+            why: None,
             ended_transaction,
             tries: Self::try_again(1, FIRST_WAIT, cx),
         });
@@ -145,14 +241,13 @@ impl Shell {
     }
 
     /// Tries to reconnect, from try `from`, waiting `wait` before it and
-    /// twice as long before each after it.
-    fn try_again(from: u8, wait: Duration, cx: &Context<Self>) -> Task<()> {
+    /// twice as long before each after it, up to [`LONGEST_WAIT`].
+    fn try_again(from: u32, wait: Duration, cx: &Context<Self>) -> Task<()> {
         cx.spawn(async move |shell, cx| {
             let mut wait = wait;
-            let mut last = None;
-            for attempt in from..=TRIES {
+            for attempt in from.. {
                 cx.background_executor().timer(wait).await;
-                wait = wait.saturating_mul(2);
+                wait = wait.saturating_mul(2).clamp(FIRST_WAIT, LONGEST_WAIT);
                 let Ok(Some((ready, credentials))) =
                     shell.update(cx, |shell, cx| shell.ready_again(attempt, cx))
                 else {
@@ -178,24 +273,153 @@ impl Shell {
                                 | ConnectProblem::PasswordRefused
                                 | ConnectProblem::LoginRefused
                         );
-                        last = shell
-                            .read_with(cx, |shell, _| {
-                                let target = shell.where_connected()?;
-                                let problem = error.connect_problem();
-                                Some(plainly(problem, &target, &error.to_string()))
-                            })
-                            // The window closed meanwhile.
-                            .unwrap_or_default();
-                        if refused {
-                            break;
+                        let goes_on = shell.update(cx, |shell, cx| {
+                            if shell.not_back(&error, cx) {
+                                wait = FIRST_WAIT;
+                            }
+                            if refused {
+                                shell.gave_up(cx);
+                            }
+                            !refused
+                        });
+                        // Refused, or the window closed meanwhile.
+                        if !goes_on.unwrap_or(false) {
+                            return;
                         }
                     }
                 }
             }
-            shell
-                .update(cx, |shell, cx| shell.gave_up(last.as_deref(), cx))
-                .ok();
         })
+    }
+
+    /// A try failed: why is said, and a query that has waited long enough
+    /// is let go. Whether the next try is to come soon.
+    fn not_back(&mut self, error: &crate::db::Error, cx: &mut Context<Self>) -> bool {
+        let why = self
+            .where_connected()
+            .map(|target| plainly(error.connect_problem(), &target, &error.to_string()));
+        let mut soon = false;
+        if let Some(lost) = &mut self.moving.lost {
+            lost.trying = false;
+            lost.why = why.map(Into::into);
+            soon = std::mem::take(&mut lost.soon);
+        }
+        self.moving
+            .waiting
+            .take_if(|waiting| waiting.since.elapsed() > WAITS);
+        cx.notify();
+        soon
+    }
+
+    /// The window came forward: a dropped connection is tried now, and one
+    /// left a while is asked for.
+    pub(super) fn come_back_to(&mut self, cx: &mut Context<Self>) {
+        if self.moving.lost.is_some() {
+            self.reconnect_now(cx);
+        } else if self.moving.seen.is_some_and(|seen| seen.ago().0 > AWAY) {
+            self.ask_if_there(cx);
+        }
+    }
+
+    /// Asks the server whether it is there, unless something of the
+    /// person's is running or open on it. No answer is a dropped
+    /// connection, which the socket alone may take minutes to say.
+    fn ask_if_there(&mut self, cx: &Context<Self>) {
+        if self.moving.asking.is_some() || !self.is_served() {
+            return;
+        }
+        let Some(connection) = self.quiet() else {
+            return;
+        };
+        self.moving.asking = Some(cx.spawn(async move |shell, cx| {
+            let asked = connection
+                .databases()
+                .with_timeout(ANSWERS, cx.background_executor())
+                .await;
+            // An error is an answer too, unless it is that nothing is there.
+            let there = asked.is_ok_and(|answer| !answer.is_err_and(|error| error.lost()));
+            shell
+                .update(cx, |shell, cx| {
+                    shell.moving.asking = None;
+                    if there {
+                        shell.moving.is_there();
+                        shell.run_waiting(cx);
+                    } else {
+                        shell.is_lost(cx);
+                    }
+                })
+                // The window closed meanwhile.
+                .ok();
+        }));
+    }
+
+    /// Whether running `ranges` has to wait for the connection: it dropped,
+    /// or nobody knows since the Mac slept. They run once it is there.
+    pub(super) fn waits_for_connection(
+        &mut self,
+        tab: u32,
+        editor: &Entity<crate::editor::SqlEditor>,
+        ranges: &[Range<usize>],
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.wake(cx);
+        let ended_transaction = match &self.moving.lost {
+            Some(lost) => lost.ended_transaction,
+            None if self.moving.asking.is_some() => false,
+            None => return false,
+        };
+        // A statement of a transaction that ended isn't run without it.
+        if !ended_transaction {
+            let editor = editor.read(cx);
+            self.moving.waiting = Some(Waiting {
+                tab,
+                ranges: ranges.into(),
+                // Copies to hold against the text once the connection is back.
+                sql: ranges
+                    .iter()
+                    .map(|range| editor.slice(range.clone()).into())
+                    .collect(),
+                since: Instant::now(),
+            });
+        }
+        cx.notify();
+        true
+    }
+
+    /// Something needs the connection now: a dropped one is tried at once,
+    /// and one from before the Mac slept is asked for first.
+    pub(super) fn wake(&mut self, cx: &mut Context<Self>) {
+        if self.moving.lost.is_some() {
+            self.reconnect_now(cx);
+        } else if self.moving.seen.is_some_and(|seen| seen.ago().1 > ANSWERS) {
+            self.ask_if_there(cx);
+        }
+    }
+
+    /// Runs what waited for the connection, if that was just now and its
+    /// text is still what it was.
+    fn run_waiting(&mut self, cx: &mut Context<Self>) {
+        let Some(waiting) = self.moving.waiting.take() else {
+            return;
+        };
+        if waiting.since.elapsed() > WAITS {
+            return;
+        }
+        let Some(tab) = self.tabs.iter().find(|tab| tab.number == waiting.tab) else {
+            return;
+        };
+        let editor = Entity::clone(&tab.editor);
+        let same = {
+            let text = editor.read(cx).text();
+            waiting
+                .ranges
+                .iter()
+                .zip(&waiting.sql)
+                .all(|(range, sql)| text.get(range.clone()) == Some(&**sql))
+        };
+        if same {
+            self.run(waiting.tab, &editor, &waiting.ranges, cx);
+        }
     }
 
     /// Where to connect again and with what, for try `attempt`: the same
@@ -203,11 +427,12 @@ impl Shell {
     /// so nothing is read or asked again.
     fn ready_again(
         &mut self,
-        attempt: u8,
+        attempt: u32,
         cx: &mut Context<Self>,
     ) -> Option<(impl Future<Output = Target> + use<>, Credentials)> {
         let lost = self.moving.lost.as_mut()?;
         lost.attempt = attempt;
+        lost.trying = true;
         cx.notify();
         let connection = self.link.connection()?;
         let credentials = Credentials::like(&connection.spare());
@@ -239,6 +464,7 @@ impl Shell {
         let label = label.clone();
         self.moving.lost = None;
         self.moving.since = Some(SystemTime::now());
+        self.moving.is_there();
         let saved = self.saved.as_ref().map(|s| s.id);
         let lists = (&self.explorer, &self.saved_sql, &self.history);
         Self::opened(&connection, &label, saved, lists, cx);
@@ -253,13 +479,15 @@ impl Shell {
         };
         self.place_assistant(cx);
         self.place_questions(cx);
+        self.run_waiting(cx);
         cx.notify();
     }
 
-    /// Every try failed, the last for `why`: the window is offline, with
-    /// Connect.
-    fn gave_up(&mut self, why: Option<&str>, cx: &mut Context<Self>) {
+    /// The login is refused, so trying again won't help: the window is
+    /// offline, with Connect.
+    fn gave_up(&mut self, cx: &mut Context<Self>) {
         let lost = self.moving.lost.take();
+        self.moving.waiting = None;
         let (Link::Open { label, .. }, Some(target)) = (&self.link, self.where_connected()) else {
             return;
         };
@@ -269,7 +497,9 @@ impl Shell {
             .map_or_else(String::new, |at| format!(" at {at}"));
         let why = format!(
             "Lost the connection{at}. {}",
-            why.unwrap_or("The server didn’t answer.")
+            lost.as_ref()
+                .and_then(|lost| lost.why.as_deref())
+                .unwrap_or("The server didn’t answer.")
         );
         // On the database it was on, which may not be the one saved.
         let database = self.link.scope().database.into();
@@ -285,9 +515,15 @@ impl Shell {
 
     /// Reconnect now: the next try starts at once.
     fn reconnect_now(&mut self, cx: &mut Context<Self>) {
-        let Some(attempt) = self.moving.lost.as_ref().map(|lost| lost.attempt) else {
+        let Some(lost) = &mut self.moving.lost else {
             return;
         };
+        if lost.trying {
+            // Left to finish.
+            lost.soon = true;
+            return;
+        }
+        let attempt = lost.attempt;
         let tries = Self::try_again(attempt, Duration::ZERO, cx);
         if let Some(lost) = &mut self.moving.lost {
             lost.tries = tries;
@@ -296,7 +532,7 @@ impl Shell {
     }
 
     /// Whether the connection dropped and is being got back.
-    pub(super) const fn reconnecting(&self) -> Option<u8> {
+    pub(super) const fn reconnecting(&self) -> Option<u32> {
         match &self.moving.lost {
             Some(lost) => Some(lost.attempt),
             None => None,
@@ -313,6 +549,8 @@ impl Shell {
             .map_or_else(String::new, |at| format!(" at {at}"));
         let kept = if lost.ended_transaction {
             "The transaction you had open ended uncommitted."
+        } else if self.moving.waiting.is_some() {
+            "Your query runs if it’s back in a moment."
         } else {
             "This is what was last read."
         };
@@ -333,8 +571,9 @@ impl Shell {
                 .body()
                 .child(icon(Icon::Alert, ICON_SMALL, palette.warning))
                 .child(div().flex_1().min_w_0().truncate().child(format!(
-                    "Lost the connection{when}. Trying again by itself, {} of {TRIES}. {kept}",
-                    lost.attempt
+                    "Lost the connection{when}. Trying again by itself. {kept}{}{}",
+                    if lost.why.is_some() { " " } else { "" },
+                    lost.why.as_deref().unwrap_or_default()
                 )))
                 .children(saved.map(|id| {
                     Button::new("lost-edit", "Edit connection")

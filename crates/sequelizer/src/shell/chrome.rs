@@ -286,10 +286,7 @@ impl Shell {
     /// The status bar's light and words for the connection.
     fn connection_state(&self, palette: &Palette) -> (u32, String) {
         match (&self.link, self.reconnecting()) {
-            (_, Some(attempt)) => (
-                palette.warning,
-                format!("Reconnecting… try {attempt} of {}", super::moving::TRIES),
-            ),
+            (_, Some(attempt)) => (palette.warning, format!("Reconnecting… try {attempt}")),
             (Link::Connecting { .. }, None) => (palette.amber, "Connecting…".to_owned()),
             (Link::Open { connection, .. }, None) => (palette.ok, connection.engine_said()),
             // The bar at the top says why.

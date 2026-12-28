@@ -23,7 +23,7 @@ A native Mac app for looking around a database, querying it, charting it, and as
 
 You need a Mac with Apple silicon, on macOS 13 or newer. Downloads are on the
 [releases page](https://github.com/NerdMeNot/sequelizer/releases): open the disk image and drag Sequelizer into
-Applications. If nothing is there yet, the first alpha is on its way; you can [build it](CONTRIBUTING.md) meanwhile.
+Applications. You can also [build it yourself](CONTRIBUTING.md).
 
 Linux and Windows are coming soon.
 

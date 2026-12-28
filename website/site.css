@@ -126,5 +126,7 @@ article header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 1
   .look [role="tabpanel"] { overflow-x: auto; margin-right: calc(-1 * var(--edge)); } .look img { width: 820px; max-width: none; } .say { min-height: 5.6em; }
   .route { flex-direction: column; align-items: flex-start; } .wire { flex: none; width: 6px; height: 34px; margin-left: 30px; animation-name: down; } @keyframes down { from { transform: scaleY(0); } } .pick button { padding: 6px 14px 6px 6px; gap: 9px; font-size: 16px; } .pick img { width: 32px; height: 32px; } .names { grid-template-columns: 1fr 1fr; } .names button { min-height: 54px; } .line { min-height: 440px; align-content: start; }
 }
-@media (max-width: 560px) { .top nav a:not([href$="get.html"], .gh) { display: none; } }
+/* On a phone the pages have a row of their own, under the name and the way to GitHub. */
+@media (max-width: 560px) { .top { flex-wrap: wrap; height: auto; padding-block: 18px 10px; gap: 6px 0; } .top::after { content: ""; flex-basis: 100%; order: 2; } .top nav { display: contents; } .top nav .gh { order: 1; } .top nav a:not(.gh) { display: flex; align-items: center; min-height: 44px; order: 3; } }
+@media (max-width: 359px) { .top nav a:not(.gh) { font-size: 14px; } }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } *, ::before, ::after { animation: none !important; transition: none !important; } }

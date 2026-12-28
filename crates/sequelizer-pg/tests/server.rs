@@ -6868,6 +6868,8 @@ async fn who_owns_what_a_login_may_not_touch_can_be_asked() {
 /// leaves nothing behind.
 #[cfg(test)]
 mod optimise {
+    use std::time::{Duration, Instant};
+
     use sequelizer_engine::health::Statement;
     use sequelizer_engine::optimise::{Facts, Finding, Same, Trial, TrialStep, What, findings};
     use sequelizer_pg::Error;
@@ -7039,10 +7041,45 @@ mod optimise {
             );
         }
 
+        left_half_way(&server, &db, &trial).await;
         rewrite(&server, &facts).await;
         db.batch_execute("DROP SCHEMA sqz_opt CASCADE")
             .await
             .unwrap();
+    }
+
+    /// Given up while its index is being made, it lets go at once.
+    async fn left_half_way(
+        server: &sequelizer_pg::Server,
+        db: &tokio_postgres::Client,
+        trial: &Trial,
+    ) {
+        // Making the index waits for this, up to its three seconds.
+        db.batch_execute("BEGIN; LOCK TABLE sqz_opt.orders IN ROW EXCLUSIVE MODE")
+            .await
+            .unwrap();
+        let building = tokio::sync::Notify::new();
+        let say = |step| {
+            if matches!(step, TrialStep::Building { .. }) {
+                building.notify_one();
+            }
+        };
+        tokio::select! {
+            tried = server.try_index(trial, say) => panic!("not left: {tried:?}"),
+            () = async {
+                building.notified().await;
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            } => {}
+        }
+        let left = Instant::now();
+        server.undo_trial().await;
+        assert!(
+            left.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            left.elapsed()
+        );
+        db.batch_execute("COMMIT").await.unwrap();
+        assert!(!server.inside_transaction().await.unwrap());
     }
 
     async fn rewrite(server: &sequelizer_pg::Server, facts: &Facts) {

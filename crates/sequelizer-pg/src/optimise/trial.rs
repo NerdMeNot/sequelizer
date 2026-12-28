@@ -78,13 +78,21 @@ impl Server {
         Ok(tried)
     }
 
-    /// Ends a trial left half way: nothing of it stays.
+    /// Ends a trial left half way: nothing of it stays. What it was running
+    /// is stopped first: an index half made keeps the table's writes
+    /// waiting.
     pub async fn undo_trial(&self) {
-        // Failing means the session is gone, and the server has undone it.
-        self.client
-            .batch_execute("ROLLBACK; DEALLOCATE ALL")
-            .await
-            .ok();
+        // Unheard, it runs to its end or its time limit, and is undone then.
+        self.canceller().cancel().await.ok();
+        for _ in 0..2 {
+            // The cancel may stop the first of these instead, so there is a
+            // second. Both failing means the session is gone, and the
+            // server has undone it.
+            let undone = self.client.batch_execute("ROLLBACK; DEALLOCATE ALL").await;
+            if undone.is_ok() {
+                break;
+            }
+        }
     }
 
     async fn tried(&self, trial: &Trial, say: &(impl Fn(TrialStep) + Sync)) -> Result<Tried> {

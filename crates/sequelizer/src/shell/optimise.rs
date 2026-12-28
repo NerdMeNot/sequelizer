@@ -617,6 +617,12 @@ impl Optimise {
         Some((at, finding.key()))
     }
 
+    /// Whether an index is being tried, on a connection of its own.
+    #[cfg(all(test, feature = "server-tests"))]
+    pub(super) fn trying_there(&self) -> bool {
+        self.trying.as_ref().is_some_and(Trying::is_open)
+    }
+
     /// Whether the last trial helped, once there is one.
     #[cfg(all(test, feature = "server-tests"))]
     pub(super) fn tried(&self) -> Option<bool> {

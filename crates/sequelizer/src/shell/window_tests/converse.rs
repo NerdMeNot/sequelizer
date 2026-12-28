@@ -80,7 +80,7 @@ pub(super) fn settled(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
 }
 
 /// Who ran each statement here, newest first, with how it went.
-fn audited(name: &'static str, cx: &VisualTestContext) -> Vec<(Actor, String, String)> {
+pub(super) fn audited(name: &'static str, cx: &VisualTestContext) -> Vec<(Actor, String, String)> {
     let asking = cx.read(|cx| {
         cx.global::<Local>().ask(move |store| {
             let scope = Scope {

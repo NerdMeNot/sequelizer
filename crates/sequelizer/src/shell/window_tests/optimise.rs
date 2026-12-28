@@ -128,11 +128,21 @@ fn an_index_is_found_tried_run_and_followed(cx: &mut TestAppContext) {
 
     // Stopped half way, it is undone too, and says nothing of the kind.
     click("try-it", cx);
-    if cx.debug_bounds("trial-stop").is_some() {
-        click("trial-stop", cx);
-    }
+    until(cx, "the trial to have its connection", |cx| {
+        view.read_with(cx, |view, _| view.trying_there())
+    });
+    click("trial-stop", cx);
     idle(&view, cx);
     assert_eq!(indexes(NAME, cx), before);
+    let kept = |cx: &VisualTestContext| -> Vec<String> {
+        let log = super::converse::audited(NAME, cx);
+        log.into_iter().map(|(_, _, outcome)| outcome).collect()
+    };
+    until(cx, "what was stopped to be kept", |cx| {
+        kept(cx)
+            .iter()
+            .any(|said| said == "stopped and rolled back")
+    });
 
     // Its SQL waits in Query for the person to run it.
     click("open-sql", cx);

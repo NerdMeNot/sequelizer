@@ -6,6 +6,7 @@ use gpui::{
     prelude::*, px, relative, rgb,
 };
 use sequelizer_engine::optimise::{Facts, Finding, Trial, TrialStep, Tried, What, time_said};
+use sequelizer_store::SavedConnection;
 
 use super::given::{Then, missing};
 use super::ground::{connect, ground};
@@ -30,6 +31,10 @@ const DOT: f32 = 9.;
 pub(super) struct Trying {
     pub key: String,
     pub on: SharedString,
+    /// Where it runs, if that is a saved connection, and what it runs:
+    /// for the audit log.
+    saved: Option<Box<SavedConnection>>,
+    sql: String,
     others: usize,
     heard: Heard,
     /// Its own connection, once open: Stop ends what runs there.
@@ -38,6 +43,11 @@ pub(super) struct Trying {
 }
 
 impl Trying {
+    #[cfg(all(test, feature = "server-tests"))]
+    pub(super) const fn is_open(&self) -> bool {
+        self.connection.is_some()
+    }
+
     /// Each thing the trial does, whether it is done, and its figure.
     fn doings(&self, table: &str) -> [(String, bool, Option<String>); 5] {
         let Heard {
@@ -185,7 +195,6 @@ impl Optimise {
         let opening = connect(&ground, place, cx);
         let sql = trial_index_sql(self.dialect(), &trial.schema, &trial.table, &trial.index);
         let others = trial.others.len();
-        let on = ground.name.clone(); // a cheap shared string
         let task = cx.spawn(async move |view, cx| {
             let result = match opening.await {
                 Ok(connection) => {
@@ -219,7 +228,10 @@ impl Optimise {
                 Err(why) => Err((None, why.to_string())),
             };
             view.update(cx, |view, cx| {
-                let key = view.trying.take().map(|trying| trying.key);
+                // Stopped: that was said and kept then.
+                let Some(trying) = view.trying.take() else {
+                    return;
+                };
                 let outcome = match &result {
                     Ok(tried) => format!(
                         "tried and rolled back: {} became {}",
@@ -229,20 +241,19 @@ impl Optimise {
                     Err((_, why)) => format!("error: {why}"),
                 };
                 cx.emit(OptimiseEvent::Tried {
-                    on: ground.saved,
-                    sql,
+                    on: trying.saved,
+                    sql: trying.sql,
                     outcome,
                 });
-                let on = ground.name;
-                match (key, result) {
-                    (Some(key), Err((Some(missing), _))) => {
+                let (key, on) = (trying.key, trying.on);
+                match result {
+                    Err((Some(missing), _)) => {
                         view.ask_what(key, missing, Then::Try, cx);
                     }
-                    (Some(key), result) => {
+                    result => {
                         let result = result.map_err(|(_, why)| why.into());
                         view.outcomes.push((key, Outcome { on, result }));
                     }
-                    (None, _) => {}
                 }
                 cx.notify();
             })
@@ -251,7 +262,9 @@ impl Optimise {
         });
         self.trying = Some(Trying {
             key: key.to_owned(),
-            on,
+            on: ground.name,
+            saved: ground.saved,
+            sql,
             others,
             heard: Heard::default(),
             connection: None,
@@ -270,6 +283,11 @@ impl Optimise {
             // Detached on purpose: the server puts itself back whether or
             // not anyone waits for it.
             drop(connection.cancel(cx.global::<Io>()));
+            cx.emit(OptimiseEvent::Tried {
+                on: trying.saved,
+                sql: trying.sql,
+                outcome: "stopped and rolled back".to_owned(),
+            });
         }
         let on = trying.on;
         let result = Err(format!("Stopped. {} is as it was.", capital(&on)).into());

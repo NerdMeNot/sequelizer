@@ -330,6 +330,10 @@ fn settings_opens_from_the_rail_a_key_and_set_up_ai(cx: &TestAppContext) {
     });
     click("ai-set-up", cx);
     assert!(in_settings(cx), "from Set up AI");
+    assert!(
+        cx.debug_bounds("vendor-ollama").is_some(),
+        "who could answer"
+    );
 }
 
 /// Quit in the Dock's menu, or logging out: the system asks, and the app

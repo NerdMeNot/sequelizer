@@ -25,6 +25,9 @@ use crate::secrets::Secrets;
 /// The longest a check may take before it counts as failed: long enough
 /// for a cold local model to load, short enough not to look stuck.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(45);
+/// The same on this Mac, where the model may first be read from the disk
+/// into memory: many gigabytes of it.
+const LOCAL_CHECK_TIMEOUT: Duration = Duration::from_secs(180);
 
 /// Where a key comes from for one request.
 #[derive(Debug)]
@@ -163,12 +166,13 @@ pub fn check(
         let credential = credential(vendor, key).await?;
         let gateway = Gateway::connect_at(&route, credential, address.as_deref())
             .map_err(|error| error.trouble(vendor))?;
-        match tokio::time::timeout(CHECK_TIMEOUT, gateway.check()).await {
+        let allowed = allowed(vendor, CHECK_TIMEOUT, LOCAL_CHECK_TIMEOUT);
+        match tokio::time::timeout(allowed, gateway.check()).await {
             Ok(checked) => checked.map_err(|error| error.trouble(vendor)),
             Err(_) => Err(trouble(
-                format!("No answer in {} s", CHECK_TIMEOUT.as_secs()),
+                format!("No answer in {} s", allowed.as_secs()),
                 format!(
-                    "{} didn't answer in time. Check this Mac's network, or try again.",
+                    "{} didn't answer in time. Try again; for one on the network, check that this Mac reaches it.",
                     sequelizer_ai::display_name(vendor)
                 ),
             )
@@ -193,6 +197,18 @@ pub enum Heard {
 /// The longest one step of an answer may take: a slow model writing a long
 /// reply, not a stuck one.
 const STEP_TIMEOUT: Duration = Duration::from_secs(120);
+/// The same on this Mac, which reads and thinks far slower than a
+/// provider's machines.
+const LOCAL_STEP_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// `usual`, or `local` where `vendor` runs on this Mac.
+fn allowed(vendor: &str, usual: Duration, local: Duration) -> Duration {
+    if sequelizer_ai::group(vendor) == Group::OnThisMac {
+        local
+    } else {
+        usual
+    }
+}
 
 /// The most a reply may run to: the assistant answers briefly.
 const STEP_TOKENS: u64 = 1_500;
@@ -415,10 +431,11 @@ async fn send(
                 None => gateway.step(&mut conversation, turn).await,
             }
         };
-        let stepped = match tokio::time::timeout(STEP_TIMEOUT, stepping).await {
+        let allowed = allowed(vendor, STEP_TIMEOUT, LOCAL_STEP_TIMEOUT);
+        let stepped = match tokio::time::timeout(allowed, stepping).await {
             Ok(stepped) => stepped.map_err(|error| error.trouble(vendor)),
             Err(_) => Err(trouble(
-                format!("No answer in {} s", STEP_TIMEOUT.as_secs()),
+                format!("No answer in {} s", allowed.as_secs()),
                 "The model didn't answer in time. Try again, or pick a faster model in Settings › General.",
             )
             .because(Cause::Slow)),
@@ -498,23 +515,24 @@ pub fn served(
     }
 }
 
-/// The models a local Ollama server has pulled, or why it didn't answer.
+/// The models `vendor`'s server on this Mac has, where it usually answers,
+/// or why it didn't.
 /// Asked only while the settings window is open.
 pub fn local_models(
     io: &Io,
-    address: Option<Box<str>>,
+    vendor: &'static str,
 ) -> impl Future<Output = Result<Vec<LocalModel>, Trouble>> + use<> {
     let task = io.spawn(async move {
         // A server that is running answers at once; one that isn't refuses
         // at once. Two seconds covers a busy one.
         match tokio::time::timeout(
             Duration::from_secs(2),
-            sequelizer_ai::ollama_models(address.as_deref()),
+            sequelizer_ai::served_models(vendor, Credential::None, None),
         )
         .await
         {
-            Ok(listed) => listed.map_err(|error| error.trouble("ollama")),
-            Err(_) => Err(trouble("No answer in 2 s", "Ollama isn't answering.")),
+            Ok(listed) => listed.map_err(|error| error.trouble(vendor)),
+            Err(_) => Err(trouble("No answer in 2 s", "It isn't answering.")),
         }
     });
     async move {

@@ -34,8 +34,8 @@ impl Unset {
     pub(in crate::shell) const fn page(self) -> Page {
         match self.keyless {
             Some(vendor) => Page::Provider(vendor),
-            // A provider to add, or a model to pick: both are there.
-            None => Page::General,
+            // Straight to who could: from there, one press or a key.
+            None => Page::Add(None),
         }
     }
 

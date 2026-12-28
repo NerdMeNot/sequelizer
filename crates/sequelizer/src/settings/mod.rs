@@ -10,6 +10,7 @@
 mod access;
 mod environments;
 mod general;
+mod nearby;
 mod provider;
 
 pub use general::ON_OFF;
@@ -40,6 +41,8 @@ use crate::theme::ty::Type as _;
 use crate::theme::{self, Palette};
 use crate::ui::{Button, Kind, icon};
 use crate::units;
+
+use nearby::Nearby;
 
 /// How wide a page's cards are: past it, a row's name and its control are
 /// too far apart to read as one.
@@ -100,17 +103,6 @@ struct Saved {
     environment_use: Vec<(i64, u32)>,
 }
 
-/// A local Ollama server: looked for when the window opens.
-enum Ollama {
-    /// AI is off: not looked for.
-    Unasked,
-    Looking {
-        _task: Task<()>,
-    },
-    Running(Vec<LocalModel>),
-    Absent,
-}
-
 /// The check in flight, or the last one's failure.
 enum Checking {
     Idle,
@@ -135,7 +127,11 @@ pub struct Settings {
     focus: FocusHandle,
     page: Page,
     saved: Option<Saved>,
-    ollama: Ollama,
+    /// The model servers on this Mac; empty while AI is off, when none
+    /// is looked for.
+    nearby: Vec<(&'static str, Nearby)>,
+    /// A command shown here was copied.
+    copied: bool,
     key: Entity<TextField>,
     address: Entity<TextField>,
     /// The model's name, where only the person knows it.
@@ -351,14 +347,14 @@ impl Settings {
             }),
         ];
         // Nothing is looked for while AI is off; turned on here, it is.
-        let ollama = if ai_switch::in_app(cx) {
-            Self::look_for_ollama(cx)
+        let nearby = if ai_switch::in_app(cx) {
+            Self::look_nearby(cx)
         } else {
-            Ollama::Unasked
+            Vec::new()
         };
         let switched = cx.observe_global::<ai_switch::Switches>(|settings, cx| {
-            if ai_switch::in_app(cx) && matches!(settings.ollama, Ollama::Unasked) {
-                settings.ollama = Self::look_for_ollama(cx);
+            if ai_switch::in_app(cx) && settings.nearby.is_empty() {
+                settings.nearby = Self::look_nearby(cx);
             }
             cx.notify();
         });
@@ -366,7 +362,8 @@ impl Settings {
             focus: cx.focus_handle(),
             page,
             saved: None,
-            ollama,
+            nearby,
+            copied: false,
             key,
             address,
             model,
@@ -414,11 +411,15 @@ impl Settings {
         self.environments.reset();
         self.checking = Checking::Idle;
         self.changing = None;
+        self.copied = false;
         self.editing_limit = false;
         self.show_older = false;
         self.model.update(cx, |field, cx| field.set_text("", cx));
         self.key.update(cx, |field, cx| field.set_text("", cx));
         self.filter.update(cx, |field, cx| field.set_text("", cx));
+        if let Page::Add(Some(vendor)) = page {
+            self.offer_nearby(vendor);
+        }
         let address = match page {
             Page::Provider(vendor) => self
                 .provider(vendor)
@@ -566,24 +567,6 @@ impl Settings {
             .connections
             .iter()
             .find(|conn| conn.saved.id == id)
-    }
-
-    fn look_for_ollama(cx: &Context<Self>) -> Ollama {
-        let looking = ai::local_models(cx.global::<Io>(), None);
-        let task = cx.spawn(async move |settings, cx| {
-            let found = looking.await;
-            settings
-                .update(cx, |settings, cx| {
-                    settings.ollama = match found {
-                        Ok(models) => Ollama::Running(models),
-                        Err(_) => Ollama::Absent,
-                    };
-                    cx.notify();
-                })
-                // The window closed meanwhile.
-                .ok();
-        });
-        Ollama::Looking { _task: task }
     }
 
     fn provider(&self, vendor: &str) -> Option<&AiProvider> {
@@ -853,16 +836,25 @@ struct ModelRow {
     provider: &'static str,
     price: String,
     context: String,
-    tools: bool,
+    /// Whether it calls tools, where that is known.
+    tools: Option<bool>,
     /// What this month would have cost on it, once the job was used.
     month: Option<f64>,
 }
 
-/// Whether a model calls tools: yes, or no in `no`.
-fn tools_cell(palette: &Palette, tools: bool, no: u32) -> Div {
+/// Whether a model calls tools: yes, no in `no`, or not known.
+fn tools_cell(palette: &Palette, tools: Option<bool>, no: u32) -> Div {
     cell(50.)
-        .text_color(rgb(if tools { palette.ok } else { no }))
-        .child(if tools { "yes" } else { "no" })
+        .text_color(rgb(match tools {
+            Some(true) => palette.ok,
+            Some(false) => no,
+            None => palette.muted,
+        }))
+        .child(match tools {
+            Some(true) => "yes",
+            Some(false) => "no",
+            None => "—",
+        })
 }
 
 /// A label, a value, and what can be done about it.
@@ -901,7 +893,7 @@ fn pick_row(
     palette: &Palette,
     cx: &Context<Settings>,
 ) -> impl IntoElement + use<> {
-    let pickable = row.tools;
+    let pickable = row.tools != Some(false);
     let reference = row.reference;
     div()
         .id(("model", i))
@@ -1091,19 +1083,17 @@ impl Settings {
     /// keys in this app's environment.
     fn found(&self) -> Vec<(&'static str, String)> {
         let set_up = |vendor: &str| self.provider(vendor).is_some();
-        let ollama = match &self.ollama {
-            Ollama::Running(models) if !set_up("ollama") => Some((
-                "ollama",
-                format!(
-                    "Running at localhost:11434 with {} model{}",
-                    models.len(),
-                    if models.len() == 1 { "" } else { "s" }
-                ),
-            )),
-            _ => None,
-        };
-        ollama
-            .into_iter()
+        self.nearby
+            .iter()
+            .filter(|(vendor, _)| !set_up(vendor))
+            .filter_map(|(vendor, nearby)| match nearby {
+                Nearby::Running(models) => {
+                    let count = u64::try_from(models.len()).unwrap_or(0);
+                    let count = units::count(count, "model", "models");
+                    Some((*vendor, format!("Running on this Mac with {count}")))
+                }
+                Nearby::Looking { .. } | Nearby::Absent => None,
+            })
             .chain(
                 sequelizer_ai::providers()
                     .map(ProviderInfo::vendor)
@@ -1125,6 +1115,14 @@ impl Settings {
         }
     }
 
+    /// Whether the last check of `vendor` was of `model`, and passed.
+    fn passed(&self, vendor: &str, model: &str) -> bool {
+        self.provider(vendor)
+            .and_then(|provider| provider.checked.as_ref())
+            .and_then(|check| check.model.split_once('/'))
+            .is_some_and(|(_, checked)| checked == model)
+    }
+
     /// The models `vendor` offers: the catalog's, or those pulled on this
     /// Mac. Older (deprecated) ones only when asked.
     fn model_rows(&self, vendor: &'static str, older: bool, spend: &AiSpend) -> Vec<ModelRow> {
@@ -1137,7 +1135,7 @@ impl Settings {
                 provider,
                 price: "free".into(),
                 context: "—".into(),
-                tools: true,
+                tools: None,
                 month: spend.job(ANSWERS).is_some().then_some(0.0),
             }];
         }
@@ -1159,8 +1157,11 @@ impl Settings {
                             None => "—".into(),
                         },
                         context: tokens(listed.and_then(ModelInfo::context_window)),
-                        // A server doesn't always say; the check finds out.
-                        tools: m.calls_tools.unwrap_or(true),
+                        // A server doesn't always say; the check found out
+                        // for the one it asked.
+                        tools: m
+                            .calls_tools
+                            .or_else(|| self.passed(vendor, &m.id).then_some(true)),
                         month: match listed {
                             Some(listed) => month_on(spend, listed),
                             None if local => spend.job(ANSWERS).is_some().then_some(0.0),
@@ -1180,7 +1181,7 @@ impl Settings {
                 provider,
                 price: price(m),
                 context: tokens(m.context_window()),
-                tools: m.calls_tools(),
+                tools: Some(m.calls_tools()),
                 month: month_on(spend, m),
             })
             .collect()
@@ -1204,7 +1205,7 @@ impl Settings {
             0
         };
         let what = if vendor == "ollama" {
-            "pulled on this Mac; pull more with ollama pull <name>".to_owned()
+            "on this Mac; fetch more with ollama pull <name>".to_owned()
         } else if lists(vendor) == Lists::Typed {
             "the one you named".to_owned()
         } else if !catalogued {
@@ -1714,6 +1715,60 @@ mod tests {
         let kept = cx.foreground_executor().block_on(kept).unwrap().unwrap();
         assert_eq!(kept.as_deref(), Some("system"));
         assert!(cx.read(theme::trouble).is_none());
+    }
+
+    /// A server found running on this Mac has nothing to type: its models
+    /// are there to pick from at once. One that isn't running says how to
+    /// get it going, and the button looks again.
+    #[gpui::test]
+    fn a_model_on_this_mac_is_picked_at_once(cx: &mut gpui::TestAppContext) {
+        let (settings, cx) = opened(Page::General, cx);
+        until(cx, "the look round to end", |cx| {
+            settings.read_with(cx, |settings, _| {
+                !settings.nearby.is_empty()
+                    && settings
+                        .nearby
+                        .iter()
+                        .all(|(_, nearby)| !matches!(nearby, Nearby::Looking { .. }))
+            })
+        });
+        let model = |id: &str| LocalModel {
+            id: id.into(),
+            calls_tools: None,
+        };
+        settings.update_in(cx, |settings, window, cx| {
+            let two = vec![model("gemma3:4b"), model("qwen3.5:9b")];
+            settings.found_nearby("ollama", Nearby::Running(two), cx);
+            settings.found_nearby("lmstudio", Nearby::Absent, cx);
+            settings.show(Page::Add(Some("ollama")), window, cx);
+        });
+        until(cx, "its models", |cx| {
+            cx.debug_bounds("offered-1").is_some()
+        });
+
+        settings.update_in(cx, |settings, window, cx| {
+            settings.show(Page::Add(Some("lmstudio")), window, cx);
+        });
+        until(cx, "what to do", |cx| {
+            cx.debug_bounds("nearby-steps").is_some() && cx.debug_bounds("add-check").is_some()
+        });
+        assert!(settings.read_with(cx, |settings, cx| settings.is_awaited("lmstudio", cx)));
+        // Started meanwhile: the page moves on by itself.
+        settings.update(cx, |settings, cx| {
+            settings.found_nearby("lmstudio", Nearby::Running(vec![model("m")]), cx);
+        });
+        until(cx, "its model", |cx| cx.debug_bounds("offered-0").is_some());
+
+        settings.update_in(cx, |settings, window, cx| {
+            settings.found_nearby("ollama", Nearby::Absent, cx);
+            settings.show(Page::Add(Some("ollama")), window, cx);
+        });
+        until(cx, "the command", |cx| {
+            cx.debug_bounds("nearby-pull").is_some()
+        });
+        press("nearby-pull", cx);
+        let copied = cx.read(App::read_from_clipboard).unwrap();
+        assert_eq!(copied.text().as_deref(), Some("ollama pull qwen3.5:9b"));
     }
 
     /// The app's switch, from Settings: off, the section shows it alone

@@ -127,8 +127,19 @@ struct Failure {
     code: Option<Box<str>>,
     hint: Option<Box<str>>,
     at: Option<Placed>,
+    /// The table it likely meant.
+    meant: Option<Renamed>,
     /// Set when the login may not do it, rather than it being wrong.
     refused: Option<Refused>,
+}
+
+/// A wrong name in the editor, and the right one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Renamed {
+    pub range: Range<usize>,
+    /// What the range held as it was run.
+    pub wrong: Box<str>,
+    pub right: Box<str>,
 }
 
 /// Who was refused, and who could do it.
@@ -147,6 +158,7 @@ impl Failure {
             code: error.code(),
             hint: error.hint().map(Into::into),
             at,
+            meant: None,
             // Kept with the failure, which outlives the connection.
             refused: login.filter(|_| error.not_allowed()).map(|login| Refused {
                 login: login.into(),
@@ -519,6 +531,8 @@ pub enum ResultEvent {
     OtherConnection,
     /// "Fix it": change the statement in place, told this error.
     FixError(Box<str>),
+    /// Put this name in place of the one there in the editor.
+    UseName(Renamed),
 }
 
 impl gpui::EventEmitter<ResultEvent> for ResultGrid {}
@@ -705,13 +719,21 @@ impl ResultGrid {
         self.peek(cx);
     }
 
-    /// The columns drawn as links, by name.
+    /// Offers the name a failed statement likely meant.
+    pub fn offer_name(&mut self, meant: Renamed, cx: &mut Context<Self>) {
+        if let State::Failed { failure, .. } = &mut self.state {
+            failure.meant = Some(meant);
+            cx.notify();
+        }
+    }
+
     /// Whether a failed statement offers "Fix it" and "Explain this error",
     /// which the AI does.
     pub const fn offer_fix(&mut self, offer: bool) {
         self.fixable = offer;
     }
 
+    /// The columns drawn as links, by name.
     pub fn set_links(&mut self, links: Box<[Box<str>]>, cx: &mut Context<Self>) {
         self.links = links;
         cx.notify();
@@ -2015,6 +2037,23 @@ fn failed(
                     "The statement changed nothing."
                 }),
         )
+        .children(failure.meant.as_ref().map(|meant| {
+            div().flex().child(
+                Button::new("use-name", format!("Change it to {}", meant.right))
+                    .small()
+                    .render(palette)
+                    .debug_selector(|| "use-name".to_owned())
+                    .on_click(cx.listener(|grid, _, _, cx| {
+                        // Pressed once: the name is right after.
+                        if let State::Failed { failure, .. } = &mut grid.state
+                            && let Some(meant) = failure.meant.take()
+                        {
+                            cx.emit(ResultEvent::UseName(meant));
+                            cx.notify();
+                        }
+                    })),
+            )
+        }))
         .children(fixable.then(|| {
             div()
                 .flex()

@@ -5,10 +5,10 @@ every screen.
 
 ## Setting it up
 
-Open Settings (⌘,) › General and add a provider:
+Press **Set up AI** where a screen offers it, or open Settings (⌘,) › General and add a provider:
 
 - **With a key of yours:** Anthropic, OpenAI, Google Gemini, Azure OpenAI, Mistral, OpenRouter and others.
-- **On your Mac:** Ollama or llama.cpp. Nothing leaves your Mac.
+- **On your Mac:** Ollama, LM Studio or llama.cpp. No key, and nothing leaves your Mac. See below.
 - **Another server:** LiteLLM, or anything that speaks OpenAI's API.
 
 ![Settings, with the providers to choose from](../website/img/win-provider.webp)
@@ -17,6 +17,25 @@ One tiny request checks that it works before anything is saved. You pay your pro
 they cost where the price is known, and you can set a monthly limit.
 
 A subscription such as Claude Pro or ChatGPT Plus can't be used: those don't come with a key for other apps.
+
+### A model on your Mac
+
+If Ollama or LM Studio is running, Sequelizer finds it and lists its models: press one and it is set up.
+
+If you have neither, Ollama is the shorter way:
+
+1. Install it from [ollama.com](https://ollama.com/download) and open it.
+2. In Terminal, run `ollama pull qwen3.5:9b`. It is a 6.6 GB download, and suits a Mac with 16 GB of memory. With
+   32 GB, `qwen3.5:27b` answers better.
+3. In Sequelizer, press **Set up AI** › **Ollama**, then the model.
+
+The model must be able to use tools: that is how it reads your tables. The check finds out before anything is saved.
+
+- **LM Studio:** load the model with a context length of 16,000 or more, and start the server in its Developer section.
+- **llama.cpp:** start it with `llama-server --jinja -c 16384 -m model.gguf`.
+- **On another computer:** press **Use another address** and type where it answers.
+
+A small model on your Mac is slower than a hosted one and gets more questions wrong. Read its queries with more care.
 
 ## Asking
 

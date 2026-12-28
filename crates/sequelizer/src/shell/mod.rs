@@ -601,6 +601,7 @@ fn watch_grid(
                 shell.edit_meaning(table, column, window, cx);
             }
             ResultEvent::FixError(words) => shell.fix_error(words, window, cx),
+            ResultEvent::UseName(meant) => shell.use_name(meant, window, cx),
             ResultEvent::OtherConnection => windows::show_launcher(Ask::List, cx),
             ResultEvent::Peek {
                 row,

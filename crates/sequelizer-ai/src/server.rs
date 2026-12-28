@@ -1,6 +1,6 @@
 //! Servers that speak OpenAI's API at an address of the person's own: a
-//! `LiteLLM` proxy, or any other (vLLM, LM Studio, a company's gateway). rig's
-//! registry knows neither, so they are described here, in its terms. Which
+//! `LiteLLM` proxy, or any other (LM Studio, vLLM, a company's gateway). rig's
+//! registry knows none, so they are described here, in its terms. Which
 //! models one has is its own to say, and so is what they cost; where it
 //! doesn't say, list prices stand in for the models rig's catalog knows.
 
@@ -14,6 +14,9 @@ use crate::{Credential, Error, ModelInfo, Spend, group, vendor::Group};
 
 /// A `LiteLLM` proxy.
 pub(crate) const LITELLM: &str = "litellm";
+/// LM Studio's server, on this Mac.
+pub(crate) const LM_STUDIO: &str = "lmstudio";
+const OLLAMA: &str = "ollama";
 /// Any other server that speaks OpenAI's API.
 pub(crate) const COMPATIBLE: &str = "compatible";
 const AZURE: &str = "azure.openai";
@@ -25,8 +28,9 @@ const fn plain() -> Quirks {
     quirks
 }
 
-static DIALECTS: [Dialect; 2] = [
+static DIALECTS: [Dialect; 3] = [
     Dialect::gateway(LITELLM, "http://localhost:4000/v1", "LITELLM_API_KEY").with_quirks(plain()),
+    Dialect::gateway(LM_STUDIO, "http://localhost:1234/v1", "").with_quirks(plain()),
     Dialect::gateway(COMPATIBLE, "", "").with_quirks(plain()),
 ];
 
@@ -55,7 +59,7 @@ pub enum Lists {
 #[must_use]
 pub fn lists(vendor: &str) -> Lists {
     match vendor {
-        "ollama" | LITELLM | COMPATIBLE => Lists::Server,
+        OLLAMA | LM_STUDIO | LITELLM | COMPATIBLE => Lists::Server,
         AZURE => Lists::Typed,
         _ => Lists::Catalog,
     }
@@ -80,7 +84,7 @@ pub fn usual_address(vendor: &str) -> Option<&'static str> {
 #[must_use]
 pub fn address_of(vendor: &str, typed: &str) -> String {
     let typed = typed.trim().trim_end_matches('/');
-    if !needs_address(vendor) || typed.is_empty() {
+    if typed.is_empty() || !(needs_address(vendor) || matches!(vendor, OLLAMA | LM_STUDIO)) {
         return typed.to_owned();
     }
     let (scheme, rest) = typed.split_once("://").unwrap_or_else(|| {
@@ -95,6 +99,13 @@ pub fn address_of(vendor: &str, typed: &str) -> String {
     if vendor == AZURE {
         // rig writes the rest: the deployment and the version.
         format!("{scheme}://{host}")
+    } else if vendor == OLLAMA {
+        // rig writes the rest here too; other guides end it with `/v1`.
+        let rest = ["/v1", "/api"]
+            .iter()
+            .find_map(|end| rest.strip_suffix(end))
+            .unwrap_or(rest);
+        format!("{scheme}://{rest}")
     } else if host == rest {
         format!("{scheme}://{host}/v1")
     } else {
@@ -182,10 +193,12 @@ pub async fn served_models(
 }
 
 /// Whether a model of this name writes words.
-fn answers(id: &str) -> bool {
+pub(crate) fn answers(id: &str) -> bool {
     let id = id.to_ascii_lowercase();
     ![
         "embed",
+        "minilm",
+        "bge-",
         "rerank",
         "whisper",
         "transcribe",
@@ -302,6 +315,18 @@ mod tests {
             ("", ""),
         ] {
             assert_eq!(address_of(LITELLM, typed), sent, "{typed}");
+            assert_eq!(address_of(LM_STUDIO, typed), sent, "{typed}");
+        }
+        for typed in [
+            "localhost:11434",
+            "http://localhost:11434/v1/",
+            "http://localhost:11434/api",
+        ] {
+            assert_eq!(
+                address_of(OLLAMA, typed),
+                "http://localhost:11434",
+                "{typed}"
+            );
         }
         assert_eq!(
             address_of(AZURE, "https://shop.openai.azure.com/openai/v1/"),
@@ -364,5 +389,6 @@ mod tests {
     fn only_models_that_write_are_offered() {
         assert!(answers("gpt-4o") && answers("claude-sonnet-5-5"));
         assert!(!answers("text-embedding-3-small") && !answers("openai/whisper-1"));
+        assert!(answers("qwen3.5:9b") && !answers("all-minilm:latest") && !answers("bge-m3"));
     }
 }

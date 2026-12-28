@@ -1,11 +1,11 @@
-//! A streamed step against a stand-in for Ollama on this machine (its
-//! OpenAI-compatible `/v1/chat/completions`, as server-sent events): the
+//! A streamed step against a stand-in for a server on this machine (OpenAI's
+//! `/v1/chat/completions`, as server-sent events; Ollama's own at the end): the
 //! reply's words arrive fragment by fragment, and the step ends with the
 //! whole reply, as an unstreamed one would.
 
 use sequelizer_ai::{Conversation, Heard, Tool, Turn};
 
-use server::{gateway, sent_to, serve_once};
+use server::{gateway, sent_to, serve_lines, serve_once};
 
 #[cfg(test)]
 mod server {
@@ -18,6 +18,20 @@ mod server {
     /// Serves one chat request with `records`, each one event, and returns
     /// the request's body.
     pub fn serve_once(records: &'static [&'static str]) -> (String, thread::JoinHandle<String>) {
+        serve("text/event-stream", "data: ", "\n\n", records)
+    }
+
+    /// As `serve_once`, each record a line, as Ollama's own API answers.
+    pub fn serve_lines(records: &'static [&'static str]) -> (String, thread::JoinHandle<String>) {
+        serve("application/x-ndjson", "", "\n", records)
+    }
+
+    fn serve(
+        kind: &'static str,
+        before: &'static str,
+        after: &'static str,
+        records: &'static [&'static str],
+    ) -> (String, thread::JoinHandle<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());
         let serving = thread::spawn(move || {
@@ -39,11 +53,11 @@ mod server {
             let mut stream = reader.into_inner();
             write!(
                 stream,
-                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"
+                "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nConnection: close\r\n\r\n"
             )
             .unwrap();
             for record in records {
-                write!(stream, "data: {record}\n\n").unwrap();
+                write!(stream, "{before}{record}{after}").unwrap();
                 stream.flush().unwrap();
             }
             String::from_utf8(body).unwrap()
@@ -72,7 +86,7 @@ mod server {
     }
 
     pub fn gateway(address: &str) -> Gateway {
-        let route = Route::Catalog(ModelRef::parse("ollama/qwen3:8b").unwrap());
+        let route = Route::Catalog(ModelRef::parse("compatible/qwen3:8b").unwrap());
         Gateway::connect_at(&route, Credential::None, Some(address)).unwrap()
     }
 }
@@ -249,4 +263,67 @@ async fn a_proxy_answers_at_its_own_address() {
     assert!(stepped.spend.cost_usd.unwrap() > 0.);
     let sent = serving.join().unwrap();
     assert!(sent.contains(&format!("anthropic/{id}")), "{sent}");
+}
+
+/// Ollama is told how much to read: left to itself it takes 4,096 tokens on
+/// most Macs and drops the start of what it was sent. Its own API is the one
+/// that can be told, and answers a line at a time.
+#[tokio::test]
+async fn ollama_is_asked_to_read_all_of_it() {
+    use sequelizer_ai::{Credential, Gateway, ModelRef, Route};
+
+    let sent = async |question: &str| {
+        let (address, serving) = serve_lines(&[
+            r#"{"model":"m","message":{"role":"assistant","content":"","thinking":"Hm."},"done":false}"#,
+            r#"{"model":"m","message":{"role":"assistant","content":"Fine."},"done":false}"#,
+            r#"{"model":"m","message":{"role":"assistant","content":""},"done":true,"done_reason":"stop","prompt_eval_count":120,"eval_count":9}"#,
+        ]);
+        let route = Route::Catalog(ModelRef::parse("ollama/qwen3.5:9b").unwrap());
+        let gateway = Gateway::connect_at(&route, Credential::None, Some(&address)).unwrap();
+        let tools = [Tool::new("find_tables", "Finds tables.", &[("words", "words")]).unwrap()];
+        let mut conversation = Conversation::new();
+        conversation.ask(question);
+        let turn = Turn {
+            preamble: "Answer briefly.",
+            tools: &tools,
+            max_tokens: 200,
+        };
+        let mut thought = String::new();
+        let stepped = gateway
+            .step_streaming(&mut conversation, turn, |heard| {
+                if let Heard::Thought(words) = heard {
+                    thought.push_str(words);
+                }
+            })
+            .await
+            .unwrap();
+        assert_eq!(stepped.text, "Fine.");
+        assert_eq!(thought, "Hm.");
+        assert_eq!(stepped.spend.input_tokens, Some(120));
+        assert_eq!(stepped.spend.cost_usd, None);
+        serving.join().unwrap()
+    };
+    let short = sent("How are orders doing?").await;
+    assert!(short.contains(r#""num_ctx":16384"#), "{short}");
+    assert!(short.contains(r#""truncate":false"#), "{short}");
+    assert!(short.contains("find_tables"), "{short}");
+    let long = sent(&"orders ".repeat(8_000)).await;
+    assert!(long.contains(r#""num_ctx":32768"#));
+}
+
+/// The check gives a model on the person's own server a tool, so one that
+/// can't call any is found out before it is kept.
+#[tokio::test]
+async fn a_check_finds_out_whether_a_local_model_takes_tools() {
+    use sequelizer_ai::{Credential, Gateway, ModelRef, Route};
+
+    let (address, serving) = serve_lines(&[
+        r#"{"model":"m","message":{"role":"assistant","content":"OK"},"done":true,"done_reason":"stop"}"#,
+    ]);
+    let route = Route::Catalog(ModelRef::parse("ollama/qwen3.5:9b").unwrap());
+    let gateway = Gateway::connect_at(&route, Credential::None, Some(&address)).unwrap();
+    assert_eq!(&*gateway.check().await.unwrap().reply, "OK");
+    let sent = serving.join().unwrap();
+    assert!(sent.contains("no_tool"), "{sent}");
+    assert!(sent.contains(r#""num_ctx":16384"#), "{sent}");
 }

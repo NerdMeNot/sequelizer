@@ -72,6 +72,7 @@ const VENDORS: &[(&str, &str, Group, Option<&str>)] = &[
     ("litellm", "LiteLLM", Group::Gateway, None),
     ("compatible", "Another server", Group::Gateway, None),
     ("ollama", "Ollama", Group::OnThisMac, None),
+    ("lmstudio", "LM Studio", Group::OnThisMac, None),
     ("llamacpp", "llama.cpp server", Group::OnThisMac, None),
     (
         "azure.openai",
@@ -182,6 +183,7 @@ mod tests {
     #[test]
     fn local_servers_are_on_this_mac() {
         assert_eq!(group("ollama"), Group::OnThisMac);
+        assert_eq!(group("lmstudio"), Group::OnThisMac);
         assert_eq!(group("llamacpp"), Group::OnThisMac);
     }
 }

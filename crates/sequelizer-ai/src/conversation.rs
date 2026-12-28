@@ -33,7 +33,7 @@ pub enum Heard<'a> {
 /// tools Sequelizer offers take a table's name or a query, nothing more.
 #[derive(Debug, Clone)]
 pub struct Tool {
-    definition: Arc<ToolDefinition>,
+    pub(crate) definition: Arc<ToolDefinition>,
 }
 
 impl Tool {
@@ -252,7 +252,7 @@ impl Gateway {
         }
         let response = self
             .model
-            .call(conversation.request(turn, self.thinking))
+            .call(self.fitted(conversation.request(turn, self.thinking)))
             .await?;
         self.stepped(conversation, response)
     }
@@ -270,7 +270,7 @@ impl Gateway {
         if conversation.is_empty() {
             return Err(Error::Turn("nothing has been asked".into()));
         }
-        let request = || conversation.request(turn, self.thinking);
+        let request = || self.fitted(conversation.request(turn, self.thinking));
         let response = match self
             .streamed(self.thinking.shown(request()), &mut heard)
             .await

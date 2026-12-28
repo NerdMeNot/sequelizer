@@ -1,15 +1,42 @@
 //! What a tab runs: one statement after another, each recorded, and what
 //! each leaves the session in.
 
-use gpui::{Context, Entity, Window};
+use gpui::{Context, Entity, Focusable as _, Window};
 use sequelizer_engine::plan::Explain;
 use sequelizer_store::Scope;
 
 use super::batch::{Batch, Queued};
 use super::{LastRun, Panel, Running, Shell, new_grid, txn, watch_grid};
-use crate::editor::SqlEditor;
-use crate::grid::ResultGrid;
+use crate::editor::{Source, SqlEditor};
+use crate::grid::{Renamed, ResultGrid};
 use crate::local::Local;
+
+/// Marks in the editor where `sql`, `offset` into it, failed, and offers in
+/// `grid` the table it likely meant where the server knows none by the name
+/// in it.
+fn show_error(
+    source: &Source,
+    (sql, offset): (&str, usize),
+    (message, at): &(Box<str>, Option<usize>),
+    (editor, grid): (&Entity<SqlEditor>, &Entity<ResultGrid>),
+    cx: &mut Context<Shell>,
+) {
+    if let Some(at) = at {
+        editor.update(cx, |editor, cx| editor.mark_error(offset + at, cx));
+    }
+    let Some(meant) = source.meant(sql, message) else {
+        return;
+    };
+    let Some(wrong) = sql.get(meant.range.clone()) else {
+        return;
+    };
+    let renamed = Renamed {
+        range: offset + meant.range.start..offset + meant.range.end,
+        wrong: wrong.into(),
+        right: meant.name.into(),
+    };
+    grid.update(cx, |grid, cx| grid.offer_name(renamed, cx));
+}
 
 impl Shell {
     /// Asks for the plan of the statement at `range` in tab `number`'s
@@ -158,6 +185,21 @@ impl Shell {
         cx.notify();
     }
 
+    /// Puts `name` where the editor has the wrong one, for the person to
+    /// run again.
+    pub(super) fn use_name(&self, meant: &Renamed, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.active_tab() else {
+            return;
+        };
+        tab.editor.update(cx, |editor, cx| {
+            // Changed since it failed, the name isn't there any more.
+            if editor.text().get(meant.range.clone()) == Some(&*meant.wrong) {
+                editor.replace_part(meant.range.clone(), &meant.right, cx);
+            }
+            editor.focus_handle(cx).focus(window, cx);
+        });
+    }
+
     /// Records the run in history, shows an error where it was found, and
     /// starts the next statement of the run unless this one failed.
     pub(super) fn finished(
@@ -191,12 +233,10 @@ impl Shell {
         }
         tab.last = Some(last);
         let (took, rows) = (last.took, last.rows);
-        let Some(Running {
-            sql, offset, on, ..
-        }) = tab.running.take()
-        else {
+        let Some(ended) = tab.running.take() else {
             return;
         };
+        let (sql, offset, on) = (ended.sql, ended.offset, ended.on);
         if !moved && !last.failed && sequelizer_sql::changes_structure(self.source.dialect, &sql) {
             self.look.owe();
         }
@@ -211,9 +251,8 @@ impl Shell {
         {
             tab.panel = Panel::Result(0);
         }
-        if let (Some(offset), Some(at)) = (offset, error.and_then(|(_, at)| *at)) {
-            tab.editor
-                .update(cx, |editor, cx| editor.mark_error(offset + at, cx));
+        if let (Some(offset), Some(error), Some(grid)) = (offset, error, tab.grid(index)) {
+            show_error(&self.source, (&sql, offset), error, (&tab.editor, grid), cx);
         }
         // Once a run of several is over, by its last.
         let is_over = tab.batch.current() == tab.batch.len();

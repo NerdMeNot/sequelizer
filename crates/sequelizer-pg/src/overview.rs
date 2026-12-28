@@ -186,8 +186,8 @@ const ARRIVAL: &str = concat!(
     "), roots AS MATERIALIZED (
         SELECT rn.nspname::text AS s, r.relname::text AS t,
                pg_catalog.sum(l.bytes)::int8 AS bytes, pg_catalog.sum(l.reads)::int8 AS reads,
-               CASE WHEN pg_catalog.min(l.tuples) < 0 THEN NULL
-                 ELSE pg_catalog.sum(l.tuples) END::int8 AS tuples,
+               -- An empty partition was never counted; the others were.
+               pg_catalog.sum(l.tuples) FILTER (WHERE l.tuples >= 0)::int8 AS tuples,
                coalesce(pg_catalog.has_schema_privilege(rn.oid, 'USAGE')
                  AND (pg_catalog.has_table_privilege(r.oid, 'SELECT')
                    OR pg_catalog.has_any_column_privilege(r.oid, 'SELECT')), false) AS readable

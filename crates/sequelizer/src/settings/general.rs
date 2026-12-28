@@ -15,7 +15,7 @@ use sequelizer_store::{AiProvider, KeyFrom};
 
 use super::access::{Conn, environment_cell};
 use super::{
-    Ollama, Page, Saved, Settings, catalog_model, cell, known, month, note, row, sheet, title,
+    Nearby, Page, Saved, Settings, catalog_model, cell, known, month, note, row, sheet, title,
     trouble_box, usd,
 };
 use crate::ai_switch;
@@ -136,7 +136,10 @@ impl Settings {
         });
         let nobody = saved.providers.is_empty();
         let more = if nobody {
-            let looking = matches!(self.ollama, Ollama::Looking { .. });
+            let looking = self
+                .nearby
+                .iter()
+                .any(|(_, nearby)| matches!(nearby, Nearby::Looking { .. }));
             let said = if looking {
                 "Looking for a model on this Mac\u{2026}"
             } else {

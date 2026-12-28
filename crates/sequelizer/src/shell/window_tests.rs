@@ -250,7 +250,7 @@ fn a_question_waits_for_the_tables_and_a_failure_says_where_to_fix_it(cx: &mut T
             unreachable!()
         };
         assert!(trouble.said.contains("No model"), "{}", trouble.said);
-        assert_eq!(*settings, Some(Page::General));
+        assert_eq!(*settings, Some(Page::Add(None)));
     });
 
     assistant.update(cx, |assistant, cx| {
@@ -578,13 +578,13 @@ fn production_converse(
         };
         store
             .keep_ai_provider(
-                "ollama",
+                "lmstudio",
                 sequelizer_store::KeyFrom::None,
                 Some("http://127.0.0.1:1"),
                 &check,
             )
             .unwrap();
-        store.set_ai_job_model("answers", "ollama/none").unwrap();
+        store.set_ai_job_model("answers", "lmstudio/none").unwrap();
         store.connections().unwrap().pop().unwrap()
     }))
     .unwrap();
@@ -733,6 +733,40 @@ fn a_table_added_goes_with_the_question(cx: &mut TestAppContext) {
         view.update(cx, |view, cx| view.attach("billing.refunds", window, cx));
     });
     assert_eq!(asked(cx), "How many a week? (about billing.refunds)");
+}
+
+/// A table's name typed wrong: the right one is a press away, with no AI,
+/// and runs once the person says so.
+#[gpui::test]
+fn a_name_typed_wrong_is_put_right_without_ai(cx: &mut TestAppContext) {
+    let (shell, _, cx) = shop_converse("sqz_window_meant", cx);
+    shell.update_in(cx, |shell, window, cx| {
+        shell.new_tab("\n\nSELECT * FROM sales.refundz LIMIT 1", window, cx);
+    });
+    let text = |cx: &VisualTestContext| {
+        shell.read_with(cx, |s, cx| {
+            let tab = s.active_tab().unwrap();
+            tab.editor.read(cx).text().to_owned()
+        })
+    };
+    let failed = |cx: &VisualTestContext| {
+        shell.read_with(cx, |s, cx| {
+            let tab = s.active_tab().unwrap();
+            tab.running.is_none() && tab.shown().read(cx).error_message().is_some()
+        })
+    };
+    click("run", cx);
+    until(cx, "the error", |cx| {
+        failed(cx) && cx.debug_bounds("use-name").is_some()
+    });
+    click("use-name", cx);
+    assert_eq!(text(cx), "\n\nSELECT * FROM sales.refunds LIMIT 1");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("use-name").is_none(), "pressed once");
+    click("run", cx);
+    until(cx, "it to run", |cx| {
+        !failed(cx) && shell.read_with(cx, |s, _| s.active_tab().unwrap().running.is_none())
+    });
 }
 
 /// There is no chat beside the tabs: ⌘I opens Converse, and a failed
@@ -1825,13 +1859,13 @@ fn shop_answered<'a>(
         };
         store
             .keep_ai_provider(
-                "ollama",
+                "lmstudio",
                 sequelizer_store::KeyFrom::None,
                 Some(&address),
                 &check,
             )
             .unwrap();
-        store.set_ai_job_model("answers", "ollama/none").unwrap();
+        store.set_ai_job_model("answers", "lmstudio/none").unwrap();
         store.connections().unwrap().pop().unwrap()
     }))
     .unwrap();
@@ -2150,7 +2184,7 @@ fn a_table_says_ai_is_not_set_up_and_reads_nothing(cx: &mut TestAppContext) {
     );
     assert!(sent.lock().unwrap().is_empty(), "nothing asked");
 
-    answers("ollama/none", cx);
+    answers("lmstudio/none", cx);
     until(cx, "Describe it", |cx| {
         cx.debug_bounds("table-describe").is_some()
     });
@@ -2962,7 +2996,7 @@ fn questions_asked_before_are_asked_again(cx: &mut TestAppContext) {
                     question: question.into(),
                     steps: Vec::new(),
                     answer: "It is.".into(),
-                    model: "ollama/none".into(),
+                    model: "lmstudio/none".into(),
                     input_tokens: None,
                     output_tokens: None,
                     cost_usd: None,

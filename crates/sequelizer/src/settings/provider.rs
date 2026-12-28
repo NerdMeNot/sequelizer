@@ -8,16 +8,16 @@ use gpui::{
     div, prelude::*, px, rgb,
 };
 use sequelizer_ai::{
-    Checked, Group, Lists, LocalModel, ModelInfo, ProviderInfo, Trouble, address_of, is_open,
-    lists, needs_address,
+    Cause, Checked, Group, Lists, LocalModel, ModelInfo, ProviderInfo, Trouble, address_of,
+    is_open, lists, needs_address,
 };
 use sequelizer_store::{AiProvider, KeyFrom};
 
 use super::{
-    Changing, Checking, Ollama, Page, Saved, Settings, ago, card, catalog_model, cell, detail_row,
+    Changing, Checking, Nearby, Page, Saved, Settings, ago, card, catalog_model, cell, detail_row,
     heading, key_words, known, labelled, note, price, title, trouble_box, usd,
 };
-use crate::ai::{self, Key, LLAMACPP};
+use crate::ai::{self, Key};
 use crate::io::Io;
 use crate::local::Local;
 use crate::theme::Palette;
@@ -68,9 +68,9 @@ impl Settings {
 
     /// The models the server of `vendor` has, once it said.
     pub(super) fn pulled(&self, vendor: &str) -> &[LocalModel] {
-        match (&self.ollama, self.served.of(vendor)) {
-            (Ollama::Running(models), []) if vendor == "ollama" => models,
-            (_, served) => served,
+        match self.served.of(vendor) {
+            [] => self.running(vendor),
+            served => served,
         }
     }
 
@@ -144,7 +144,7 @@ impl Settings {
     pub(super) fn check(&mut self, vendor: &'static str, cx: &mut Context<Self>) {
         let adding = matches!(self.page, Page::Add(_));
         let named = !self.model.read(cx).text().trim().is_empty();
-        if adding && !named && needs_address(vendor) && lists(vendor) == Lists::Server {
+        if adding && !named && lists(vendor) == Lists::Server {
             self.list(vendor, cx);
             return;
         }
@@ -153,7 +153,7 @@ impl Settings {
             return;
         }
         let fix = match lists(vendor) {
-            Lists::Server => "Pull one first, for example: ollama pull qwen3:8b",
+            Lists::Server => "Give it a model first, then look again.",
             Lists::Typed => "Type the name you gave the deployment.",
             Lists::Catalog => "The catalog lists no current model for this provider.",
         };
@@ -176,7 +176,11 @@ impl Settings {
                         [] => settings.failed(
                             Trouble::new(
                                 "It answered, but listed no model",
-                                "Type a model's name below, as the server has it.",
+                                if needs_address(vendor) {
+                                    "Type a model's name below, as the server has it."
+                                } else {
+                                    "Give it one first, then look again."
+                                },
                             ),
                             cx,
                         ),
@@ -303,30 +307,35 @@ impl Settings {
                         .contains(&filter)
             })
             .collect();
-        all.sort_by_key(|vendor| sequelizer_ai::display_name(vendor).to_lowercase());
-        let groups = [
-            Group::Popular,
-            Group::Gateway,
-            Group::OnThisMac,
-            Group::Cloud,
-            Group::More,
-        ]
-        .into_iter()
-        .filter_map(|group| {
-            let tiles: Vec<_> = all
-                .iter()
-                .filter(|vendor| sequelizer_ai::group(vendor) == group)
-                .map(|vendor| self.vendor_tile(vendor, palette, cx))
-                .collect();
-            (!tiles.is_empty()).then(|| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(S2))
-                    .child(heading(palette, group.title(), group.note()))
-                    .child(div().flex().flex_wrap().gap(px(S2)).children(tiles))
-            })
+        // By name, but the easiest to set up on this Mac before the others.
+        all.sort_by_key(|vendor| {
+            let nearby = self.nearby.iter().position(|(known, _)| known == vendor);
+            let name = sequelizer_ai::display_name(vendor).to_lowercase();
+            (nearby.unwrap_or(usize::MAX), name)
         });
+        // What is running already comes first: it is one press away.
+        let [first, second] = if self.any_to_use() {
+            [Group::OnThisMac, Group::Popular]
+        } else {
+            [Group::Popular, Group::OnThisMac]
+        };
+        let groups = [first, second, Group::Gateway, Group::Cloud, Group::More]
+            .into_iter()
+            .filter_map(|group| {
+                let tiles: Vec<_> = all
+                    .iter()
+                    .filter(|vendor| sequelizer_ai::group(vendor) == group)
+                    .map(|vendor| self.vendor_tile(vendor, palette, cx))
+                    .collect();
+                (!tiles.is_empty()).then(|| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(S2))
+                        .child(heading(palette, group.title(), group.note()))
+                        .child(div().flex().flex_wrap().gap(px(S2)).children(tiles))
+                })
+            });
         page.child(Self::back(palette, Page::General, cx))
             .child(title(
                 palette,
@@ -356,7 +365,7 @@ impl Settings {
         let set_up = self.provider(vendor).is_some();
         let tag = if set_up {
             Some(("Set up", palette.ok))
-        } else if vendor == "ollama" && matches!(self.ollama, Ollama::Running(_)) {
+        } else if matches!(self.nearby(vendor), Some(Nearby::Running(_))) {
             Some(("Running", palette.ok))
         } else if ai::key_in_environment(vendor).is_some() {
             Some(("Found", palette.accent))
@@ -395,27 +404,6 @@ impl Settings {
                 };
                 settings.show(page, window, cx);
             }))
-    }
-
-    /// How the local server stands, for the add form.
-    fn local_state(&self, vendor: &str) -> String {
-        if vendor == LLAMACPP {
-            return "Expected at localhost:8080, where llama-server listens unless told otherwise. No key needed; nothing leaves this Mac.".to_owned();
-        }
-        match &self.ollama {
-            Ollama::Unasked | Ollama::Looking { .. } => "Looking for it…".to_owned(),
-            Ollama::Running(models) if models.is_empty() => {
-                "It's running, with no models yet. Pull one first: ollama pull qwen3:8b".to_owned()
-            }
-            Ollama::Running(models) => format!(
-                "Running at localhost:11434 with {}. No key needed; nothing leaves this Mac.",
-                units::count(u64::try_from(models.len()).unwrap_or(0), "model", "models")
-            ),
-            Ollama::Absent => {
-                "Not answering at localhost:11434. Open the Ollama app, or give its address."
-                    .to_owned()
-            }
-        }
     }
 
     /// Where a server answers, its key and, where only the person knows
@@ -488,14 +476,18 @@ impl Settings {
                 d.child(labelled(palette, "API key", &self.key, key_note(vendor)))
             })
             .when(sequelizer_ai::group(vendor) == Group::OnThisMac, |d| {
-                d.child(note(palette, self.local_state(vendor)))
+                d.child(self.nearby_card(vendor, palette, cx))
             })
             .child(if self.changing == Some(Changing::Address) {
                 labelled(
                     palette,
                     "Address",
                     &self.address,
-                    "For a company gateway or proxy that speaks the same API. Empty is the usual one.",
+                    if sequelizer_ai::group(vendor) == Group::OnThisMac {
+                        "Where it answers, on this Mac or another. Empty is the usual one."
+                    } else {
+                        "For a company gateway or proxy that speaks the same API. Empty is the usual one."
+                    },
                 )
             } else {
                 div().flex().child(
@@ -517,13 +509,19 @@ impl Settings {
         if let Checking::Pick(models) = &self.checking {
             return self.offered(vendor, models, palette, cx);
         }
-        let asks = needs_address(vendor) && self.model.read(cx).text().trim().is_empty();
+        let asks = self.model.read(cx).text().trim().is_empty();
+        let on_this_mac = sequelizer_ai::group(vendor) == Group::OnThisMac;
         let model = self.check_model(vendor, cx);
         let listed = model.as_deref().and_then(catalog_model);
         let model_name = listed.map_or_else(
             || {
                 let id = model.as_deref().and_then(|m| m.split_once('/'));
-                id.map_or("a model", |(_, id)| id).to_owned()
+                match id {
+                    Some((ai::LLAMACPP, _)) => "the model it loaded",
+                    Some((_, id)) => id,
+                    None => "a model",
+                }
+                .to_owned()
             },
             |m| m.display_name().to_owned(),
         );
@@ -540,8 +538,18 @@ impl Settings {
                 cost.map_or_else(String::new, |c| format!(", for {}", usd(c)))
             )
         };
-        let label = if asks && lists(vendor) == Lists::Server {
-            "Find its models"
+        let label = if self.is_awaited(vendor, cx) {
+            "Look again"
+        } else if asks && lists(vendor) == Lists::Server {
+            // Found already, but the one picked wouldn't do.
+            if self
+                .failure()
+                .is_some_and(|trouble| trouble.cause == Cause::Model)
+            {
+                "Pick another"
+            } else {
+                "Find its models"
+            }
         } else {
             "Check and add"
         };
@@ -552,6 +560,15 @@ impl Settings {
                 self.hosted_fields(vendor, palette, cx)
             })
             .child(note(palette, does))
+            .when(
+                on_this_mac && matches!(self.checking, Checking::Running { .. }),
+                |d| {
+                    d.child(note(
+                        palette,
+                        "A model that isn't loaded yet can take a minute or two.",
+                    ))
+                },
+            )
             .when_some(self.failure(), |d, trouble| {
                 d.child(trouble_box(palette, trouble))
             })
@@ -609,7 +626,10 @@ impl Settings {
             })
             .child(note(
                 palette,
-                "It gets one tiny request to check it. Nothing is saved until that passes.",
+                match vendor {
+                    "lmstudio" => "It gets one tiny request to check it. Load it in LM Studio with a context length of 16,000 or more, or it can't read what it is sent.",
+                    _ => "It gets one tiny request to check it. Nothing is saved until that passes.",
+                },
             ))
             .child(
                 div().flex().justify_end().child(
@@ -738,11 +758,16 @@ impl Settings {
             || "Not checked yet".to_owned(),
             |c| {
                 format!(
-                    "✓ Passed {} · {} replied “{}” in {} ms{}",
+                    "✓ Passed {} · {} {} in {} ms{}",
                     ago(c.at),
                     catalog_model(&c.model)
                         .map_or_else(|| c.model.to_string(), |m| m.display_name().to_owned()),
-                    c.reply,
+                    // One that thinks may spend the check on it.
+                    if c.reply.is_empty() {
+                        "answered".to_owned()
+                    } else {
+                        format!("replied “{}”", c.reply)
+                    },
                     c.elapsed.as_millis(),
                     c.cost_usd
                         .map_or_else(String::new, |cost| format!(" · {}", usd(cost)))
@@ -879,9 +904,7 @@ impl Settings {
 fn about(vendor: &str) -> &'static str {
     match (vendor, sequelizer_ai::group(vendor)) {
         ("litellm", _) => "Your LiteLLM proxy, with whatever models it is set up for.",
-        ("compatible", _) => {
-            "Any server that speaks OpenAI's API: vLLM, LM Studio, a company's own gateway."
-        }
+        ("compatible", _) => "Any server that speaks OpenAI's API: vLLM, a company's own gateway.",
         ("openrouter", _) => "One key for the models of many providers.",
         (_, Group::OnThisMac) => "Runs on this Mac: no key, and nothing leaves it.",
         (_, Group::Cloud) => "The models your company runs in its own account.",

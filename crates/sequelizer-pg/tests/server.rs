@@ -5970,6 +5970,50 @@ async fn many_tables_come_by_schema() {
     }
 }
 
+/// A partitioned table has the rows of its partitions that were counted, as
+/// the list of tables has it: one nobody counted doesn't hide the others.
+#[tokio::test]
+async fn a_partitioned_table_arrives_with_its_rows() {
+    let admin = admin_of("postgres").await;
+    for sql in [
+        "DROP DATABASE IF EXISTS sqz_split_rows WITH (FORCE)",
+        "CREATE DATABASE sqz_split_rows",
+    ] {
+        admin.batch_execute(sql).await.unwrap();
+    }
+    let db = admin_of("sqz_split_rows").await;
+    db.batch_execute(
+        "CREATE TABLE views (id int) PARTITION BY RANGE (id);
+         CREATE TABLE views_a PARTITION OF views FOR VALUES FROM (0) TO (10);
+         CREATE TABLE views_b PARTITION OF views FOR VALUES FROM (10) TO (20);
+         INSERT INTO views SELECT generate_series(0, 6);
+         ANALYZE views_a;
+         CREATE TABLE fresh (id int);",
+    )
+    .await
+    .unwrap();
+    let options = sequelizer_pg::ConnectOptions::new("127.0.0.1", "postgres", "sqz_split_rows")
+        .with_port(setup::port())
+        .with_password("sqz")
+        .with_tls(Tls::Off);
+    let server = Server::connect(&options).await.unwrap();
+    let arrival = server.arrival().await.unwrap();
+    let rows = |name: &str| {
+        arrival
+            .listed
+            .iter()
+            .find(|t| &*t.name == name)
+            .map(|t| t.rows)
+    };
+    assert_eq!(rows("views"), Some(Some(7)));
+    assert_eq!(rows("fresh"), Some(None), "never counted");
+    drop((server, db));
+    admin
+        .batch_execute("DROP DATABASE sqz_split_rows WITH (FORCE)")
+        .await
+        .unwrap();
+}
+
 /// With no table, the server's other databases are named: the wrong one
 /// was probably opened.
 #[tokio::test]

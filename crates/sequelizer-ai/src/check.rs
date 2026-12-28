@@ -3,7 +3,10 @@
 
 use std::time::{Duration, Instant};
 
-use crate::{Ask, Error, Gateway, ModelInfo, Spend, models};
+use std::sync::Arc;
+
+use crate::gateway::Reach;
+use crate::{Answer, Ask, Error, Gateway, ModelInfo, Spend, Tool, models};
 
 /// What the check asks. The reply is shown as the provider gave it.
 pub const CHECK_PROMPT: &str = "Reply with OK";
@@ -12,6 +15,8 @@ pub const CHECK_PROMPT: &str = "Reply with OK";
 /// their first tokens before any text, and an empty reply would look like
 /// a failure when the key is fine.
 const CHECK_TOKENS: u64 = 16;
+/// The same, with a tool the model may call instead: room for a whole call.
+const TOOL_TOKENS: u64 = 64;
 
 /// A check that passed.
 #[derive(Debug)]
@@ -25,12 +30,22 @@ pub struct Checked {
 }
 
 impl Gateway {
-    /// Sends the check's one tiny request.
+    /// Sends the check's one tiny request. A model on the person's own
+    /// server is given a tool with it: the assistant works through tools,
+    /// and a server refuses them for a model that can't call any.
     pub async fn check(&self) -> Result<Checked, Error> {
         let started = Instant::now();
-        let answer = self
-            .ask(&Ask::new(CHECK_PROMPT).with_max_tokens(CHECK_TOKENS))
-            .await?;
+        let ask = Ask::new(CHECK_PROMPT);
+        let answer = if self.reach == Reach::Hosted {
+            self.ask(&ask.with_max_tokens(CHECK_TOKENS)).await?
+        } else {
+            let tool = Tool::new("no_tool", "Does nothing. Don't call it.", &[])?;
+            let request = ask
+                .with_max_tokens(TOOL_TOKENS)
+                .to_request()
+                .tools([Arc::clone(&tool.definition)]);
+            Answer::try_from(self.model.call(self.fitted(request)).await?)?
+        };
         Ok(Checked {
             reply: answer.text.trim().into(),
             elapsed: started.elapsed(),

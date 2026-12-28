@@ -4,6 +4,7 @@ use rig_core::completion::{CompletionRequest, CompletionResponse, Usage};
 use rig_core::operation::Completion;
 use rig_core::providers::registry::ConnectOptions;
 
+use crate::local;
 use crate::server::{self, Prices};
 use crate::thinking::Thinking;
 use crate::{Credential, Error, ModelRef, Route};
@@ -46,7 +47,7 @@ impl<'a> Ask<'a> {
         }
     }
 
-    fn to_request(self) -> CompletionRequest {
+    pub(crate) fn to_request(self) -> CompletionRequest {
         let request = CompletionRequest::new(self.prompt).max_tokens(self.max_tokens);
         match self.preamble {
             Some(preamble) => request.preamble(preamble),
@@ -107,6 +108,28 @@ pub struct Gateway {
     pub(crate) thinking: Thinking,
     /// For a server whose replies may not say what they cost.
     pub(crate) prices: Option<Prices>,
+    pub(crate) reach: Reach,
+}
+
+/// Whose the model's server is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reach {
+    /// The provider's: the catalog says what each model can do.
+    Hosted,
+    /// The person's own: only asking tells whether a model takes tools.
+    Theirs,
+    /// Theirs too, and told with each request how much to read.
+    Ollama,
+}
+
+impl Reach {
+    fn of(vendor: &str) -> Self {
+        if server::is_theirs(vendor) {
+            Self::Theirs
+        } else {
+            Self::Hosted
+        }
+    }
 }
 
 impl Gateway {
@@ -139,12 +162,20 @@ impl Gateway {
 
     /// Send one request and wait for the whole reply.
     pub async fn ask(&self, ask: &Ask<'_>) -> Result<Answer, Error> {
-        let response = self.model.call(ask.to_request()).await?;
+        let response = self.model.call(self.fitted(ask.to_request())).await?;
         let answer = Answer::try_from(response)?;
         Ok(Answer {
             spend: self.priced(answer.spend),
             ..answer
         })
+    }
+
+    /// `request`, as the model's server needs it to read all of it.
+    pub(crate) fn fitted(&self, request: CompletionRequest) -> CompletionRequest {
+        match self.reach {
+            Reach::Ollama => local::whole(request),
+            Reach::Hosted | Reach::Theirs => request,
+        }
     }
 
     /// `spend` with a cost, where one can be told.
@@ -162,12 +193,22 @@ fn connect_catalog(
     address: Option<&str>,
 ) -> Result<Gateway, Error> {
     let (vendor, id) = (reference.vendor(), reference.model());
+    if vendor == "ollama" {
+        return Ok(Gateway {
+            model: local::connect_ollama(id, credential, address),
+            // The catalog doesn't list what is pulled: some of it thinks.
+            thinking: Thinking::Unasked,
+            prices: None,
+            reach: Reach::Ollama,
+        });
+    }
     let credential = match server::connect(vendor, id, credential, address) {
         Ok(model) => {
             return Ok(Gateway {
                 model,
                 thinking: Thinking::of(reference),
                 prices: Prices::of(vendor, id),
+                reach: Reach::of(vendor),
             });
         }
         // One of rig's own.
@@ -187,6 +228,7 @@ fn connect_catalog(
         model,
         thinking: Thinking::of(reference),
         prices: None,
+        reach: Reach::of(vendor),
     })
 }
 
@@ -207,6 +249,7 @@ fn connect_bedrock(route: &crate::BedrockRoute) -> Gateway {
         model: builder.build().completion(&*route.model_id).erase(),
         thinking: Thinking::None,
         prices: None,
+        reach: Reach::Hosted,
     }
 }
 

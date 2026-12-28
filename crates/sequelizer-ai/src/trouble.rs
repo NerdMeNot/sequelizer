@@ -130,7 +130,9 @@ fn provider(error: &ProviderError, vendor: &str, name: &str) -> Trouble {
     };
     let lower = said.to_lowercase();
     let local = server::is_theirs(vendor);
-    let (cause, fix) = if matches!(error, ProviderError::InvalidAuthentication(_))
+    let (cause, fix) = if local && lower.contains("tool") && status.is_some() {
+        (Cause::Model, no_tools(vendor).to_owned())
+    } else if matches!(error, ProviderError::InvalidAuthentication(_))
         || matches!(status, Some(401 | 403))
     {
         let fix = match key_page(vendor) {
@@ -143,10 +145,7 @@ fn provider(error: &ProviderError, vendor: &str, name: &str) -> Trouble {
         };
         (Cause::Key, fix)
     } else if too_long(&lower) {
-        (
-            Cause::TooLong,
-            "More was sent than this model takes at once. Start a new conversation, or pick a model with a longer context.".to_owned(),
-        )
+        (Cause::TooLong, longer(vendor).to_owned())
     } else if lower.contains("quota") || lower.contains("credit") || lower.contains("billing") {
         (
             Cause::Credit,
@@ -197,6 +196,37 @@ fn provider(error: &ProviderError, vendor: &str, name: &str) -> Trouble {
     Trouble::new(said, fix).because(cause)
 }
 
+/// What to do where a model of `vendor`, on the person's own server, was
+/// refused the tools it was given.
+fn no_tools(vendor: &str) -> &'static str {
+    match vendor {
+        "llamacpp" => {
+            "The assistant reads your database through tools. Start llama-server with --jinja, and with a model that can call them."
+        }
+        "ollama" => {
+            "This model can't call tools, and the assistant reads your database through them. Pick one that can, such as qwen3.5:9b."
+        }
+        _ => {
+            "This model can't call tools, and the assistant reads your database through them. Pick one that can."
+        }
+    }
+}
+
+/// What to do where more was sent than a model takes.
+fn longer(vendor: &str) -> &'static str {
+    match vendor {
+        server::LM_STUDIO => {
+            "More was sent than the model was loaded to read. In LM Studio, load it again with a context length of 16,000 or more."
+        }
+        "llamacpp" => {
+            "More was sent than the model was loaded to read. Start llama-server with a longer context: -c 16384."
+        }
+        _ => {
+            "More was sent than this model takes at once. Start a new conversation, or pick a model with a longer context."
+        }
+    }
+}
+
 /// Whether a provider's words say the request was longer than the model's
 /// context: providers each say it their own way.
 fn too_long(lower: &str) -> bool {
@@ -204,6 +234,7 @@ fn too_long(lower: &str) -> bool {
         "context length",
         "context_length",
         "context window",
+        "context size",
         "maximum context",
         "prompt is too long",
         "too many tokens",
@@ -286,6 +317,29 @@ mod tests {
             "{}",
             trouble.fix
         );
+    }
+
+    /// What the servers on a Mac say, and what a person can do about it.
+    #[test]
+    fn a_local_model_that_cannot_do_it_says_what_would() {
+        let told = |vendor: &str, status: u16, body: &'static str| {
+            let status = rig_core::http_client::StatusCode::from_u16(status).unwrap();
+            Error::from(ProviderError::from_http_response(status, body)).trouble(vendor)
+        };
+        let gemma = told(
+            "ollama",
+            400,
+            r#"{"error":"registry.ollama.ai/library/gemma3:4b does not support tools"}"#,
+        );
+        assert_eq!(gemma.cause, Cause::Model);
+        assert!(gemma.fix.contains("qwen3.5:9b"), "{}", gemma.fix);
+        let long = told(
+            "llamacpp",
+            400,
+            r#"{"error":{"message":"the request exceeds the available context size","type":"exceed_context_size_error"}}"#,
+        );
+        assert_eq!(long.cause, Cause::TooLong);
+        assert!(long.fix.contains("-c 16384"), "{}", long.fix);
     }
 
     #[test]

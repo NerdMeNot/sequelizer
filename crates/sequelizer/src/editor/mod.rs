@@ -240,6 +240,15 @@ pub struct Source {
     pub search_path: Vec<Box<str>>,
 }
 
+impl Source {
+    /// The table a statement meant, where `message` says there is none by
+    /// the name in it.
+    pub fn meant(&self, sql: &str, message: &str) -> Option<sequelizer_sql::Meant> {
+        let path: Vec<&str> = self.search_path.iter().map(|schema| &**schema).collect();
+        sequelizer_sql::meant(self.dialect, sql, message, &self.catalog, &path)
+    }
+}
+
 impl std::fmt::Debug for SqlEditor {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SqlEditor")

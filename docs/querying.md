@@ -46,4 +46,4 @@ a million rows; use CSV beyond that.
 ## With AI on
 
 ⇧⌘I changes the statement in your own words, and shows the difference before you take it. **Fix it** appears when a
-statement fails. **Ask about it** starts a conversation about the query. See [AI](ai.md).
+statement fails. A table's name typed wrong is offered right: **Change it to orders**, then run it again. **Ask about it** starts a conversation about the query. See [AI](ai.md).

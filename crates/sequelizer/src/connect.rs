@@ -25,6 +25,7 @@ use crate::ui::{icon, icon_button, mark, tip};
 use crate::windows::{self, Opening, Then};
 
 mod cloud;
+mod cluster;
 mod file;
 mod files;
 mod form;

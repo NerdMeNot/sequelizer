@@ -4,6 +4,7 @@
 //! ([`tls`]). Each step says how it went, for the
 //! connection screens.
 
+pub mod cluster;
 pub mod dial;
 pub mod helper;
 pub mod proxy;

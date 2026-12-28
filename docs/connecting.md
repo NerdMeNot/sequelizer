@@ -44,7 +44,7 @@ Under **Reach it**, for PostgreSQL, MySQL and MariaDB:
 |---|---|
 | SSH bastion | A key file, ssh-agent or a password. One bastion can be reached through another |
 | Proxy | A SOCKS 5 or HTTP proxy |
-| Kubernetes | `kubectl` on your Mac. Sequelizer runs `port-forward` while the connection uses it |
+| Kubernetes | `kubectl` on your Mac, and the service's name as the host. Pick the context and namespace from their lists, or type them. Sequelizer runs `port-forward` while the connection uses it |
 | AWS SSM | The `aws` command and its Session Manager plugin, and an instance that reaches the database |
 | Cloud SQL | `cloud-sql-proxy`, with `gcloud` signed in. For PostgreSQL and MySQL |
 

@@ -806,9 +806,10 @@ impl Form {
                                     .kind(Kind::Quiet)
                                     .icon(Icon::Plus)
                                     .render(palette)
-                                    .on_click(cx.listener(|form, _, window, cx| {
-                                        form.toggle_menu(
+                                    .on_click(cx.listener(|form, event, window, cx| {
+                                        form.press_menu(
                                             super::form::Menu::Environment,
+                                            event,
                                             window,
                                             cx,
                                         );

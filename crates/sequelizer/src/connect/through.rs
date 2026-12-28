@@ -12,6 +12,7 @@ use sequelizer_engine::cloud::Cloud;
 use sequelizer_engine::told_by;
 use sequelizer_engine::way::{Helper, Proxy, ProxyKind, Way, is_instance};
 
+use super::cluster::Clusters;
 use super::form::{Form, plain, secret};
 use super::form_view::{check_box, label, labeled, note, row};
 use super::guess;
@@ -95,15 +96,16 @@ pub(super) struct ThroughFields {
     port: Entity<TextField>,
     user: Entity<TextField>,
     pub(super) password: Entity<TextField>,
-    context: Entity<TextField>,
-    namespace: Entity<TextField>,
+    pub(super) context: Entity<TextField>,
+    pub(super) namespace: Entity<TextField>,
     instance: Entity<TextField>,
     profile: Entity<TextField>,
     region: Entity<TextField>,
     private: bool,
+    pub(super) clusters: Clusters,
 }
 
-fn typed(field: &Entity<TextField>, cx: &App) -> Option<Box<str>> {
+pub(super) fn typed(field: &Entity<TextField>, cx: &App) -> Option<Box<str>> {
     let text = field.read(cx).text().trim();
     (!text.is_empty()).then(|| text.into())
 }
@@ -148,6 +150,7 @@ impl ThroughFields {
                 way.and_then(Way::helper),
                 Some(Helper::CloudSql { private: true })
             ),
+            clusters: Clusters::default(),
         }
     }
 
@@ -195,6 +198,9 @@ impl Form {
         // What it asks for comes under it, which may be out of sight.
         if via != Via::Direct {
             self.scroll.scroll_to_bottom();
+        }
+        if via == Via::Kubernetes {
+            self.ask_contexts(cx);
         }
         self.edited(cx);
     }
@@ -324,18 +330,7 @@ impl Form {
             Via::Direct => body,
             Via::Bastion => self.bastion_part(body, palette, cx),
             Via::Proxy => self.proxy_part(body, palette, cx),
-            Via::Kubernetes => body
-                .child(note(
-                    palette,
-                    "Sequelizer runs kubectl port-forward while a connection uses it.",
-                ))
-                .child(row([
-                    (1., labeled(palette, "Context", None, &fields.context, false)),
-                    (
-                        1.,
-                        labeled(palette, "Namespace", None, &fields.namespace, false),
-                    ),
-                ])),
+            Via::Kubernetes => self.cluster_part(body, palette, cx),
             Via::Ssm => body
                 .child(note(
                     palette,

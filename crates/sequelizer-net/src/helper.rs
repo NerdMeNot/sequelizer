@@ -210,6 +210,13 @@ fn install(program: &str) -> &'static str {
     }
 }
 
+fn missing(program: &str) -> WayFailure {
+    WayFailure::new(
+        ConnectProblem::HelperMissing,
+        format!("{program} isn’t on this Mac{}", install(program)),
+    )
+}
+
 impl Running {
     /// Where its port is: `localhost` is either to some of them.
     #[must_use]
@@ -255,12 +262,6 @@ impl Running {
         let here = free_port().await?;
         let job = job(helper, host, port, here)?;
         let program = helper.program();
-        let missing = |what: &str| {
-            WayFailure::new(
-                ConnectProblem::HelperMissing,
-                format!("{what} isn’t on this Mac{}", install(what)),
-            )
-        };
         if !is_there(program, &path) {
             return Err(missing(program));
         }
@@ -329,6 +330,51 @@ fn spawn(_: &Job, _: &OsString) -> std::io::Result<(Child, Lines<BufReader<Child
         std::io::ErrorKind::Unsupported,
         "only for macOS and Linux",
     ))
+}
+
+/// What `program` answers, a line each: those `mark` begins, without it.
+/// All else it says is only told where it fails, or answers nothing: they
+/// come on one pipe.
+pub(crate) async fn answers(
+    args: Vec<String>,
+    mark: &'static str,
+    path: &OsString,
+    patience: Duration,
+) -> Result<Vec<Box<str>>, WayFailure> {
+    let job = Job { args, ready: mark };
+    let program = job.args.first().map_or("", |program| &**program);
+    if !is_there(program, path) {
+        return Err(missing(program));
+    }
+    let (mut child, mut lines) =
+        spawn(&job, path).map_err(|error| failed(format!("{program} didn’t start: {error}")))?;
+    let reading = async {
+        let (mut found, mut last) = (Vec::new(), String::new());
+        // What can't be read is taken for its end.
+        while let Ok(Some(line)) = lines.next_line().await {
+            match line.strip_prefix(mark) {
+                Some(answer) => found.push(answer.into()),
+                None if !line.trim().is_empty() => last = line,
+                None => {}
+            }
+        }
+        (
+            child.wait().await.is_ok_and(|end| end.success()),
+            found,
+            last,
+        )
+    };
+    match tokio::time::timeout(patience, reading).await {
+        Ok((true, found, _)) => Ok(found),
+        Ok((false, _, last)) if last.is_empty() => {
+            Err(failed(format!("{program} ended without a word")))
+        }
+        Ok((false, _, last)) => Err(failed(format!("{program}: {}", in_short(&last)))),
+        Err(_) => Err(failed(format!(
+            "{program} didn’t answer in {} seconds",
+            patience.as_secs()
+        ))),
+    }
 }
 
 /// Reads until it says that its port is open. When it ends first: the
@@ -480,7 +526,7 @@ impl Held {
 }
 
 #[cfg(all(test, unix))]
-mod tests {
+pub(crate) mod tests {
     use std::os::unix::fs::PermissionsExt as _;
 
     use super::*;
@@ -545,7 +591,7 @@ mod tests {
     }
 
     /// A folder with a `kubectl` of this script's in it, as a `PATH`.
-    fn standing_in(name: &str, script: &str) -> std::io::Result<(PathBuf, OsString)> {
+    pub(crate) fn standing_in(name: &str, script: &str) -> std::io::Result<(PathBuf, OsString)> {
         let folder =
             std::env::temp_dir().join(format!("sequelizer-helper-{}-{name}", std::process::id()));
         std::fs::create_dir_all(&folder)?;

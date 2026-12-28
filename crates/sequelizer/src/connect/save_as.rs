@@ -44,8 +44,8 @@ impl Form {
             self.menu == Some(Menu::Environment),
             palette,
         )
-        .on_click(cx.listener(|form, _, window, cx| {
-            form.toggle_menu(Menu::Environment, window, cx);
+        .on_click(cx.listener(|form, event, window, cx| {
+            form.press_menu(Menu::Environment, event, window, cx);
         }));
         let open = self.menu == Some(Menu::Database);
         let database = match self.joined() {
@@ -69,8 +69,8 @@ impl Form {
         let database = database.map(|button| {
             div()
                 .relative()
-                .child(button.on_click(cx.listener(|form, _, window, cx| {
-                    form.toggle_menu(Menu::Database, window, cx);
+                .child(button.on_click(cx.listener(|form, event, window, cx| {
+                    form.press_menu(Menu::Database, event, window, cx);
                 })))
                 .children(open.then(|| above(self.database_menu(palette, cx))))
         });
@@ -432,7 +432,12 @@ fn picker(
 }
 
 /// A picker's panel, closed by a press outside it.
-fn panel(id: &'static str, width: f32, palette: &Palette, cx: &Context<Form>) -> Stateful<Div> {
+pub(super) fn panel(
+    id: &'static str,
+    width: f32,
+    palette: &Palette,
+    cx: &Context<Form>,
+) -> Stateful<Div> {
     div()
         .id(id)
         .w(px(width))
@@ -447,11 +452,13 @@ fn panel(id: &'static str, width: f32, palette: &Palette, cx: &Context<Form>) ->
         .body()
         .text_color(rgb(palette.work_text))
         .occlude()
-        .on_mouse_down_out(cx.listener(|form, _, _, cx| form.close_menu(cx)))
+        .on_mouse_down_out(cx.listener(|form, event: &gpui::MouseDownEvent, _, cx| {
+            form.press_out(event.position, cx);
+        }))
 }
 
 /// Over its button, a little above it, drawn over everything else.
-fn above(panel: Stateful<Div>) -> AnyElement {
+pub(super) fn above(panel: Stateful<Div>) -> AnyElement {
     div()
         .absolute()
         .bottom_full()

@@ -104,7 +104,7 @@
     if (where === 'kubernetes') {
       host = 'shop-db'; hostSay = 'The service’s name, or `pod/` and a pod’s'; encryption = ['Off', 'It’s picked for you: kubectl encrypts the way there'];
       ready.push('`kubectl` on this Mac, already signed in to the cluster', 'Permission to port-forward in that namespace');
-      way = [['Reach it', 'Kubernetes'], ['Context', 'Empty for the current one', 'prod-eu'], ['Namespace', 'Empty for the context’s own', 'shop']];
+      way = [['Reach it', 'Kubernetes'], ['Context', 'Pick it from the list. The current one is filled in', 'prod-eu'], ['Namespace', 'Pick it, or type it if your login may not list them. Empty for the context’s own', 'shop']];
       trips.push('Try `kubectl get service -n shop` first. If that fails in a terminal, it fails here for the same reason.', 'If the service has no pods behind it, there’s nothing to forward to. Use `pod/` and a name.');
     }
     if (where === 'ssm') {

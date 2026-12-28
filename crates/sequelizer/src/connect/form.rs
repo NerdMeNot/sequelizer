@@ -14,8 +14,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui::{
-    App, AppContext as _, AsyncApp, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    ScrollHandle, SharedString, Subscription, Task, WeakEntity, Window, point, px,
+    App, AppContext as _, AsyncApp, ClickEvent, Context, Entity, EventEmitter, FocusHandle,
+    Focusable, Pixels, Point, ScrollHandle, SharedString, Subscription, Task, WeakEntity, Window,
+    point, px,
 };
 use sequelizer_engine::address::ServerAddress;
 use sequelizer_engine::pasted;
@@ -74,11 +75,14 @@ pub enum Tab {
     Details,
 }
 
-/// The pickers under the fields: which environment, of which connection.
+/// The pickers: which environment, of which connection; and, in
+/// Kubernetes, the cluster's context and namespace.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Menu {
     Environment,
     Database,
+    Context,
+    Namespace,
 }
 
 /// How the bastion is signed in to.
@@ -224,6 +228,8 @@ pub struct Form {
     pub(super) picked_via: Via,
     /// What anything but a bastion asks for.
     pub(super) through: ThroughFields,
+    /// The picker a press outside it closed last, and where that was.
+    pressed_out: Option<(Menu, Point<Pixels>)>,
     /// The bastion's host.
     pub(super) bastion: Entity<TextField>,
     pub(super) bastion_port: Entity<TextField>,
@@ -484,8 +490,7 @@ impl Form {
         let engine = editing.as_ref().map_or(Engine::Postgres, |s| s.engine);
         let saved = editing.as_ref();
         let port = saved.map_or_else(String::new, |s| s.port.to_string());
-        let url = address_field(engine, cx);
-        let name = plain("", "", cx);
+        let (url, name) = (address_field(engine, cx), plain("", "", cx));
         let host = plain(saved.map_or("", |s| &s.host), "", cx);
         let port = plain(&port, engine.default_port().to_string(), cx);
         let database = database_field(saved.map_or("", |s| &s.database), engine, cx);
@@ -550,6 +555,7 @@ impl Form {
             replica: saved.is_some_and(|s| s.replica),
             databases: databases.into(),
             menu: None,
+            pressed_out: None,
             env_query,
             new_kind: Protection::Shared,
             new_hue: None,
@@ -1351,6 +1357,31 @@ impl Form {
         self.edited(cx);
     }
 
+    /// A picker's button pressed: opens it, or closes it where it is open.
+    pub(super) fn press_menu(
+        &mut self,
+        menu: Menu,
+        event: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Outside the open list too, the same press has closed it already.
+        let closed = self.pressed_out.take();
+        let began = match event {
+            ClickEvent::Mouse(click) => Some((menu, click.down.position)),
+            _ => None,
+        };
+        if closed.is_none() || closed != began {
+            self.toggle_menu(menu, window, cx);
+        }
+    }
+
+    /// Pressed outside the open picker.
+    pub(super) fn press_out(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        self.pressed_out = self.menu.map(|menu| (menu, at));
+        self.close_menu(cx);
+    }
+
     /// Opens or closes a picker under the fields.
     pub(super) fn toggle_menu(&mut self, menu: Menu, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = (self.menu != Some(menu)).then_some(menu);
@@ -1359,6 +1390,9 @@ impl Form {
             self.env_query
                 .update(cx, |field, cx| field.set_text("", cx));
             self.env_query.read(cx).focus_handle(cx).focus(window, cx);
+        }
+        if let Some(menu) = self.menu {
+            self.ask_for(menu, cx);
         }
         cx.notify();
     }
@@ -2067,6 +2101,34 @@ mod tests {
             form.user.update(cx, |user, cx| user.set_text("ada", cx));
             assert_eq!(form.wanting(cx), None);
             assert_eq!(form.left_out, user, "it stays where it is typed");
+        });
+    }
+
+    #[gpui::test]
+    fn a_pickers_button_closes_what_it_opened(cx: &mut TestAppContext) {
+        let (form, cx) =
+            cx.add_window_view(|_, cx| Form::new(None, Vec::new(), Vec::new(), true, cx));
+        form.update_in(cx, |form, window, cx| {
+            let at = |x: f32| point(px(x), px(5.));
+            let click = |x: f32| {
+                let down = gpui::MouseDownEvent {
+                    position: at(x),
+                    ..Default::default()
+                };
+                let up = gpui::MouseUpEvent::default();
+                ClickEvent::Mouse(gpui::MouseClickEvent { down, up })
+            };
+            form.press_menu(Menu::Database, &click(1.), window, cx);
+            assert_eq!(form.menu, Some(Menu::Database));
+            // One press is both: outside the list, and on its button.
+            form.press_out(at(1.), cx);
+            form.press_menu(Menu::Database, &click(1.), window, cx);
+            assert_eq!(form.menu, None);
+            // Closed from elsewhere, it opens again at once.
+            form.press_menu(Menu::Database, &click(1.), window, cx);
+            form.press_out(at(9.), cx);
+            form.press_menu(Menu::Database, &click(1.), window, cx);
+            assert_eq!(form.menu, Some(Menu::Database));
         });
     }
 

@@ -15,6 +15,8 @@ connection, and what you know about it (questions, dashboards, what columns mean
 - ⌃⌘↓ takes the SQL you are writing to the next environment. It isn't run until you say so.
 - The title bar always says which one you are on. A protected one is filled with its colour.
 - **Compare with…** in ⌘K shows a table or a query here beside another environment.
+- **Compare environments**, in the title bar's menu, lists the tables that aren't the same everywhere: which
+  environments lack one, and whose columns differ. It goes by what was last read on each.
 
 ## Protected ones
 

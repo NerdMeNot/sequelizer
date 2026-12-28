@@ -38,6 +38,8 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
+`scripts/check.sh` runs all that GitHub will, on a fresh copy of your last commit.
+
 A driver has tests against real servers too: `--features server-tests`, with the scripts above.
 
 - **Light.** Memory, start-up, size and round trips to the server all count. Read only what a screen shows.

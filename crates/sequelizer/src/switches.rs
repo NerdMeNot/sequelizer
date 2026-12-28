@@ -1,6 +1,6 @@
 //! The `SEQUELIZER_DEV_…` variables, which drive the app for a screenshot or
-//! a check (`docs/trying-the-app.md`). A released app has none of them:
-//! they are read in debug builds, and with the `dev-switches` feature.
+//! a check. A released app has none of them: they are read in debug builds,
+//! and with the `dev-switches` feature.
 
 use std::env::{self, VarError};
 use std::ffi::OsString;

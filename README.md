@@ -2,101 +2,68 @@
 
 # Sequelizer
 
-A native database client, built with [GPUI](https://www.gpui.rs). The goal:
-fast to start, light on memory, and honest about what every number means.
-macOS first.
+A native Mac app for looking around a database, querying it, charting it, and asking it things in your own words.
 
-PostgreSQL (14 and newer) is the first engine; MySQL (8.0 and
-newer), MariaDB (10.6 and newer), DuckLake, DuckDB and SQLite files, and Turso
-open too. Snowflake, ClickHouse and others may follow, possibly engines that
-are not SQL. Screens ask an engine what it can do (`sequelizer-engine`'s `Capabilities`),
-never which engine it is, so a new engine is a driver, not a rewrite.
+![A query in Sequelizer, its rows and a chart of them side by side](website/img/win-query.webp)
 
-Everything a login may do is done as that login. Roles, grants, server
-settings and vacuum have no screens of their own: they are SQL in Query, and
-Converse can write it.
+- **Seven databases:** PostgreSQL 14+, MySQL 8.0+, MariaDB 10.6+, SQLite, Turso, DuckDB and DuckLake.
+- **Look around:** tables, their structure, how they join, and rows you edit like a spreadsheet. Nothing is
+  written until you have read the SQL.
+- **Query:** an editor that knows your tables, plans in plain words, and a chart beside the rows.
+- **Keep answers:** save a query as a question, and put questions on dashboards.
+- **See what is slow:** what the server is doing now, and the indexes and queries worth a look.
+- **AI, if you want it:** off until you add a key or a model of your own. You set how far it may go for each
+  database, and it never changes data without your approval.
+- **Light:** no browser inside, no account, no analytics.
 
-**Alpha.** It is still changing: use it on databases you can afford to have trouble with, and keep a
-backup of anything that matters.
+> **This is an alpha.** Few people have used it yet. Try it on databases you can afford to have trouble with,
+> and keep a backup of anything that matters.
 
-## Build and run
+## Get it
 
-Needs Xcode (GPUI compiles its Metal shaders at build time). The toolchain is
-pinned in `rust-toolchain.toml`; rustup installs it on first use.
+You need a Mac with Apple silicon, on macOS 13 or newer. Downloads are on the
+[releases page](https://github.com/NerdMeNot/sequelizer/releases): open the disk image and drag Sequelizer into
+Applications. If nothing is there yet, the first alpha is on its way; you can [build it](CONTRIBUTING.md) meanwhile.
 
-```sh
-scripts/duckdb.sh                  # once: builds the DuckDB that is linked in
-cargo run -p sequelizer            # the app
-cargo run --release -p sequelizer  # as shipped: fat LTO, stripped, panic=abort
-scripts/bundle.sh                  # target/Sequelizer.app, with its icon, from a release build
-```
+Linux and Windows are coming soon.
 
-## The checks
+## Using it
 
-```sh
-cargo fmt --all --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked
-cargo deny check                   # optional: cargo install --locked cargo-deny
-```
-
-## AI
-
-The assistant reaches models through `sequelizer-ai`, a thin gateway over
-[rig](https://github.com/0xPlaygrounds/rig). Every provider rig's catalog
-knows works: Anthropic, OpenAI, Gemini, Mistral, DeepSeek, Groq, xAI,
-OpenRouter, Together, Azure OpenAI and more, plus local servers such as Ollama
-and llama.cpp. Amazon Bedrock is behind a feature, because it brings the AWS
-SDK:
-
-```sh
-cargo test -p sequelizer-ai --features bedrock
-ANTHROPIC_API_KEY=... cargo run -p sequelizer-ai --example ask -- anthropic/claude-sonnet-5-5 "What is a BRIN index?"
-```
-
-## Layout
-
-| Path | What |
+| Guide | What it covers |
 |---|---|
-| `crates/sequelizer` | The app: GPUI views. |
-| `crates/sequelizer-engine` | Engines, supported versions, capabilities, AI access levels. |
-| `crates/sequelizer-context` | The assistant's context: catalog facts, choosing tables for a question. |
-| `crates/sequelizer-pg` | PostgreSQL: connecting, reading the catalog, the AI's read-only session. |
-| `crates/sequelizer-mysql` | MySQL and MariaDB. |
-| `crates/sequelizer-net` | Reaching a server: its address, TLS, an SSH bastion on the way. |
-| `crates/sequelizer-lake` | DuckLake and DuckDB files. |
-| `crates/sequelizer-sqlite` | SQLite files. |
-| `crates/sequelizer-turso` | Turso and libSQL servers. |
-| `crates/sequelizer-store` | Sequelizer's own SQLite file: history, audit log, table memory, cached catalogs. |
-| `crates/sequelizer-editor` | The editor's text model: cursors, undo, input methods. |
-| `crates/sequelizer-sql` | SQL lexing, statement splitting and completion. |
-| `crates/sequelizer-ai` | The AI gateway. |
-| `AGENTS.md` | The rules the code is held to, for people and coding assistants (`CLAUDE.md` imports it). |
-| `docs/architecture.md` | Where things live, and the decisions behind them. |
-| `docs/trying-the-app.md` | Running the app on test databases. |
+| [Getting started](docs/getting-started.md) | Your first connection, and finding your way round |
+| [Connecting](docs/connecting.md) | Each database, SSH, proxies, clouds, environments, and what to do when it won't connect |
+| [Exploring and editing](docs/exploring.md) | Tables, filters, changing rows, importing a CSV, diagrams |
+| [Querying](docs/querying.md) | The editor, transactions, plans, saving and exporting |
+| [Questions and dashboards](docs/questions-and-dashboards.md) | Answers worth keeping, charts, filters, and why a number changed |
+| [AI](docs/ai.md) | Setting it up, asking, what it may do and what it is sent |
+| [Meaning](docs/meaning.md) | Saying once what your tables and columns stand for |
+| [Monitor, Optimise and Lake](docs/servers-and-lakes.md) | What is busy, what is slow, and a lake's history |
+| [Keyboard shortcuts](docs/shortcuts.md) | The ones worth knowing |
+| [Troubleshooting](docs/troubleshooting.md) | When something goes wrong |
 
 ## Your data, and removing the app
 
 Sequelizer keeps everything on your Mac, in `~/Library/Application Support/Sequelizer`: your connections,
-questions, dashboards and history, and the passwords and keys you gave it. Quit it before you copy that
-folder. A new version copies the file (`sequelizer.db.before-upgrade`) before it changes it.
+questions, dashboards and history, and the passwords and keys you gave it. The passwords are in a file only your
+macOS account can read; it isn't encrypted.
 
-To remove Sequelizer, quit it and move it to the Bin. To remove what it kept as well, delete that folder
-and `~/Library/Preferences/dev.sequelizer.app.plist`. That can't be undone.
+- **To back it up**, quit Sequelizer and copy that folder.
+- **To upgrade**, replace the app with the new one. It copies its file (`sequelizer.db.before-upgrade`) before
+  it changes it.
+- **To remove it**, quit it and move it to the Bin. To remove what it kept as well, delete that folder and
+  `~/Library/Preferences/dev.sequelizer.app.plist`. That can't be undone.
 
-What leaves your Mac, and when, is in [PRIVACY.md](PRIVACY.md).
+[PRIVACY.md](PRIVACY.md) says what leaves your Mac, and when.
 
-## Contributing and reporting
+## Help, and helping
 
-Help › Report a Problem… starts a report in your browser, for you to read before you send it. Help › Check
-for Updates… opens the releases: the app never looks by itself.
-
-
-[CONTRIBUTING.md](CONTRIBUTING.md) says how to set up and what a change needs;
-[SECURITY.md](SECURITY.md) how to report a weakness, privately.
+Help › Report a Problem… starts a report in your browser, for you to read before you send it. To report a
+weakness privately, see [SECURITY.md](SECURITY.md). To build Sequelizer or change it, see
+[CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Licence
 
-[Apache-2.0](LICENSE). It covers the code, not the name Sequelizer or its logo. The database logos belong
-to their owners, and Sequelizer isn't affiliated with any of them. What it is built from keeps its own
-licences: Settings › About lists every one.
+[Apache-2.0](LICENSE). It covers the code, not the name Sequelizer or its logo. The database logos belong to
+their owners, and Sequelizer isn't affiliated with any of them. What it is built from keeps its own licences:
+Settings › About lists every one.

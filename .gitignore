@@ -18,6 +18,11 @@
 !.claude/commands/
 CLAUDE.local.md
 
+# Working notes, and the rules assistants read here
+/notes/
+/AGENTS.md
+/CLAUDE.md
+
 # Secrets: keys, tokens, and what Apple's signing needs
 .env
 .env.*

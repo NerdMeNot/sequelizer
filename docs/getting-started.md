@@ -1,0 +1,46 @@
+# Getting started
+
+## Connect a database
+
+The first time Sequelizer opens, it asks for a database.
+
+1. Pick what it runs on.
+2. For a server, paste its URL, or press **Fill it in** and type its host, user and password. For SQLite or DuckDB,
+   choose the file.
+3. Press **Connect**.
+
+Nothing is saved until the database has answered. If it doesn't, Sequelizer says which step failed.
+[Connecting](connecting.md) covers SSH, proxies, clouds and lakes.
+
+Each connection has a window of its own, which opens next time as you left it. ⇧⌘H shows all your connections.
+
+## Find your way round
+
+The strip on the left goes between the sections:
+
+| Section | Keys | What it is for |
+|---|---|---|
+| Explorer | ⌘1 | The database's tables, views, functions and the rest |
+| Query | ⌘2 | Writing and running SQL |
+| Converse | ⌘3 | Asking in your own words, once [AI is set up](ai.md) |
+| Dashboards | ⌘4 | Questions side by side |
+| Questions | ⌘5 | Answers worth keeping |
+| Optimise | ⌘6 | What is slow, and what to do about it. On a DuckLake, this is **Lake** |
+| Monitor | ⌘7 | What the server is doing now |
+
+A section that a database can't have isn't shown. SQLite, for example, has no Monitor.
+
+Three keys take you most places:
+
+- **⌘O** goes to anything by name: a table, a column, a question, another connection.
+- **⌘K** does anything by name, and finds statements you ran before.
+- **⌘[** goes back to where you were.
+
+## Try it out
+
+1. In Explorer, press a table. It opens on **Structure**; **Data** has its rows.
+2. Press ⌘T for a new query, write some SQL, and press ⌘↵ to run it.
+3. Press **Chart** above the rows to see them drawn.
+4. If the answer is worth keeping, press **Save**, then **Save as question**.
+
+Light, dark or the system's look is in Settings (⌘,) › General.

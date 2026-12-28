@@ -5,8 +5,9 @@
 #   scripts/release.sh            sign, notarise, staple
 #   scripts/release.sh --dry-run  the same signed for this Mac alone, to try
 #
-# What it needs, once (docs/release.md says where each comes from):
-#   SEQUELIZER_SIGN_ID   "Developer ID Application: … (TEAMID)"
+# What it needs, once:
+#   SEQUELIZER_SIGN_ID   "Developer ID Application: … (TEAMID)", a
+#                        certificate from the Apple developer account
 #   and for Apple's check either NOTARY_PROFILE, a name `xcrun notarytool
 #   store-credentials` kept, or NOTARY_KEY_PATH, NOTARY_KEY_ID and
 #   NOTARY_ISSUER_ID.
@@ -30,9 +31,9 @@ die() {
 }
 if [ -z "$dry" ]; then
     [ -z "$(git status --porcelain --untracked-files=no)" ] || die "commit first: a release is of a commit"
-    [ -n "${SEQUELIZER_SIGN_ID:-}" ] || die "SEQUELIZER_SIGN_ID isn't set (docs/release.md)"
+    [ -n "${SEQUELIZER_SIGN_ID:-}" ] || die "SEQUELIZER_SIGN_ID isn't set (see the top of this script)"
     security find-identity -v -p codesigning | grep -qF "$SEQUELIZER_SIGN_ID" || die "that certificate isn't in this Mac's Keychain"
-    [ -n "${NOTARY_PROFILE:-}${NOTARY_KEY_PATH:-}" ] || die "NOTARY_PROFILE isn't set (docs/release.md)"
+    [ -n "${NOTARY_PROFILE:-}${NOTARY_KEY_PATH:-}" ] || die "NOTARY_PROFILE isn't set (see the top of this script)"
 else
     unset SEQUELIZER_SIGN_ID
 fi

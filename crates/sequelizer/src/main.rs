@@ -24,6 +24,7 @@ mod shell;
 mod shortcuts;
 mod sideways;
 mod sql_text;
+mod switches;
 mod textarea;
 mod theme;
 mod ui;
@@ -160,31 +161,31 @@ fn start(cx: &mut App, launched: std::time::Instant) -> anyhow::Result<()> {
     }
     // SEQUELIZER_DEV_SHORTCUTS: Settings › Shortcuts at start, for
     // screenshots.
-    if std::env::var_os("SEQUELIZER_DEV_SHORTCUTS").is_some() {
+    if switches::var_os("SEQUELIZER_DEV_SHORTCUTS").is_some() {
         windows::show_settings(settings::Page::Shortcuts, cx);
     }
     // SEQUELIZER_DEV_SETTINGS: Settings at start, on a page: `general`, `add`,
     // `add:<vendor>`, `provider:<vendor>`, `pick` or `connection:<id>`. With `add:` and
     // SEQUELIZER_DEV_AI_KEY, that key is typed in; SEQUELIZER_DEV_AI_PRESS=check
     // then presses Check and add.
-    if let Some(handle) = std::env::var("SEQUELIZER_DEV_SETTINGS")
+    if let Some(handle) = switches::var("SEQUELIZER_DEV_SETTINGS")
         .ok()
         .and_then(|page| settings::dev_page(&page))
         .and_then(|page| windows::settings_at(page, cx))
     {
         handle
             .update(cx, |settings, _, cx| {
-                if let Ok(key) = std::env::var("SEQUELIZER_DEV_AI_KEY") {
+                if let Ok(key) = switches::var("SEQUELIZER_DEV_AI_KEY") {
                     settings.type_key(&key, cx);
                 }
-                if std::env::var("SEQUELIZER_DEV_AI_PRESS").as_deref() == Ok("check") {
+                if switches::var("SEQUELIZER_DEV_AI_PRESS").as_deref() == Ok("check") {
                     settings.press_check(cx);
                 }
             })
             .ok();
         // SEQUELIZER_DEV_AI_RAISE=<id>:<level|rows>: asks for that step
         // up once the saved connections are read.
-        if let Ok(raise) = std::env::var("SEQUELIZER_DEV_AI_RAISE") {
+        if let Ok(raise) = switches::var("SEQUELIZER_DEV_AI_RAISE") {
             cx.spawn(async move |cx| {
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(1500))
@@ -199,13 +200,13 @@ fn start(cx: &mut App, launched: std::time::Instant) -> anyhow::Result<()> {
         }
     }
     // SEQUELIZER_DEV_LICENCES: Settings › Licences at start, for screenshots.
-    if std::env::var_os("SEQUELIZER_DEV_LICENCES").is_some() {
+    if switches::var_os("SEQUELIZER_DEV_LICENCES").is_some() {
         windows::show_settings(settings::Page::Licences, cx);
     }
     // SEQUELIZER_DEV_THEN=home|settings|shortcuts|quit: four seconds after
     // start, the window shows that page, for screenshots of moving between
     // its pages, or the app quits as it does on ⌘Q. For development, never in normal use.
-    if let Ok(then) = std::env::var("SEQUELIZER_DEV_THEN") {
+    if let Ok(then) = switches::var("SEQUELIZER_DEV_THEN") {
         cx.spawn(async move |cx| {
             cx.background_executor()
                 .timer(std::time::Duration::from_secs(4))
@@ -236,7 +237,7 @@ fn start(cx: &mut App, launched: std::time::Instant) -> anyhow::Result<()> {
 /// trailing `\n` being return; `^cmd-enter` presses those keys; `+<n>` waits that many seconds more. For
 /// development and recordings, never in normal use.
 fn dev_presses(cx: &App) {
-    let Ok(steps) = std::env::var("SEQUELIZER_DEV_PRESSES") else {
+    let Ok(steps) = switches::var("SEQUELIZER_DEV_PRESSES") else {
         return;
     };
     cx.spawn(async move |cx| {
@@ -360,17 +361,17 @@ fn dev_press(position: gpui::Point<gpui::Pixels>, only: bool, window: &mut Windo
 /// `SEQUELIZER_DEV_SAVED=<id>` opens that saved connection. Neither is for
 /// normal use.
 fn dev_ask() -> Ask {
-    if let Ok(url) = std::env::var("SEQUELIZER_DEV_OPEN") {
+    if let Ok(url) = switches::var("SEQUELIZER_DEV_OPEN") {
         return Ask::New(Some(url.into()));
     }
     // SEQUELIZER_DEV_EDIT_CONNECTION=<id>: the sheet, editing that one.
-    if let Some(id) = std::env::var("SEQUELIZER_DEV_EDIT_CONNECTION")
+    if let Some(id) = switches::var("SEQUELIZER_DEV_EDIT_CONNECTION")
         .ok()
         .and_then(|id| id.parse().ok())
     {
         return Ask::Edit(id);
     }
-    std::env::var("SEQUELIZER_DEV_SAVED")
+    switches::var("SEQUELIZER_DEV_SAVED")
         .ok()
         .and_then(|id| id.parse().ok())
         .map_or(Ask::List, |id| Ask::Open(id, windows::Then::AsLeft))

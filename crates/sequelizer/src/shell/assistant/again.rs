@@ -202,7 +202,7 @@ impl Assistant {
     /// first answer is in, presses Retry, Edit, or asks it in `words`;
     /// `,back` then shows the first version once the second is in.
     pub(super) fn dev_again(&mut self, cx: &mut Context<Self>) {
-        let Ok(how) = std::env::var("SEQUELIZER_DEV_AGAIN") else {
+        let Ok(how) = crate::switches::var("SEQUELIZER_DEV_AGAIN") else {
             return;
         };
         let (press, back) = how

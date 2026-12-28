@@ -93,7 +93,7 @@ impl Form {
 
     /// `SEQUELIZER_DEV_SSH_JUMP=user@host:port`.
     pub(super) fn drive_jump(&mut self, cx: &mut Context<Self>) {
-        let spec = std::env::var("SEQUELIZER_DEV_SSH_JUMP").unwrap_or_default();
+        let spec = crate::switches::var("SEQUELIZER_DEV_SSH_JUMP").unwrap_or_default();
         let Some(jump) = Jump::from_key(&spec) else {
             return;
         };

@@ -81,7 +81,7 @@ impl Assistant {
     /// `SEQUELIZER_DEV_KEEP=1` presses Keep on the newest turn's offer, as
     /// soon as it finishes.
     pub(super) fn dev_keep(&mut self, cx: &mut Context<Self>) {
-        if std::env::var_os("SEQUELIZER_DEV_KEEP").is_none() {
+        if crate::switches::var_os("SEQUELIZER_DEV_KEEP").is_none() {
             return;
         }
         let Some(index) = self.turns.len().checked_sub(1) else {

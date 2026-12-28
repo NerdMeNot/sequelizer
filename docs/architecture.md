@@ -79,6 +79,10 @@ A saved connection's password comes from where the person picks on the form (`co
 
 The design system's values: `Palette` (light and dark; which one is in force is one global, `theme/look.rs`, read as each view draws with `theme::palette(cx)` and never kept in a view: Light, Dark or System, picked in Settings › General (the person asked, 2026-12-27), light until then, kept in the store and read before the first window opens so nothing flashes; System follows the computer as it changes, and the moon on Connections and View › Switch Light or Dark pick the other one for good), `ty` (the type table) and `size` (bars, controls, radii, spacing).
 
+### `crates/sequelizer/src/switches.rs`
+
+The `SEQUELIZER_DEV_…` variables, read here alone: in debug builds, and in a release build with the `dev-switches` feature. `scripts/release.sh` refuses a program that names one.
+
 ### `crates/sequelizer/src/{ui,assets,sql_text,markdown}.rs`
 
 `ui`: the shared pieces (buttons, icon buttons, key chips, badges, tooltips). `assets`: the icons (SVG masks on one 16px grid, compiled in; each tab's mark is its kind's icon in the explorer's colour for that kind) and the bundled fonts. `sql_text`: SQL outside the editor, coloured as the editor colours it. `markdown`: an answer's words, set for reading.

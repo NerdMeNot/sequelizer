@@ -41,7 +41,7 @@ pub fn start(cx: &mut App) {
     cx.set_global(Switches::default());
     // `SEQUELIZER_DEV_AI_OFF=app|<connection id>` turns AI off there first
     // (it writes the store). For development, never in normal use.
-    let dev = std::env::var("SEQUELIZER_DEV_AI_OFF").ok();
+    let dev = crate::switches::var("SEQUELIZER_DEV_AI_OFF").ok();
     let reading = cx.global::<Local>().ask(move |store| {
         if let Some(what) = dev {
             dev_off(store, &what);

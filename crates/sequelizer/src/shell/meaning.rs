@@ -212,7 +212,7 @@ impl Meaning {
             word: None,
             reader: None,
             telling,
-            dev: std::env::var("SEQUELIZER_DEV_MEANING").ok(),
+            dev: crate::switches::var("SEQUELIZER_DEV_MEANING").ok(),
         };
         meaning.load(cx);
         meaning

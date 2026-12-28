@@ -11,7 +11,7 @@ use sequelizer_engine::optimise::Finding;
 use super::{Optimise, Page};
 
 pub(super) fn steps() -> Vec<String> {
-    let Ok(steps) = std::env::var("SEQUELIZER_DEV_OPTIMISE") else {
+    let Ok(steps) = crate::switches::var("SEQUELIZER_DEV_OPTIMISE") else {
         return Vec::new();
     };
     steps.split(';').rev().map(str::to_owned).collect()

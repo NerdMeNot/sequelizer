@@ -219,7 +219,7 @@ impl ObjectView {
             grid,
             // SEQUELIZER_DEV_SUBTAB picks another, as for a table. For
             // development, never in normal use.
-            shown: std::env::var("SEQUELIZER_DEV_SUBTAB")
+            shown: crate::switches::var("SEQUELIZER_DEV_SUBTAB")
                 .ok()
                 .and_then(|word| {
                     Sub::ALL

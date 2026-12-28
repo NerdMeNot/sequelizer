@@ -381,13 +381,13 @@ impl Form {
     /// `SEQUELIZER_DEV_WAY=<a way as it is saved, a comma where it has a tab>`,
     /// and for a proxy `SEQUELIZER_DEV_WAY_PASSWORD`.
     pub(super) fn drive_way(&mut self, cx: &mut Context<Self>) {
-        let spec = std::env::var("SEQUELIZER_DEV_WAY").unwrap_or_default();
+        let spec = crate::switches::var("SEQUELIZER_DEV_WAY").unwrap_or_default();
         let Some(way) = Way::from_key(&spec.replace(',', "\t")) else {
             return;
         };
         self.picked_via = Via::of(Some(&way));
         self.through = ThroughFields::new(Some(&way), cx);
-        if let Ok(password) = std::env::var("SEQUELIZER_DEV_WAY_PASSWORD") {
+        if let Ok(password) = crate::switches::var("SEQUELIZER_DEV_WAY_PASSWORD") {
             self.through
                 .password
                 .update(cx, |field, cx| field.set_text(&password, cx));

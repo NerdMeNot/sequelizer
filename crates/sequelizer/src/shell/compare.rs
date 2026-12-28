@@ -303,7 +303,7 @@ impl CompareView {
     /// comparison's guard and presses Run. For development, never in
     /// normal use.
     fn dev_named(id: i64, field: &Entity<TextField>, cx: &Context<Self>) {
-        let Ok(name) = std::env::var("SEQUELIZER_DEV_CARRIED") else {
+        let Ok(name) = crate::switches::var("SEQUELIZER_DEV_CARRIED") else {
             return;
         };
         // The task's handle on the field.

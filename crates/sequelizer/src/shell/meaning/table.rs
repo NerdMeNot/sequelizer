@@ -149,7 +149,7 @@ impl TableMeaning {
             to_ask: None,
             describing: None,
             failed: None,
-            dev: std::env::var("SEQUELIZER_DEV_MEANING_TABLE").ok(),
+            dev: crate::switches::var("SEQUELIZER_DEV_MEANING_TABLE").ok(),
             _seen: seen,
         };
         view.dev_press(cx);

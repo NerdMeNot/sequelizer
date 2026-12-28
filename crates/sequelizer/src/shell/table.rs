@@ -542,7 +542,7 @@ impl TableView {
             login: SharedString::default(),
             // SEQUELIZER_DEV_SEE_READABLE=1 presses "Show the columns" for
             // screenshots. For development, never in normal use.
-            see_readable: std::env::var_os("SEQUELIZER_DEV_SEE_READABLE").is_some(),
+            see_readable: crate::switches::var_os("SEQUELIZER_DEV_SEE_READABLE").is_some(),
             nothing: None,
             _grid_events: grid_events,
             review: None,
@@ -553,7 +553,7 @@ impl TableView {
             menu: None,
             // SEQUELIZER_DEV_DATA_OPEN=export|row|copy-as opens that for
             // screenshots. For development, never in normal use.
-            dev_open: std::env::var("SEQUELIZER_DEV_DATA_OPEN").ok(),
+            dev_open: crate::switches::var("SEQUELIZER_DEV_DATA_OPEN").ok(),
             waiting: None,
             again: None,
             drawn: Held::default(),
@@ -2153,7 +2153,7 @@ fn keyless_note(palette: &Palette) -> impl IntoElement {
 /// once Data is shown. `SEQUELIZER_DEV_SUBTAB` picks another, and Data's own
 /// switches open on Data, for screenshots.
 fn opens_on() -> Sub {
-    let asked = std::env::var("SEQUELIZER_DEV_SUBTAB").ok();
+    let asked = crate::switches::var("SEQUELIZER_DEV_SUBTAB").ok();
     asked.and_then(|word| Sub::named(&word)).unwrap_or_else(|| {
         if dev_wants_data() {
             Sub::Data
@@ -2174,7 +2174,7 @@ fn dev_wants_data() -> bool {
         "SEQUELIZER_DEV_SEE_READABLE",
     ]
     .iter()
-    .any(|name| std::env::var_os(name).is_some())
+    .any(|name| crate::switches::var_os(name).is_some())
 }
 
 #[cfg(test)]

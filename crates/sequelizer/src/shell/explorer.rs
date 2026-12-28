@@ -573,49 +573,49 @@ impl Explorer {
     /// `SEQUELIZER_DEV_FILTER` and `SEQUELIZER_DEV_PEEK=1`: the explorer in
     /// a given state once the listing is read, for screenshots.
     fn dev_switches(&mut self, cx: &mut Context<Self>) {
-        if let Some(schema) = std::env::var("SEQUELIZER_DEV_SCHEMA")
+        if let Some(schema) = crate::switches::var("SEQUELIZER_DEV_SCHEMA")
             .ok()
             .and_then(|name| self.listing.schema(&name))
         {
             self.schema = Some(schema);
         }
-        if let Some(kind) = std::env::var("SEQUELIZER_DEV_KIND")
+        if let Some(kind) = crate::switches::var("SEQUELIZER_DEV_KIND")
             .ok()
             .and_then(|key| ObjectKind::from_key(&key))
         {
             self.kind = kind;
         }
-        if let Ok(text) = std::env::var("SEQUELIZER_DEV_FILTER") {
+        if let Ok(text) = crate::switches::var("SEQUELIZER_DEV_FILTER") {
             self.filter
                 .update(cx, |field, cx| field.set_text(&text, cx));
         }
         self.rebuild(cx);
-        self.peek = std::env::var_os("SEQUELIZER_DEV_PEEK").is_some();
+        self.peek = crate::switches::var_os("SEQUELIZER_DEV_PEEK").is_some();
         if self.peek && self.selected.is_none() {
             // Peeking needs something selected: the first object.
             self.step(true, cx);
         }
         self.read_peek(cx);
         // SEQUELIZER_DEV_CHANGED=1: what changed.
-        if std::env::var_os("SEQUELIZER_DEV_CHANGED").is_some() {
+        if crate::switches::var_os("SEQUELIZER_DEV_CHANGED").is_some() {
             cx.emit(ExplorerEvent::Changed);
         }
         // SEQUELIZER_DEV_DIAGRAM=<schema>: its diagram.
-        if let Ok(schema) = std::env::var("SEQUELIZER_DEV_DIAGRAM") {
+        if let Ok(schema) = crate::switches::var("SEQUELIZER_DEV_DIAGRAM") {
             let schema = schema.split(';').next().unwrap_or_default();
             cx.emit(ExplorerEvent::Diagram(schema.into()));
         }
         // SEQUELIZER_DEV_DATABASE=1: the database's Environments
-        if std::env::var_os("SEQUELIZER_DEV_DATABASE").is_some() {
+        if crate::switches::var_os("SEQUELIZER_DEV_DATABASE").is_some() {
             cx.emit(ExplorerEvent::Environments);
         }
         // SEQUELIZER_DEV_FIND=<text>: ⌘P with that typed.
-        if let Ok(text) = std::env::var("SEQUELIZER_DEV_FIND") {
+        if let Ok(text) = crate::switches::var("SEQUELIZER_DEV_FIND") {
             cx.emit(ExplorerEvent::Find(text.into()));
         }
         // SEQUELIZER_DEV_CLICK=<name>: that object of the kind, in the
         // schema, clicked once.
-        if let Ok(name) = std::env::var("SEQUELIZER_DEV_CLICK") {
+        if let Ok(name) = crate::switches::var("SEQUELIZER_DEV_CLICK") {
             self.rebuild(cx);
             if let Some(line) = self.lines.iter().position(|line| {
                 matches!(line, Line::Object { at, .. }
@@ -625,7 +625,7 @@ impl Explorer {
                 self.open(line, false, false, cx);
             }
         }
-        self.menu = match std::env::var("SEQUELIZER_DEV_MENU").as_deref() {
+        self.menu = match crate::switches::var("SEQUELIZER_DEV_MENU").as_deref() {
             Ok("database") => Some(Menu::Database),
             Ok("schema") => Some(Menu::Schema),
             Ok("kinds") => Some(Menu::Kinds),

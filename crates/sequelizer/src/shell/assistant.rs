@@ -1438,7 +1438,7 @@ impl Assistant {
     /// `SEQUELIZER_DEV_TIMING=once|thread|deny`: answers a timing after
     /// three seconds, long enough to capture the question.
     fn dev_decide(cx: &Context<Self>) {
-        let decision = match std::env::var("SEQUELIZER_DEV_TIMING").as_deref() {
+        let decision = match crate::switches::var("SEQUELIZER_DEV_TIMING").as_deref() {
             Ok("once") => Decision::Once,
             Ok("thread") => Decision::Thread,
             Ok("deny") => Decision::Deny,
@@ -1579,7 +1579,7 @@ pub(super) fn sync_rows(
 /// typed, in Settings.
 fn dev_access(protection: Protection) -> Option<AiAccess> {
     (protection != Protection::Protected)
-        .then(|| std::env::var("SEQUELIZER_DEV_AI_ACCESS").ok())
+        .then(|| crate::switches::var("SEQUELIZER_DEV_AI_ACCESS").ok())
         .flatten()
         .and_then(|key| AiAccess::from_key(&key))
 }
@@ -1587,7 +1587,8 @@ fn dev_access(protection: Protection) -> Option<AiAccess> {
 /// `SEQUELIZER_DEV_AI_UNASKED=1`: its reads run without asking on a
 /// `SEQUELIZER_DEV_PG` connection. Never on production.
 fn dev_unasked(protection: Protection) -> bool {
-    protection != Protection::Protected && std::env::var_os("SEQUELIZER_DEV_AI_UNASKED").is_some()
+    protection != Protection::Protected
+        && crate::switches::var_os("SEQUELIZER_DEV_AI_UNASKED").is_some()
 }
 
 /// The trace's lines for the tables' texts that went with a question:

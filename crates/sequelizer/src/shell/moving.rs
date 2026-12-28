@@ -435,7 +435,7 @@ impl Shell {
     /// section, with what is newest there opened, in a window opened
     /// without connecting. For development, never in normal use.
     pub(super) fn dev_offline(&self, window: &Window, cx: &Context<Self>) {
-        let section = std::env::var("SEQUELIZER_DEV_OFFLINE").unwrap_or_default();
+        let section = crate::switches::var("SEQUELIZER_DEV_OFFLINE").unwrap_or_default();
         if !self.is_offline() || section.len() < 2 {
             return;
         }

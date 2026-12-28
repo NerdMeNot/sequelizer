@@ -80,7 +80,7 @@ impl Shell {
                 tab.editor.update(cx, SqlEditor::mark_from_here);
             }
             // `SEQUELIZER_DEV_ASK_OPEN=query:<line>`: added over the last.
-            let open = std::env::var("SEQUELIZER_DEV_ASK_OPEN");
+            let open = crate::switches::var("SEQUELIZER_DEV_ASK_OPEN");
             if let Some(line) = open.as_deref().ok().and_then(|o| o.strip_prefix("query:")) {
                 let (first, last) = sql.rsplit_once('\n').unwrap_or((sql, ""));
                 let changed = format!("{first}\n{line}\n{last}");

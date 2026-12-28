@@ -202,8 +202,8 @@ impl ConverseView {
             controls,
             refocus: false,
             root: cx.focus_handle(),
-            dev_controls: std::env::var("SEQUELIZER_DEV_CONTROLS").ok(),
-            dev_add: std::env::var("SEQUELIZER_DEV_ADD").ok(),
+            dev_controls: crate::switches::var("SEQUELIZER_DEV_CONTROLS").ok(),
+            dev_add: crate::switches::var("SEQUELIZER_DEV_ADD").ok(),
             _controls: changes,
             _assistant: observed,
         }

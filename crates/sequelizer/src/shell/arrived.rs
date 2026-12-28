@@ -178,7 +178,7 @@ impl ArrivedView {
     ) {
         // SEQUELIZER_DEV_DATA_OPEN=import:<path> is the file, without the
         // open panel. For development, never in normal use.
-        let given = std::env::var("SEQUELIZER_DEV_DATA_OPEN").ok();
+        let given = crate::switches::var("SEQUELIZER_DEV_DATA_OPEN").ok();
         if let Some((_, path)) = given.as_deref().and_then(|v| v.split_once(':')) {
             self.read_import(path.into(), place, window, cx);
         } else {
@@ -283,13 +283,14 @@ impl ArrivedView {
                 };
                 // SEQUELIZER_DEV_TOAST=move presses Change environment,
                 // for screenshots. For development, never in normal use.
-                if std::env::var("SEQUELIZER_DEV_TOAST").is_ok_and(|t| t.starts_with("move")) {
+                if crate::switches::var("SEQUELIZER_DEV_TOAST").is_ok_and(|t| t.starts_with("move"))
+                {
                     Self::start_choosing(cx);
                 }
                 // SEQUELIZER_DEV_DATA_OPEN=import:<file> presses Import a
                 // CSV on an empty database, for the same.
                 if matches!(&view.read, Read::Ready(arrival) if arrival.tables == 0)
-                    && std::env::var("SEQUELIZER_DEV_DATA_OPEN")
+                    && crate::switches::var("SEQUELIZER_DEV_DATA_OPEN")
                         .is_ok_and(|open| open.starts_with("import"))
                 {
                     cx.emit(ArrivedEvent::ImportFile);
@@ -434,7 +435,7 @@ impl ArrivedView {
             view.update(cx, |view, cx| {
                 // SEQUELIZER_DEV_TOAST=move:<environment> then presses it
                 // (one that isn't leaving production). For development.
-                let pressed = std::env::var("SEQUELIZER_DEV_TOAST")
+                let pressed = crate::switches::var("SEQUELIZER_DEV_TOAST")
                     .ok()
                     .and_then(|given| {
                         let name = given.strip_prefix("move:")?.to_owned();

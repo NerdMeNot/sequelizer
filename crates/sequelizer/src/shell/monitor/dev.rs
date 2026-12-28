@@ -10,7 +10,7 @@ use sequelizer_engine::monitor::Which;
 use super::{Monitor, Page};
 
 pub(super) fn steps() -> Vec<String> {
-    let Ok(steps) = std::env::var("SEQUELIZER_DEV_MONITOR") else {
+    let Ok(steps) = crate::switches::var("SEQUELIZER_DEV_MONITOR") else {
         return Vec::new();
     };
     steps.split(';').rev().map(str::to_owned).collect()

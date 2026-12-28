@@ -412,7 +412,7 @@ impl Form {
     /// `SEQUELIZER_DEV_MAKE=<where its files go>`: asks for a new lake.
     /// For development, never in normal use.
     pub(super) fn drive_lake(&mut self, cx: &mut Context<Self>) {
-        if let Ok(files) = std::env::var("SEQUELIZER_DEV_MAKE") {
+        if let Ok(files) = crate::switches::var("SEQUELIZER_DEV_MAKE") {
             self.lake.make = true;
             self.lake
                 .files

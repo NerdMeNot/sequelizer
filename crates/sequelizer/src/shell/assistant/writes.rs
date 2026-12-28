@@ -144,7 +144,7 @@ impl Assistant {
     /// `SEQUELIZER_DEV_GO=1`: once an answer is in, presses the button of
     /// its first link to a place, as the person would.
     pub(super) fn dev_go(&self, cx: &mut Context<Self>) {
-        if std::env::var("SEQUELIZER_DEV_GO").is_err() {
+        if crate::switches::var("SEQUELIZER_DEV_GO").is_err() {
             return;
         }
         let going = self.turns.last().and_then(|shown| {
@@ -164,7 +164,7 @@ impl Assistant {
     /// presses Try it, Approve and run, or both in turn, on its first
     /// drafted write. Run touches the database: use a scratch one.
     pub(super) fn dev_write(&self, cx: &Context<Self>) {
-        let Ok(presses) = std::env::var("SEQUELIZER_DEV_WRITE") else {
+        let Ok(presses) = crate::switches::var("SEQUELIZER_DEV_WRITE") else {
             return;
         };
         let turn = self.turns.len().saturating_sub(1);

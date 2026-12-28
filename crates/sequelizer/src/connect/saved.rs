@@ -260,7 +260,7 @@ impl Connections {
         }
         // `SEQUELIZER_DEV_OFFLINE=1` presses Open without connecting a
         // second after it failed. For development, never in normal use.
-        if std::env::var_os("SEQUELIZER_DEV_OFFLINE").is_some() {
+        if crate::switches::var_os("SEQUELIZER_DEV_OFFLINE").is_some() {
             cx.spawn_in(window, async move |page, cx| {
                 cx.background_executor()
                     .timer(std::time::Duration::from_secs(1))
@@ -277,7 +277,7 @@ impl Connections {
     /// `SEQUELIZER_DEV_ASKED=<password>` types it once it is asked for, and
     /// presses Connect. For development, never in normal use.
     fn dev_password(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let typed = std::env::var("SEQUELIZER_DEV_ASKED").unwrap_or_default();
+        let typed = crate::switches::var("SEQUELIZER_DEV_ASKED").unwrap_or_default();
         if !typed.is_empty() && self.card.wanted == Some(ConnectProblem::PasswordNeeded) {
             self.card
                 .password

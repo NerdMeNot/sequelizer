@@ -47,7 +47,7 @@ impl Shell {
             ExplorerEvent::Places => self.toggle_places(cx),
             ExplorerEvent::Find(text) => {
                 // `SEQUELIZER_DEV_COMMANDS=1` opens ⌘K instead, for screenshots.
-                let mode = if std::env::var_os("SEQUELIZER_DEV_COMMANDS").is_some() {
+                let mode = if crate::switches::var_os("SEQUELIZER_DEV_COMMANDS").is_some() {
                     Mode::Commands
                 } else {
                     Mode::Go

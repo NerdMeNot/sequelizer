@@ -67,10 +67,10 @@ impl Shell {
     /// are read, in the window `SEQUELIZER_DEV_SAVED` opened only (the
     /// one it opens doesn't step on). For development, never in normal use.
     fn dev_step(&self, cx: &mut Context<Self>) {
-        let Ok(step) = std::env::var("SEQUELIZER_DEV_STEP") else {
+        let Ok(step) = crate::switches::var("SEQUELIZER_DEV_STEP") else {
             return;
         };
-        let first = std::env::var("SEQUELIZER_DEV_SAVED")
+        let first = crate::switches::var("SEQUELIZER_DEV_SAVED")
             .ok()
             .and_then(|id| id.parse::<i64>().ok());
         if first.is_some() && first == self.saved.as_ref().map(|s| s.id) {
@@ -83,10 +83,10 @@ impl Shell {
     /// read, in the window `SEQUELIZER_DEV_SAVED` opened only. For development, never in
     /// normal use.
     fn dev_compare(&mut self, cx: &mut Context<Self>) {
-        let Ok(asked) = std::env::var("SEQUELIZER_DEV_COMPARE") else {
+        let Ok(asked) = crate::switches::var("SEQUELIZER_DEV_COMPARE") else {
             return;
         };
-        let first = std::env::var("SEQUELIZER_DEV_SAVED")
+        let first = crate::switches::var("SEQUELIZER_DEV_SAVED")
             .ok()
             .and_then(|id| id.parse::<i64>().ok());
         if first.is_none() || first != self.saved.as_ref().map(|s| s.id) {

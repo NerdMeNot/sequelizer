@@ -169,7 +169,7 @@ impl Shell {
     /// tab's guard and presses Run, once connected. For development, never
     /// in normal use.
     fn dev_carried(&mut self, cx: &mut Context<Self>) {
-        let Ok(name) = std::env::var("SEQUELIZER_DEV_CARRIED") else {
+        let Ok(name) = crate::switches::var("SEQUELIZER_DEV_CARRIED") else {
             return;
         };
         let Some((number, field)) = self.active_tab().and_then(|tab| {

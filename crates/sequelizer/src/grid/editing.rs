@@ -136,7 +136,7 @@ impl ResultGrid {
         // SEQUELIZER_DEV_DATA_OPEN=menu right-clicks the third row's
         // third cell, for screenshots. For development, never in normal use.
         if self.menu.is_none()
-            && std::env::var("SEQUELIZER_DEV_DATA_OPEN").is_ok_and(|v| v == "menu")
+            && crate::switches::var("SEQUELIZER_DEV_DATA_OPEN").is_ok_and(|v| v == "menu")
             && let State::Rows(rows) = &mut self.state
             && let Some(layout) = rows.layout.as_ref()
             && rows.selection.is_none()
@@ -188,7 +188,7 @@ impl ResultGrid {
             self.edits.set(&key, name, held.as_deref(), after);
         }
         cx.emit(ResultEvent::Edited);
-        if std::env::var_os("SEQUELIZER_DEV_REVIEW").is_some() {
+        if crate::switches::var_os("SEQUELIZER_DEV_REVIEW").is_some() {
             cx.emit(ResultEvent::Review);
         }
         cx.notify();

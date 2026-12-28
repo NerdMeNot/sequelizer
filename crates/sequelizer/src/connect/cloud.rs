@@ -133,7 +133,7 @@ impl Form {
 
     /// `SEQUELIZER_DEV_CLOUD=aws:<region>:<profile>|azure:<tenant>|google`.
     pub(super) fn drive_cloud(&mut self, cx: &mut Context<Self>) {
-        let spec = std::env::var("SEQUELIZER_DEV_CLOUD").unwrap_or_default();
+        let spec = crate::switches::var("SEQUELIZER_DEV_CLOUD").unwrap_or_default();
         let Some(login) = CloudLogin::from_key(&spec) else {
             return;
         };

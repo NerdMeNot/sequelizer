@@ -55,7 +55,7 @@ impl Shell {
     pub(super) fn start_watch(&mut self, window: &mut Window, cx: &Context<Self>) {
         // `SEQUELIZER_DEV_WATCH=1`: as if in front, for screenshots taken
         // in the background. For development, never in normal use.
-        let always = std::env::var_os("SEQUELIZER_DEV_WATCH").is_some();
+        let always = crate::switches::var_os("SEQUELIZER_DEV_WATCH").is_some();
         self.watch.in_front = always || window.is_window_active();
         cx.observe_window_activation(window, move |shell, window, cx| {
             shell.watch.in_front = always || window.is_window_active();

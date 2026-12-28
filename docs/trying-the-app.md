@@ -1,7 +1,8 @@
 # Trying the app
 
 How to run the real app against test databases, and drive it for a screenshot or a check. The
-`SEQUELIZER_DEV_*` variables are for development only.
+`SEQUELIZER_DEV_*` variables are for development only: debug builds read them, a release build only with
+`--features sequelizer/dev-switches` (`switches.rs`).
 
 **Always set `SEQUELIZER_STORE` to a scratch file.** Without it the app opens your own connections and
 history, and some of these variables write.

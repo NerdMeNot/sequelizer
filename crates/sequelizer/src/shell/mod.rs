@@ -562,7 +562,8 @@ fn watch_grid(
                 shell.dev_second_tab(number, window, cx);
                 // `SEQUELIZER_DEV_FIX=1` presses "Fix it" on a failure.
                 if let Some((message, _)) = error.as_ref().filter(|_| {
-                    shell.editing.is_none() && std::env::var_os("SEQUELIZER_DEV_FIX").is_some()
+                    shell.editing.is_none()
+                        && crate::switches::var_os("SEQUELIZER_DEV_FIX").is_some()
                 }) {
                     let words = format!("Fix this error: {message}");
                     cx.defer_in(window, move |shell, window, cx| {
@@ -928,7 +929,7 @@ impl Shell {
             explorer,
             _explorer_events: explorer_events,
             // `SEQUELIZER_DEV_SIDE=saved|history`: the list Query shows first.
-            query_list: match std::env::var("SEQUELIZER_DEV_SIDE").as_deref() {
+            query_list: match crate::switches::var("SEQUELIZER_DEV_SIDE").as_deref() {
                 Ok("history") => QueryList::History,
                 _ => QueryList::Saved,
             },

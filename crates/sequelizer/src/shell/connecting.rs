@@ -29,7 +29,7 @@ impl Shell {
         // A saved connection opens on its database's own page, the editor
         // a ⌘T away. One that isn't saved, and `SEQUELIZER_DEV_RUN`, which
         // types into the first tab, open on the editor.
-        let typed = std::env::var_os("SEQUELIZER_DEV_RUN").is_some();
+        let typed = crate::switches::var_os("SEQUELIZER_DEV_RUN").is_some();
         if self.saved.is_some() && !typed {
             self.open_arrived(new, window, cx);
             self.ask_left_off(window, cx);
@@ -332,7 +332,7 @@ impl Shell {
                             .update(cx, |editor, cx| editor.set_source(source, cx));
                         // `SEQUELIZER_DEV_SUGGEST=<text>` types it into a
                         // blank query, its completion list open.
-                        if let Ok(text) = std::env::var("SEQUELIZER_DEV_SUGGEST")
+                        if let Ok(text) = crate::switches::var("SEQUELIZER_DEV_SUGGEST")
                             && tab.object.is_none()
                             && tab.editor.read(cx).slice(0..1).is_empty()
                         {

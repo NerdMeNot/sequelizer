@@ -22,7 +22,7 @@ impl Shell {
     pub(super) fn dev_connected(&mut self, cx: &mut Context<Self>) {
         self.dev_run("SEQUELIZER_DEV_RUN", cx);
         // `SEQUELIZER_DEV_CARD=1`: the status bar's connection card.
-        if std::env::var_os("SEQUELIZER_DEV_CARD").is_some() && self.moving.card.is_none() {
+        if crate::switches::var_os("SEQUELIZER_DEV_CARD").is_some() && self.moving.card.is_none() {
             self.toggle_card(cx);
         }
     }
@@ -35,14 +35,14 @@ impl Shell {
         let (Some(_), Some(tab), Ok(sql)) = (
             self.link.connection(),
             self.active_tab(),
-            std::env::var(variable),
+            crate::switches::var(variable),
         ) else {
             return;
         };
         // `SEQUELIZER_DEV_RUN_ALL=1` runs every statement, as ⌘⇧↵ does.
-        let all = std::env::var_os("SEQUELIZER_DEV_RUN_ALL").is_some();
+        let all = crate::switches::var_os("SEQUELIZER_DEV_RUN_ALL").is_some();
         // `SEQUELIZER_DEV_EXPLAIN=plan|run` plans it instead, as ⌘E or ⌘⇧E.
-        let explain = match std::env::var("SEQUELIZER_DEV_EXPLAIN").as_deref() {
+        let explain = match crate::switches::var("SEQUELIZER_DEV_EXPLAIN").as_deref() {
             Ok("plan") => Some(Explain::Plan),
             Ok("run") => Some(Explain::Run),
             _ => None,
@@ -68,7 +68,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(n) = std::env::var("SEQUELIZER_DEV_HISTORY_PICK")
+        let Some(n) = crate::switches::var("SEQUELIZER_DEV_HISTORY_PICK")
             .ok()
             .and_then(|n| n.parse::<usize>().ok())
         else {
@@ -81,7 +81,7 @@ impl Shell {
             return;
         }
         self.preview_picked(list, window, cx);
-        match std::env::var("SEQUELIZER_DEV_HISTORY_PRESS").as_deref() {
+        match crate::switches::var("SEQUELIZER_DEV_HISTORY_PRESS").as_deref() {
             Ok("add") => self.preview.update(cx, HistoryPreview::add),
             Ok("open") => self.preview.update(cx, HistoryPreview::open),
             _ => {}
@@ -98,13 +98,13 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if std::env::var_os("SEQUELIZER_DEV_FORGET").is_some() {
+        if crate::switches::var_os("SEQUELIZER_DEV_FORGET").is_some() {
             let newest = list.read(cx).entries().first().map(|s| s.id);
             if let Some(id) = newest {
                 list.update(cx, |list, cx| list.ask_forget(id, window, cx));
             }
         }
-        let Ok(name) = std::env::var("SEQUELIZER_DEV_SAVE") else {
+        let Ok(name) = crate::switches::var("SEQUELIZER_DEV_SAVE") else {
             return;
         };
         if name == "?" {
@@ -127,12 +127,12 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         // `SEQUELIZER_DEV_EXPORT=1`: Export, once the rows are in.
-        if std::env::var_os("SEQUELIZER_DEV_EXPORT").is_some() && self.exporting.is_none() {
+        if crate::switches::var_os("SEQUELIZER_DEV_EXPORT").is_some() && self.exporting.is_none() {
             self.export_rows(window, cx);
         }
         // `SEQUELIZER_DEV_CHART=1`: Chart, beside its rows; `save`: Save as
         // question.
-        if let Some(way) = std::env::var_os("SEQUELIZER_DEV_CHART") {
+        if let Some(way) = crate::switches::var_os("SEQUELIZER_DEV_CHART") {
             if way == "save" {
                 self.save_tab_as_question(window, cx);
             } else {
@@ -145,7 +145,7 @@ impl Shell {
                 .active_tab()
                 .and_then(|tab| tab.last)
                 .is_some_and(|last| !last.failed);
-        if first_succeeded && std::env::var_os("SEQUELIZER_DEV_RUN2").is_some() {
+        if first_succeeded && crate::switches::var_os("SEQUELIZER_DEV_RUN2").is_some() {
             self.new_tab("", window, cx);
             self.dev_run("SEQUELIZER_DEV_RUN2", cx);
         }
@@ -155,7 +155,7 @@ impl Shell {
     /// is known of the table, as a person would. The store's jobs run in
     /// order, so the assistant reads it straight after.
     pub(super) fn dev_remember(place: &Place, cx: &App) {
-        let Ok(given) = std::env::var("SEQUELIZER_DEV_REMEMBER") else {
+        let Ok(given) = crate::switches::var("SEQUELIZER_DEV_REMEMBER") else {
             return;
         };
         let Some((table, note)) = given.split_once(':') else {
@@ -218,26 +218,26 @@ impl Shell {
     /// `SEQUELIZER_DEV_ASK=<question>[||<follow-up>]`: asks once the
     /// catalog is read.
     pub(super) fn dev_ask(&mut self, cx: &mut Context<Self>) {
-        if let Ok(instruction) = std::env::var("SEQUELIZER_DEV_EDIT_AI")
+        if let Ok(instruction) = crate::switches::var("SEQUELIZER_DEV_EDIT_AI")
             && self.editing.is_none()
         {
             self.dev_edit = Some(instruction);
             cx.notify();
         }
         // `SEQUELIZER_DEV_QUESTION=<step>;…` walks Questions (its `dev.rs`).
-        if std::env::var_os("SEQUELIZER_DEV_QUESTION").is_some() {
+        if crate::switches::var_os("SEQUELIZER_DEV_QUESTION").is_some() {
             self.surface = Surface::Questions;
             self.load_conversations(cx);
             cx.notify();
         }
         // `SEQUELIZER_DEV_DASHBOARD=<step>;…` walks Dashboards, once
         // Questions' own steps are taken.
-        if std::env::var_os("SEQUELIZER_DEV_DASHBOARD").is_some() {
+        if crate::switches::var_os("SEQUELIZER_DEV_DASHBOARD").is_some() {
             self.surface = Surface::Dashboards;
             cx.notify();
         }
         // `SEQUELIZER_DEV_OPTIMISE=<step>;…` walks Optimise.
-        if std::env::var_os("SEQUELIZER_DEV_OPTIMISE").is_some() {
+        if crate::switches::var_os("SEQUELIZER_DEV_OPTIMISE").is_some() {
             self.surface = Surface::Optimise;
             self.optimise
                 .view
@@ -245,12 +245,12 @@ impl Shell {
             cx.notify();
         }
         // `SEQUELIZER_DEV_MONITOR=<step>;…` walks Monitor.
-        if std::env::var_os("SEQUELIZER_DEV_MONITOR").is_some() {
+        if crate::switches::var_os("SEQUELIZER_DEV_MONITOR").is_some() {
             self.surface = Surface::Monitor;
             cx.notify();
         }
         // `SEQUELIZER_DEV_LAKE=<step>;…` walks Lake.
-        if std::env::var_os("SEQUELIZER_DEV_LAKE").is_some() && self.can().snapshots {
+        if crate::switches::var_os("SEQUELIZER_DEV_LAKE").is_some() && self.can().snapshots {
             self.surface = Surface::Lake;
             self.lake.view.update(cx, |view, cx| view.look(cx));
             cx.notify();
@@ -267,12 +267,12 @@ impl Shell {
         }
         // `SEQUELIZER_DEV_COMPOSE=<text>` types into the composer (`\n`
         // a new line), without asking.
-        if let Ok(text) = std::env::var("SEQUELIZER_DEV_COMPOSE") {
+        if let Ok(text) = crate::switches::var("SEQUELIZER_DEV_COMPOSE") {
             self.assistant.update(cx, |assistant, cx| {
                 assistant.compose(&text.replace("\\n", "\n"), cx);
             });
         }
-        let Ok(question) = std::env::var("SEQUELIZER_DEV_ASK") else {
+        let Ok(question) = crate::switches::var("SEQUELIZER_DEV_ASK") else {
             return;
         };
         if self.assistant.read(cx).busy() {
@@ -296,7 +296,7 @@ impl Shell {
 /// default). The password is the Keychain's, under the account `dev`;
 /// `SEQUELIZER_DEV_PASSWORD` overrides it for one run.
 pub fn dev_target() -> Option<(Target, Password)> {
-    let spec = std::env::var("SEQUELIZER_DEV_PG").ok()?;
+    let spec = crate::switches::var("SEQUELIZER_DEV_PG").ok()?;
     let mut parts = spec.split(':');
     let (host, port, user, database) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
     let tls = match parts.next() {
@@ -322,13 +322,15 @@ pub fn dev_target() -> Option<(Target, Password)> {
     };
     // SEQUELIZER_DEV_PASSWORD: empty for none; with SEQUELIZER_DEV_REMEMBER
     // set, stored in the Keychain once the server accepts it.
-    let password = match std::env::var("SEQUELIZER_DEV_PASSWORD") {
+    let password = match crate::switches::var("SEQUELIZER_DEV_PASSWORD") {
         Err(_) => Password::Keychain("dev".into()),
         Ok(p) if p.is_empty() => Password::None,
-        Ok(p) if std::env::var_os("SEQUELIZER_DEV_REMEMBER").is_some() => Password::Remember {
-            account: "dev".into(),
-            password: p.into(),
-        },
+        Ok(p) if crate::switches::var_os("SEQUELIZER_DEV_REMEMBER").is_some() => {
+            Password::Remember {
+                account: "dev".into(),
+                password: p.into(),
+            }
+        }
         Ok(p) => Password::Given(p.into()),
     };
     Some((target, password))
@@ -337,7 +339,7 @@ pub fn dev_target() -> Option<(Target, Password)> {
 /// `SEQUELIZER_DEV_ENGINE=mysql|mariadb`: what `SEQUELIZER_DEV_PG` is to,
 /// where it isn't PostgreSQL.
 pub(super) fn dev_engine() -> Engine {
-    std::env::var("SEQUELIZER_DEV_ENGINE")
+    crate::switches::var("SEQUELIZER_DEV_ENGINE")
         .ok()
         .and_then(|key| Engine::from_key(&key))
         .unwrap_or(Engine::Postgres)
@@ -346,7 +348,7 @@ pub(super) fn dev_engine() -> Engine {
 /// `SEQUELIZER_DEV_ENV=<environment>`: marks an unsaved connection, for
 /// screenshots. For development, never in normal use.
 pub(super) fn dev_environment() -> Option<Environment> {
-    std::env::var("SEQUELIZER_DEV_ENV")
+    crate::switches::var("SEQUELIZER_DEV_ENV")
         .ok()
         .and_then(|name| Environment::starting(&name))
 }

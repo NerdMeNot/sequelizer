@@ -497,7 +497,7 @@ impl Form {
     /// each by its `key`: types what signs in to a store. For development,
     /// never in normal use.
     pub(super) fn drive_store(&mut self, cx: &mut Context<Self>) {
-        if let Ok(spec) = std::env::var("SEQUELIZER_DEV_STORE") {
+        if let Ok(spec) = crate::switches::var("SEQUELIZER_DEV_STORE") {
             self.store.drive(&spec, cx);
         }
     }

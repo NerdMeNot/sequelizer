@@ -152,7 +152,7 @@ impl FilterBar {
             applied: None,
             exact: None,
             table_rows: 0,
-            dev_open: std::env::var("SEQUELIZER_DEV_DATA_FILTER").ok(),
+            dev_open: crate::switches::var("SEQUELIZER_DEV_DATA_FILTER").ok(),
             planning: None,
         }
     }

@@ -230,7 +230,7 @@ impl Credentials {
     /// `SEQUELIZER_DEV_PASSWORD` gives the password for one run instead,
     /// so a window opens without reading the Keychain (which may ask).
     pub fn saved(id: i64) -> Self {
-        let password = match std::env::var("SEQUELIZER_DEV_PASSWORD") {
+        let password = match crate::switches::var("SEQUELIZER_DEV_PASSWORD") {
             Ok(given) if !given.is_empty() => Password::Given(given.into()),
             Ok(_) | Err(_) => Password::Keychain(account_for(id)),
         };
@@ -2543,8 +2543,6 @@ async fn serve(mut server: Server, kept: Kept, mut queue: mpsc::Receiver<Request
     }
 }
 
-/// Answers one request. A reply nobody waits for any more (the view went
-/// away) is fine to drop.
 /// What a table's rows look like, from the server.
 async fn answer_statistics(server: &Server, request: Request) {
     match request {
@@ -2636,6 +2634,8 @@ async fn run(
     }
 }
 
+/// Answers one request. A reply nobody waits for any more (the view went
+/// away) is fine to drop.
 async fn answer(server: &mut Server, request: Request) {
     match request {
         Request::Run {

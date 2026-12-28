@@ -158,7 +158,7 @@ fn options(title: &str, (width, height): (f32, f32), min: (f32, f32), cx: &App) 
 /// is using, without taking the keyboard, for screenshots taken while
 /// they work. For development, never in normal use.
 pub fn in_background() -> bool {
-    std::env::var_os("SEQUELIZER_DEV_BACKGROUND").is_some()
+    crate::switches::var_os("SEQUELIZER_DEV_BACKGROUND").is_some()
 }
 
 /// Starts keeping track of the windows. The app quits when the last one

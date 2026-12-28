@@ -182,7 +182,7 @@ impl PlanView {
         if previous.is_some() && !superseded {
             self.before = previous;
             // `SEQUELIZER_DEV_PLAN_COMPARE=1`: compare as soon as there are two.
-            self.comparing |= std::env::var_os("SEQUELIZER_DEV_PLAN_COMPARE").is_some();
+            self.comparing |= crate::switches::var_os("SEQUELIZER_DEV_PLAN_COMPARE").is_some();
         }
         self.state = State::Ready;
     }

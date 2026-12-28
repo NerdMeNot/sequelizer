@@ -63,6 +63,8 @@ check "idle memory" "$rss" "$IDLE_RSS_KB" KB
 check "idle CPU over 5 s" "$((after - before))" "$IDLE_CPU_CS" cs
 
 if [ "${1:-}" = "--grid" ]; then
+    # What drives the bench is in no app given out.
+    cargo build --release -p sequelizer --locked --features sequelizer/dev-switches >/dev/null 2>&1
     sql="SELECT * FROM bench_1m"
     docker exec sequelizer-pg17 psql -U postgres -qAt -c "SELECT to_regclass('bench_1m') IS NOT NULL" | grep -q t || {
         cols="g AS id"

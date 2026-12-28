@@ -92,7 +92,7 @@ const fn of_system(system: WindowAppearance) -> Appearance {
 /// `SEQUELIZER_DEV_DARK` starts in dark instead, for screenshots.
 pub fn start(cx: &mut App) {
     cx.set_global(Look::default());
-    if std::env::var_os("SEQUELIZER_DEV_DARK").is_some() {
+    if crate::switches::var_os("SEQUELIZER_DEV_DARK").is_some() {
         take(Choice::Dark, cx);
         return;
     }

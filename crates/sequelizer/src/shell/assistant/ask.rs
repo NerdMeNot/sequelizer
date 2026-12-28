@@ -1087,7 +1087,7 @@ impl Assistant {
     /// `query:<line>` adds that line to it as typed there;
     /// `slow` presses how long it took.
     pub(super) fn dev_run_asked(&mut self, cx: &mut Context<Self>) {
-        if let Ok(pick) = std::env::var("SEQUELIZER_DEV_ASK_PICK")
+        if let Ok(pick) = crate::switches::var("SEQUELIZER_DEV_ASK_PICK")
             && let Some(asking) = self.asking_mut()
             && asking.phase == Phase::Choosing
             && let Some(part) = asking
@@ -1106,7 +1106,7 @@ impl Assistant {
             }
             return;
         }
-        if std::env::var_os("SEQUELIZER_DEV_ASK_DOUBT").is_some()
+        if crate::switches::var_os("SEQUELIZER_DEV_ASK_DOUBT").is_some()
             && let Some(asking) = self.asking_mut()
             && asking.phase == Phase::Ready
             && asking.doubted.is_empty()
@@ -1121,16 +1121,16 @@ impl Assistant {
             self.dev_run_asked(cx);
             return;
         }
-        if std::env::var_os("SEQUELIZER_DEV_ASK_AGREE").is_some()
+        if crate::switches::var_os("SEQUELIZER_DEV_ASK_AGREE").is_some()
             && let Some(asking) = self.asking_mut()
             && let Some((part, ..)) = asking.reading.guessed()
         {
             self.agree(part, cx);
         }
-        if std::env::var_os("SEQUELIZER_DEV_ASK_RUN").is_some() && ready(self) {
+        if crate::switches::var_os("SEQUELIZER_DEV_ASK_RUN").is_some() && ready(self) {
             self.run_asked(cx);
         }
-        if let Ok(open) = std::env::var("SEQUELIZER_DEV_ASK_OPEN")
+        if let Ok(open) = crate::switches::var("SEQUELIZER_DEV_ASK_OPEN")
             && let Some(asking) = self.asking_mut()
         {
             asking.trail_open = open.contains("steps");

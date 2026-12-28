@@ -585,10 +585,12 @@ impl ResultGrid {
             // SEQUELIZER_DEV_CELL=<row>:<column>: peeks at that cell (row
             // from 1) once drawn, for screenshots. For development, never
             // in normal use.
-            dev_peek: std::env::var("SEQUELIZER_DEV_CELL").ok().and_then(|v| {
-                let (row, column) = v.split_once(':')?;
-                Some((row.parse::<u64>().ok()?.checked_sub(1)?, column.into()))
-            }),
+            dev_peek: crate::switches::var("SEQUELIZER_DEV_CELL")
+                .ok()
+                .and_then(|v| {
+                    let (row, column) = v.split_once(':')?;
+                    Some((row.parse::<u64>().ok()?.checked_sub(1)?, column.into()))
+                }),
             place: None,
             edits: Edits::default(),
             editable: Editable::default(),
@@ -597,7 +599,7 @@ impl ResultGrid {
             // SEQUELIZER_DEV_EDIT=<row>:<column>=<value>;<row>:-: edits made
             // once drawn, for screenshots. For development, never in normal
             // use.
-            dev_edits: std::env::var("SEQUELIZER_DEV_EDIT").ok(),
+            dev_edits: crate::switches::var("SEQUELIZER_DEV_EDIT").ok(),
             menu: None,
             told: Vec::new(),
             telling: None,
@@ -696,7 +698,7 @@ impl ResultGrid {
         self.dev_peek = None;
         self.select(cx, |_, _| Some(Selection::at(at)));
         // SEQUELIZER_DEV_READ=1: reads it beside the rows instead.
-        if std::env::var_os("SEQUELIZER_DEV_READ").is_some() {
+        if crate::switches::var_os("SEQUELIZER_DEV_READ").is_some() {
             cx.emit(ResultEvent::Beside);
             return;
         }

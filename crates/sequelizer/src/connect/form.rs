@@ -618,7 +618,7 @@ impl Form {
         self.url_typed(cx);
         // SEQUELIZER_DEV_SSH=user@host:port[:key file]: the tunnel, the
         // URL's host being the database's as the bastion sees it.
-        if let Some((user, rest)) = std::env::var("SEQUELIZER_DEV_SSH")
+        if let Some((user, rest)) = crate::switches::var("SEQUELIZER_DEV_SSH")
             .ok()
             .as_deref()
             .and_then(|spec| spec.split_once('@'))
@@ -636,7 +636,7 @@ impl Form {
                 Some(key) => self.take_files(Row::Key, vec![PathBuf::from(key)], cx),
                 None => {}
             }
-            if let Ok(passphrase) = std::env::var("SEQUELIZER_DEV_SSH_PASSPHRASE") {
+            if let Ok(passphrase) = crate::switches::var("SEQUELIZER_DEV_SSH_PASSPHRASE") {
                 self.ssh_passphrase
                     .update(cx, |f, cx| f.set_text(&passphrase, cx));
             }
@@ -644,7 +644,7 @@ impl Form {
         self.drive_cloud(cx);
         self.drive_jump(cx);
         self.drive_way(cx);
-        if let Ok(ca) = std::env::var("SEQUELIZER_DEV_TLS_CA") {
+        if let Ok(ca) = crate::switches::var("SEQUELIZER_DEV_TLS_CA") {
             self.take_files(Row::Ca, vec![PathBuf::from(ca)], cx);
         }
         self.drive_lake(cx);

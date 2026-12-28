@@ -373,7 +373,7 @@ impl PeekView {
     /// the body is shown, for screenshots of where it leads. For
     /// development, never in normal use.
     fn dev_press(&mut self, cx: &mut Context<Self>) {
-        let Ok(press) = std::env::var("SEQUELIZER_DEV_PEEK_PRESS") else {
+        let Ok(press) = crate::switches::var("SEQUELIZER_DEV_PEEK_PRESS") else {
             return;
         };
         match (press.as_str(), &self.body) {

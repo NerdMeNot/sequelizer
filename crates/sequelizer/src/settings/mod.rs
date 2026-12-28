@@ -489,7 +489,7 @@ impl Settings {
         self.show(Page::Connection(Some(id)), window, cx);
         self.ask_change(id, change, window, cx);
         // SEQUELIZER_DEV_AI_CONFIRM: types that name and presses Allow.
-        if let Ok(typed) = std::env::var("SEQUELIZER_DEV_AI_CONFIRM") {
+        if let Ok(typed) = crate::switches::var("SEQUELIZER_DEV_AI_CONFIRM") {
             self.confirm
                 .update(cx, |field, cx| field.set_text(&typed, cx));
             self.allow(cx);

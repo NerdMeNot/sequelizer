@@ -403,7 +403,7 @@ impl Finder {
     /// `SEQUELIZER_DEV_FIND_TAB=<n>`: picks the nth open tab listed (from
     /// 1). For development, never in normal use.
     fn dev_pick_tab(&mut self, cx: &mut Context<Self>) {
-        let Some(n) = std::env::var("SEQUELIZER_DEV_FIND_TAB")
+        let Some(n) = crate::switches::var("SEQUELIZER_DEV_FIND_TAB")
             .ok()
             .and_then(|n| n.parse::<usize>().ok())
         else {
@@ -485,7 +485,7 @@ impl Finder {
     /// another environment (from 1) once found. For development, never in
     /// normal use.
     fn dev_pick_elsewhere(&mut self, cx: &mut Context<Self>) {
-        let Some(n) = std::env::var("SEQUELIZER_DEV_FIND_ELSEWHERE")
+        let Some(n) = crate::switches::var("SEQUELIZER_DEV_FIND_ELSEWHERE")
             .ok()
             .and_then(|n| n.parse::<usize>().ok())
         else {

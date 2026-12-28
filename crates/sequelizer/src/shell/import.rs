@@ -417,7 +417,8 @@ impl Import {
         // SEQUELIZER_DEV_DATA_OPEN=import!:<path> presses Check too, for
         // screenshots. For development, never in normal use.
         if matches!(self.step, Step::Mapping)
-            && std::env::var("SEQUELIZER_DEV_DATA_OPEN").is_ok_and(|v| v.starts_with("import!:"))
+            && crate::switches::var("SEQUELIZER_DEV_DATA_OPEN")
+                .is_ok_and(|v| v.starts_with("import!:"))
         {
             self.press(false, cx);
         }

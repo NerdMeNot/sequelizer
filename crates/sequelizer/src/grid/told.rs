@@ -60,7 +60,7 @@ impl ResultGrid {
             self.told = told;
             // SEQUELIZER_DEV_TOLD=<n> opens the nth column's card, from 0,
             // for screenshots. For development, never in normal use.
-            let dev = std::env::var("SEQUELIZER_DEV_TOLD").ok();
+            let dev = crate::switches::var("SEQUELIZER_DEV_TOLD").ok();
             self.telling = self
                 .telling
                 .or_else(|| dev?.parse().ok())

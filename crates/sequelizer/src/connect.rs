@@ -192,7 +192,7 @@ impl Connections {
                         // SEQUELIZER_DEV_ARRIVE=<text>[!]: typed into the
                         // URL, and with `!` Connect pressed. For
                         // development, never in normal use.
-                        if let Ok(text) = std::env::var("SEQUELIZER_DEV_ARRIVE") {
+                        if let Ok(text) = crate::switches::var("SEQUELIZER_DEV_ARRIVE") {
                             let (text, connect) = match text.strip_suffix('!') {
                                 Some(text) => (text, true),
                                 None => (text.as_str(), false),
@@ -210,7 +210,7 @@ impl Connections {
                 // SEQUELIZER_DEV_CONNECT=add[:<host>]: Add environment
                 // pressed on the database shown, and that host typed. For
                 // screenshots, never in normal use.
-                let spec = std::env::var("SEQUELIZER_DEV_CONNECT").unwrap_or_default();
+                let spec = crate::switches::var("SEQUELIZER_DEV_CONNECT").unwrap_or_default();
                 if let Some(rest) = spec.strip_prefix("add").filter(|_| !was_read)
                     && page.form.is_none()
                 {
@@ -253,7 +253,8 @@ impl Connections {
                 if let Some(url) = url {
                     // SEQUELIZER_DEV_PRESS=connect: Connect pressed once the
                     // URL is in. For development, never in normal use.
-                    let connect = std::env::var("SEQUELIZER_DEV_PRESS").as_deref() == Ok("connect");
+                    let connect =
+                        crate::switches::var("SEQUELIZER_DEV_PRESS").as_deref() == Ok("connect");
                     form.drive(&url, connect, cx);
                 }
             }),
@@ -446,7 +447,7 @@ impl Connections {
 /// the form on that tab, with that picker open and `name` typed in Find
 /// or add. For screenshots, never in normal use.
 fn dev_show(form: &mut Form, cx: &mut Context<Form>) {
-    let Ok(spec) = std::env::var("SEQUELIZER_DEV_CONNECT") else {
+    let Ok(spec) = crate::switches::var("SEQUELIZER_DEV_CONNECT") else {
         return;
     };
     // `add` presses Add environment instead: the form opens as it would.

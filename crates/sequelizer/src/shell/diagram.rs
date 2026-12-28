@@ -158,7 +158,7 @@ impl DiagramView {
             menu: false,
             said: None,
             keeping: None,
-            dev: std::env::var("SEQUELIZER_DEV_DIAGRAM").map_or_else(
+            dev: crate::switches::var("SEQUELIZER_DEV_DIAGRAM").map_or_else(
                 |_| Vec::new(),
                 |steps| steps.split(';').skip(1).map(str::to_owned).collect(),
             ),

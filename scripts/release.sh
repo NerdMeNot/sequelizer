@@ -62,6 +62,11 @@ if strings - "$binary" | LC_ALL=C grep -aF -e "$HOME" -e /private/tmp/ >&2; then
     die "the program names this Mac's folders (above)"
 fi
 
+# What drives the app for our own checks is in no app given out.
+if strings - "$binary" | grep -F SEQUELIZER_DEV_ >&2; then
+    die "the program has development switches (above)"
+fi
+
 # Apart from target/Sequelizer.app, which may be running.
 mkdir -p target/release-app
 scripts/bundle.sh "$binary" target/release-app

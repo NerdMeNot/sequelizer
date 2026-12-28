@@ -274,7 +274,7 @@ impl Assistant {
 
     /// `SEQUELIZER_DEV_REOPEN=1` shows the newest kept thread.
     pub(super) fn dev_reopen(&mut self, cx: &Context<Self>) {
-        if std::env::var_os("SEQUELIZER_DEV_REOPEN").is_none() || !self.turns.is_empty() {
+        if crate::switches::var_os("SEQUELIZER_DEV_REOPEN").is_none() || !self.turns.is_empty() {
             return;
         }
         let Some(place) = &self.place else {

@@ -75,6 +75,7 @@ fn grid(cx: &mut TestAppContext, keyed: bool) -> Entity<ResultGrid> {
             filters: Box::new([]),
             columns: None,
             members: Box::default(),
+            order: None,
         };
         (Arc::new(source), Box::from([0]))
     });

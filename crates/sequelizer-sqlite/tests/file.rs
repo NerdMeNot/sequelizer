@@ -11,7 +11,7 @@ use sequelizer_engine::filter::{Filter, Test, Unit};
 use sequelizer_engine::import::{self, Imported, Record};
 use sequelizer_engine::plan::Explain;
 use sequelizer_engine::result::{Cell, Page};
-use sequelizer_engine::rows::{Export, RowKey, RowValue, TableQuery};
+use sequelizer_engine::rows::{Export, Order, RowKey, RowValue, TableQuery};
 use sequelizer_engine::{
     ColumnDefault, ConnectProblem, ConstraintKind, DdlOptions, IndexKind, ObjectDetails,
     ObjectKind, Transaction,
@@ -439,6 +439,7 @@ fn query<'a>(table: &'a str, key: &'a RowKey, filters: &'a [Filter]) -> TableQue
         filters,
         columns: None,
         members: &[],
+        order: None,
     }
 }
 
@@ -448,6 +449,44 @@ fn key_of(file: &Sqlite, table: &str) -> RowKey {
         .unwrap()
         .key
         .unwrap()
+}
+
+/// Rows in a column's order: by its values, not by the text a page shows,
+/// and by their key where it is the same, so no row is on two pages.
+#[test]
+fn rows_come_in_a_columns_order() {
+    let made = shop("ordered");
+    let file = &made.file;
+    file.run("CREATE TABLE sales (id INTEGER PRIMARY KEY, amount INTEGER)")
+        .unwrap();
+    file.run("INSERT INTO sales VALUES (1, 9), (2, 100), (3, 10), (4, 9)")
+        .unwrap();
+    let key = key_of(file, "sales");
+    let by = |column: &str, descending| Order {
+        column: column.into(),
+        descending,
+    };
+    for (order, ids) in [
+        (by("amount", false), "1432"),
+        (by("amount", true), "2314"),
+        (by("id", true), "4321"),
+    ] {
+        let query = TableQuery {
+            order: Some(&order),
+            ..query("sales", &key, &[])
+        };
+        let first = file.table_rows(&query, 2, false).unwrap().first;
+        let next = file.table_page(&query, None, 2, 2, 2).unwrap();
+        let read = [(&first, 0), (&first, 1), (&next, 0), (&next, 1)];
+        let read: String = read
+            .iter()
+            .map(|(page, row)| match page.cell(*row, 0) {
+                Some(Cell::Text { text, .. }) => text,
+                _ => "-",
+            })
+            .collect();
+        assert_eq!(read, ids, "{order:?}");
+    }
 }
 
 #[test]

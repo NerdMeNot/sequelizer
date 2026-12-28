@@ -30,6 +30,10 @@ For the whole schema as a drawing, press ⌘K and pick **Diagram of the schema**
 On Data, press **Filter** and pick a column, then a test or one of its values. With AI on, you can also type what
 you want, such as "unpaid, over 100, last month", and it becomes ordinary filters you can change.
 
+- Press a column's heading to sort by it, again for the other way, and once more for how it was. The whole table is
+  sorted, not only the rows on screen.
+- Right-click a value for **Only** that value, or **All but** it. Right-click a heading to sort or filter by it, or to
+  read what it means.
 - **Space** peeks at a value: long text, JSON, or the row a key points to.
 - **⌥Space** keeps it open beside the rows as you move.
 - **⌘C** copies what is selected. ⇧⌘C includes the column names.

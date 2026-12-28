@@ -592,8 +592,12 @@ fn watch_grid(
             ResultEvent::Picked => shell.reader_follows(cx),
             ResultEvent::Beside => shell.toggle_reader(window, cx),
             ResultEvent::Find => shell.find_in_value(window, cx),
-            // A table's view says why, and reviews its edits.
-            ResultEvent::CannotEdit { .. } | ResultEvent::Review => {}
+            // A table's view answers these.
+            ResultEvent::CannotEdit { .. }
+            | ResultEvent::Review
+            | ResultEvent::Order(_)
+            | ResultEvent::Narrow(_)
+            | ResultEvent::Kept => {}
             ResultEvent::ExplainError => {
                 shell.explain_error(window, cx);
             }

@@ -452,6 +452,7 @@ fn a_tables_rows_are_paged_and_counted() {
         filters: &[],
         key: &key,
         members: &[],
+        order: None,
     };
     let rows = turso.tables().table_rows(&query, 100, false).unwrap();
     assert_eq!(rows.first.rows(), 100);
@@ -811,6 +812,7 @@ fn a_json_member_is_read_as_a_column() {
         filters: &[],
         key: &key,
         members: &[Member::of("doc", &[Step::Key("city".into())])],
+        order: None,
     };
     let first = turso.tables().table_rows(&query, 1, false).unwrap();
     assert_eq!(&*first.columns[2].name, "doc.city");

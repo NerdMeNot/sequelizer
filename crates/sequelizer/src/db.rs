@@ -126,7 +126,8 @@ use sequelizer_engine::address::ServerAddress;
 use sequelizer_engine::pasted::{self, Command};
 use sequelizer_engine::result::{Origin, Outcome, Page};
 pub use sequelizer_engine::rows::{
-    CommonValues, Export, Fields, Member, Part, RowKey, RowValue, RowsPlan, TableQuery, TableRows,
+    CommonValues, Export, Fields, Member, Order, Part, RowKey, RowValue, RowsPlan, TableQuery,
+    TableRows,
 };
 use sequelizer_engine::storage::StoreKeys;
 use sequelizer_pg::{ConnectOptions, Named, Server, Tls};
@@ -947,6 +948,8 @@ pub struct TableSource {
     pub columns: Option<Box<[Box<str>]>>,
     /// Values inside its JSON columns, read as columns after its own.
     pub members: Box<[Member]>,
+    /// The order asked for; the key's own when `None`.
+    pub order: Option<Order>,
 }
 
 impl TableSource {
@@ -959,6 +962,7 @@ impl TableSource {
             filters: &self.filters,
             columns: self.columns.as_deref(),
             members: &self.members,
+            order: self.order.as_ref(),
         }
     }
 }
@@ -1183,6 +1187,7 @@ impl TableRead {
             // each value cut on the server, which needs their names.
             columns: Some(self.readable().map(Box::from).collect()),
             members: Box::default(),
+            order: None,
         })
     }
 

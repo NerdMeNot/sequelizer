@@ -174,6 +174,106 @@ fn a_tables_rows_are_kept_as_they_are_filtered(cx: &mut TestAppContext) {
     assert!(table.read_with(cx, |view, _| view.question().is_none()));
 }
 
+/// A table's heading pressed puts its rows in that order, on the server;
+/// pressed on, the other way and back. A column that has no order leaves
+/// the rows as they were and says so. A cell's menu keeps its rows only.
+#[gpui::test]
+fn a_heading_orders_a_tables_rows_and_a_cell_filters_them(cx: &mut TestAppContext) {
+    let (shell, _sent, cx) = shop_converse("sqz_window_order", cx);
+    let admin = cx.read(|cx| open(cx.global::<Io>(), "sqz_window_order"));
+    for sql in [
+        "CREATE TABLE sales.bags (id int PRIMARY KEY, size int, raw json)",
+        "INSERT INTO sales.bags SELECT g, g % 300, '{}' FROM generate_series(1, 900) g",
+    ] {
+        wait(admin.run(sql, 1)).unwrap();
+    }
+    cx.update(|window, cx| {
+        shell.update(cx, |s, cx| {
+            let table = sequelizer_engine::ObjectKind::Table;
+            s.open_object("sales", "bags", table, true, true, window, cx);
+        });
+    });
+    until(cx, "its columns", |cx| {
+        cx.debug_bounds("sub-Data").is_some()
+    });
+    click("sub-Data", cx);
+    let grid = shell.read_with(cx, |s, _| Entity::clone(&s.active_tab().unwrap().results));
+    let top = |cx: &mut VisualTestContext| {
+        let cell = |column| {
+            grid.read_with(cx, |g, _| {
+                let (value, _) = g.cell(0, column)?;
+                g.centres(0, column)?;
+                value.map(str::to_owned)
+            })
+        };
+        cell(0)
+            .zip(cell(1))
+            .map(|(id, size)| format!("{id}/{size}"))
+    };
+    let press = |column: usize, cx: &mut VisualTestContext| {
+        let (_, heading) = grid.read_with(cx, |g, _| g.centres(0, column)).unwrap();
+        cx.simulate_click(heading, gpui::Modifiers::none());
+    };
+    until(cx, "the rows", |cx| top(cx).as_deref() == Some("1/1"));
+    press(1, cx);
+    until(cx, "the least first", |cx| {
+        top(cx).as_deref() == Some("300/0")
+    });
+    press(1, cx);
+    until(cx, "the most first", |cx| {
+        top(cx).as_deref() == Some("299/299")
+    });
+
+    press(2, cx);
+    until(cx, "why not", |cx| {
+        grid.read_with(cx, |g, _| {
+            g.summary()
+                .is_some_and(|said| said.text.contains("Not sorted"))
+        })
+    });
+    assert_eq!(top(cx).as_deref(), Some("299/299"), "the rows stay");
+
+    let (cell, _) = grid.read_with(cx, |g, _| g.centres(0, 1)).unwrap();
+    cx.simulate_mouse_down(cell, gpui::MouseButton::Right, gpui::Modifiers::none());
+    cx.simulate_mouse_up(cell, gpui::MouseButton::Right, gpui::Modifiers::none());
+    cx.run_until_parked();
+    click("menu-only", cx);
+    until(cx, "only those", |cx| {
+        grid.read_with(cx, |g, _| g.cell(3, 0).is_none() && g.cell(2, 0).is_some())
+    });
+    assert_eq!(top(cx).as_deref(), Some("299/299"), "still in its order");
+    press(1, cx);
+    until(cx, "the table's own order", |cx| {
+        grid.read_with(cx, |g, _| g.order().is_none())
+    });
+
+    // A statement's rows, all of them here, are put in order here; one with
+    // more to read says how to.
+    for (sql, last) in [("ORDER BY id LIMIT 3", Some("3")), ("ORDER BY id", None)] {
+        shell.update_in(cx, |s, window, cx| {
+            s.new_tab(&format!("SELECT id FROM sales.bags {sql}"), window, cx);
+        });
+        cx.dispatch_action(crate::editor::RunAll);
+        let grid = shell.read_with(cx, |s, _| Entity::clone(&s.active_tab().unwrap().results));
+        let first = |cx: &mut VisualTestContext| {
+            grid.read_with(cx, |g, _| {
+                let (value, _) = g.cell(0, 0)?;
+                g.centres(0, 0)
+                    .map(|(_, heading)| (value.map(str::to_owned), heading))
+            })
+        };
+        until(cx, "its rows", |cx| first(cx).is_some());
+        let (_, heading) = first(cx).unwrap();
+        for _ in 0..2 {
+            cx.simulate_click(heading, gpui::Modifiers::none());
+            cx.run_until_parked();
+        }
+        assert_eq!(first(cx).unwrap().0.as_deref(), last.or(Some("1")));
+        let said = grid.read_with(cx, |g, _| g.summary().unwrap().text);
+        assert_eq!(said.contains("ORDER BY id"), last.is_none(), "{said}");
+    }
+}
+
 /// One is built by picking: grouped, summed, filtered for now, the filter
 /// kept, and what it asked before brought back.
 #[gpui::test]

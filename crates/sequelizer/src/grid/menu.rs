@@ -5,15 +5,18 @@
 use std::borrow::Cow;
 
 use gpui::{
-    AnyElement, ClipboardItem, Context, InteractiveElement as _, IntoElement, MouseDownEvent,
+    AnyElement, ClipboardItem, Context, Div, InteractiveElement as _, IntoElement, MouseDownEvent,
     ParentElement as _, Pixels, Point, StatefulInteractiveElement as _, Window, anchored, deferred,
     prelude::FluentBuilder as _,
 };
 use sequelizer_engine::export::{Format, Writer, names_apart};
-use sequelizer_engine::result::Cell;
+use sequelizer_engine::filter::Family;
+use sequelizer_engine::result::{Cell, ResultColumn};
 
+use super::cache::Sorted;
 use super::selection::{self, Selection};
 use super::{ResultEvent, ResultGrid, Rows, Source, State};
+use crate::db::Order;
 use crate::theme::Palette;
 use crate::ui::{menu_panel, menu_row, menu_rule};
 use crate::units;
@@ -23,6 +26,58 @@ pub type ExportSource = (
     std::sync::Arc<crate::db::TableSource>,
     std::sync::Arc<[(Box<str>, sequelizer_engine::export::Kind)]>,
 );
+
+/// A menu that is open, and where.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Menu {
+    at: Point<Pixels>,
+    /// The column whose heading it is on; none on the cells.
+    heading: Option<usize>,
+}
+
+impl Menu {
+    pub(super) const fn on_cells(at: Point<Pixels>) -> Self {
+        Self { at, heading: None }
+    }
+}
+
+/// What a filter asked for on a cell or a heading keeps.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Narrowing {
+    /// The rows that hold the same.
+    To(Box<str>, Option<Box<str>>),
+    /// Those that hold something else.
+    Without(Box<str>, Option<Box<str>>),
+    /// To be said: the filter is opened on this column.
+    By(Box<str>),
+}
+
+/// The most of a value a menu's row says, in characters.
+const SAID: usize = 24;
+
+/// `value` as a menu's row says it: its first line, cut short.
+fn said(value: &str) -> String {
+    let line = value.lines().next().unwrap_or_default();
+    if line.chars().nth(SAID).is_none() && line.len() == value.len() {
+        return if line.trim().is_empty() {
+            format!("“{line}”")
+        } else {
+            line.to_owned()
+        };
+    }
+    let kept: String = line.chars().take(SAID).collect();
+    format!("{kept}…")
+}
+
+/// What a column's two orders are called, the lowest first and the highest.
+fn orders(column: &ResultColumn) -> (&'static str, &'static str) {
+    match Family::of(&column.type_name) {
+        Family::Time => ("Oldest first", "Newest first"),
+        Family::Text => ("A to Z", "Z to A"),
+        _ if column.numeric => ("Lowest first", "Highest first"),
+        _ => ("In order", "In reverse"),
+    }
+}
 
 /// What the selected cells are copied as.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,7 +156,7 @@ fn written(rows: &Rows, selection: Selection, how: CopyAs) -> Result<(String, u6
                 return Ok((String::new(), 0));
             };
             // A member of a JSON column is no column to put a value in.
-            let is_own = |c: &&sequelizer_engine::result::ResultColumn| {
+            let is_own = |c: &&ResultColumn| {
                 let members = &keyset.table.members;
                 !members.iter().any(|member| member.name == c.name)
             };
@@ -205,6 +260,7 @@ impl ResultGrid {
             .collect();
         let table = crate::db::TableSource {
             members: Box::default(),
+            order: None,
             // The export's own: the grid goes on with the other.
             ..crate::db::TableSource::clone(table)
         };
@@ -232,6 +288,17 @@ impl ResultGrid {
             return;
         };
         let columns = rows.columns.len();
+        let heading = rows.layout.as_ref();
+        let heading = heading.and_then(|layout| layout.header_hit(event.position, rows.scroll));
+        if heading.is_some() {
+            self.telling = None;
+            self.menu = Some(Menu {
+                at: event.position,
+                heading,
+            });
+            cx.notify();
+            return;
+        }
         let Some(cell) = rows
             .layout
             .as_ref()
@@ -242,12 +309,13 @@ impl ResultGrid {
         if !rows.selection.is_some_and(|s| s.contains(cell, columns)) {
             self.select(cx, |_, _| Some(Selection::at(cell)));
         }
-        self.menu = Some(event.position);
+        self.menu = Some(Menu::on_cells(event.position));
         cx.notify();
     }
 
-    /// A click on a column's header selects every row of it; with shift,
-    /// every column from the selection's to it.
+    /// A click on a column's header selects every row of it, and puts the
+    /// rows in its order; with shift, every column from the
+    /// selection's to it is selected, and with ⌘ it alone, in no order.
     pub(super) fn header_down(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) -> bool {
         let State::Rows(rows) = &self.state else {
             return false;
@@ -274,27 +342,223 @@ impl ResultGrid {
         if let State::Rows(rows) = &mut self.state {
             rows.scroll = scroll;
         }
-        // What the column means, where anyone said.
-        self.telling = (!extend && self.told_of(column).is_some()).then_some(column);
+        // What it means is in its menu: a card would lie over the rows as
+        // they come in their new order.
+        if !extend && !event.modifiers.platform {
+            let next = match self.sorted_by(column) {
+                None => Some(false),
+                Some(false) => Some(true),
+                Some(true) => None,
+            };
+            self.sort_by(column, next, cx);
+        }
         true
+    }
+
+    /// Whether the rows are in `column`'s order, and then if the highest
+    /// comes first.
+    pub(super) fn sorted_by(&self, column: usize) -> Option<bool> {
+        let State::Rows(rows) = &self.state else {
+            return None;
+        };
+        if let Some(order) = self.order() {
+            let named = rows.columns.get(column)?;
+            return (named.name == order.column).then_some(order.descending);
+        }
+        let sorted = rows.pages.sorted()?;
+        (sorted.column == column).then_some(sorted.descending)
+    }
+
+    /// Puts the rows in `column`'s order, the highest first where
+    /// `descending`, or in their own again with none: a table's are read
+    /// again so, all of them; a statement's are put in order here, once
+    /// every one is held.
+    fn sort_by(&mut self, column: usize, descending: Option<bool>, cx: &mut Context<Self>) {
+        let is_table = self.is_table();
+        let State::Rows(rows) = &mut self.state else {
+            return;
+        };
+        let Some(of) = rows.columns.get(column) else {
+            return;
+        };
+        if is_table {
+            cx.emit(ResultEvent::Order(descending.map(|descending| Order {
+                // The read's own copy.
+                column: of.name.clone(),
+                descending,
+            })));
+            return;
+        }
+        let by = descending.map(|descending| (Sorted { column, descending }, of.numeric));
+        if rows.pages.sort(by) {
+            rows.scroll.y = gpui::px(0.);
+            rows.selection = None;
+            rows.note = None;
+        } else {
+            rows.note = Some(
+                format!(
+                    "Too long to sort here: end the query with ORDER BY {} and run it",
+                    of.name
+                )
+                .into(),
+            );
+        }
+        cx.emit(ResultEvent::Changed);
+        cx.notify();
+    }
+
+    /// The filters the picked cell offers: its rows, or all but them. None
+    /// where its value isn't held whole, or its type has no equals.
+    fn narrowings(&self) -> Option<[(&'static str, String, Narrowing); 2]> {
+        let State::Rows(rows) = &self.state else {
+            return None;
+        };
+        let head = rows.selection.filter(Selection::is_one_cell)?.head();
+        let column = rows.columns.get(head.column)?;
+        if !self.is_table() || Family::of(&column.type_name) == Family::Json {
+            return None;
+        }
+        let (page, within) = rows.pages.row(head.row)?;
+        let value = match page.cell(within, head.column)? {
+            Cell::Text { cut: true, .. } => return None,
+            Cell::Text { text, cut: false } => Some(text),
+            Cell::Null => None,
+        };
+        let words = value.map_or_else(|| "NULL".to_owned(), said);
+        // The filter's own copies: it outlives this page.
+        let of = || (column.name.clone(), value.map(Box::from));
+        let ((to, same), (without, other)) = (of(), of());
+        Some([
+            (
+                "menu-only",
+                format!("Only {words}"),
+                Narrowing::To(to, same),
+            ),
+            (
+                "menu-without",
+                format!("All but {words}"),
+                Narrowing::Without(without, other),
+            ),
+        ])
+    }
+
+    /// A heading's menu: the orders its rows can be in, a filter on it, and
+    /// what it means.
+    fn heading_menu(&self, column: usize, palette: &Palette, cx: &Context<Self>) -> Option<Div> {
+        let State::Rows(rows) = &self.state else {
+            return None;
+        };
+        let of = rows.columns.get(column)?;
+        let now = self.sorted_by(column);
+        let row = |id: &'static str, label: String| {
+            menu_row(id, label, None, true, palette).debug_selector(move || id.to_owned())
+        };
+        let order = |id: &'static str, label: &str, to: Option<bool>| {
+            let label = if now.is_some() && to == now {
+                format!("{label} ✓")
+            } else {
+                label.to_owned()
+            };
+            row(id, label).on_click(cx.listener(move |grid, _, _, cx| {
+                grid.menu = None;
+                grid.sort_by(column, to, cx);
+                cx.notify();
+            }))
+        };
+        let (up, down) = orders(of);
+        let filter = self.is_table().then(|| {
+            // The event's own copy.
+            let name = of.name.clone();
+            row("heading-filter", format!("Filter by {}…", said(&of.name))).on_click(cx.listener(
+                move |grid, _, _, cx| {
+                    grid.menu = None;
+                    cx.emit(ResultEvent::Narrow(Narrowing::By(name.clone())));
+                    cx.notify();
+                },
+            ))
+        });
+        let means = self.told_of(column).map(|_| {
+            row("heading-means", "What it means".to_owned()).on_click(cx.listener(
+                move |grid, _, _, cx| {
+                    grid.menu = None;
+                    grid.telling = Some(column);
+                    cx.notify();
+                },
+            ))
+        });
+        let select = row("heading-select", "Select the column".to_owned()).on_click(cx.listener(
+            move |grid, _, _, cx| {
+                grid.menu = None;
+                grid.select_column(column, cx);
+            },
+        ));
+        Some(
+            menu_panel(palette)
+                .child(order("heading-up", up, Some(false)))
+                .child(order("heading-down", down, Some(true)))
+                .children(now.map(|_| order("heading-own", "As it was", None)))
+                .child(menu_rule(palette))
+                .children(filter)
+                .child(select)
+                .children(means),
+        )
+    }
+
+    fn select_column(&mut self, column: usize, cx: &mut Context<Self>) {
+        let State::Rows(rows) = &self.state else {
+            return;
+        };
+        // The column's last row is chosen with it, not gone to.
+        let scroll = rows.scroll;
+        self.select(cx, |_, bounds| Some(Selection::column(column, bounds)));
+        if let State::Rows(rows) = &mut self.state {
+            rows.scroll = scroll;
+        }
     }
 
     /// The menu, where it was opened.
     pub(super) fn menu_overlay(&self, palette: &Palette, cx: &Context<Self>) -> Option<AnyElement> {
-        let at: Point<Pixels> = self.menu?;
+        let menu = self.menu?;
+        let panel = match menu.heading {
+            Some(column) => self.heading_menu(column, palette, cx)?,
+            None => self.cells_menu(palette, cx),
+        };
+        let panel = panel
+            .id("grid-menu")
+            .occlude()
+            .on_mouse_down_out(cx.listener(|grid, _, _, cx| {
+                grid.menu = None;
+                cx.notify();
+            }));
+        Some(
+            deferred(anchored().position(menu.at).snap_to_window().child(panel))
+                .with_priority(1)
+                .into_any_element(),
+        )
+    }
+
+    /// The cells' menu: a filter on the one picked, and copying.
+    fn cells_menu(&self, palette: &Palette, cx: &Context<Self>) -> Div {
         let copy = |id: &'static str, label: &'static str, how: CopyAs| {
             menu_row(id, label, None, true, palette)
                 .debug_selector(move || id.to_owned())
                 .on_click(cx.listener(move |grid, _, _, cx| grid.copy_as(how, cx)))
         };
         let editable = !self.editable.columns.is_empty();
-        let panel = menu_panel(palette)
-            .id("grid-menu")
-            .occlude()
-            .on_mouse_down_out(cx.listener(|grid, _, _, cx| {
-                grid.menu = None;
-                cx.notify();
-            }))
+        let narrow = self.narrowings().map(|both| {
+            both.map(|(id, label, to)| {
+                menu_row(id, label, None, true, palette)
+                    .debug_selector(move || id.to_owned())
+                    .on_click(cx.listener(move |grid, _, _, cx| {
+                        grid.menu = None;
+                        // The event's own copy.
+                        cx.emit(ResultEvent::Narrow(to.clone()));
+                        cx.notify();
+                    }))
+            })
+        });
+        menu_panel(palette)
+            .when_some(narrow, |d, both| d.children(both).child(menu_rule(palette)))
             .child(
                 menu_row("menu-copy", "Copy", Some("⌘C"), true, palette).on_click(cx.listener(
                     |grid, _, _, cx| {
@@ -364,12 +628,7 @@ impl ResultGrid {
                         grid.menu = None;
                         grid.toggle_delete(cx);
                     }))
-            }));
-        Some(
-            deferred(anchored().position(at).snap_to_window().child(panel))
-                .with_priority(1)
-                .into_any_element(),
-        )
+            }))
     }
 }
 

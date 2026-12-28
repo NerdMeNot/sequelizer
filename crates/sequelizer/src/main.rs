@@ -239,7 +239,7 @@ fn start(cx: &mut App, launched: std::time::Instant) -> anyhow::Result<()> {
 /// `SEQUELIZER_DEV_PRESSES=<step>;<step>…` does each in the first window,
 /// one a second from five seconds after start, the way a person's hand
 /// does. `<x>,<y>` presses there, in points from the window's top left;
-/// `~<x>,<y>` only moves the pointer there, `*<x>,<y>` presses twice; `"<words>` types them, a
+/// `~<x>,<y>` only moves the pointer there, `*<x>,<y>` presses twice, `!<x>,<y>` with the right button; `"<words>` types them, a
 /// trailing `\n` being return; `^cmd-enter` presses those keys; `+<n>` waits that many seconds more. For
 /// development and recordings, never in normal use.
 fn dev_presses(cx: &App) {
@@ -270,6 +270,10 @@ fn dev_presses(cx: &App) {
                 }
             } else {
                 // How often it presses: none where it only goes there.
+                let (step, button) = match step.strip_prefix('!') {
+                    Some(at) => (at, gpui::MouseButton::Right),
+                    None => (step, gpui::MouseButton::Left),
+                };
                 let (place, times) = match step.split_at_checked(1) {
                     Some(("~", at)) => (at, 0),
                     Some(("*", at)) => (at, 2),
@@ -280,7 +284,9 @@ fn dev_presses(cx: &App) {
                     Some(gpui::point(read(x)?, read(y)?))
                 });
                 if let Some(at) = at {
-                    dev_in_window(cx, move |window, cx| dev_press(at, times, window, cx));
+                    dev_in_window(cx, move |window, cx| {
+                        dev_press(at, (times, button), window, cx);
+                    });
                 }
             }
         }
@@ -334,8 +340,13 @@ fn dev_keys(words: &str) -> Vec<gpui::Keystroke> {
 }
 
 /// The pointer moves to `position`, and presses that many `times`.
-fn dev_press(position: gpui::Point<gpui::Pixels>, times: usize, window: &mut Window, cx: &mut App) {
-    use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
+fn dev_press(
+    position: gpui::Point<gpui::Pixels>,
+    (times, button): (usize, gpui::MouseButton),
+    window: &mut Window,
+    cx: &mut App,
+) {
+    use gpui::{Modifiers, MouseDownEvent, MouseUpEvent, PlatformInput};
 
     // The pointer gets there first, as a hand's does.
     let there = PlatformInput::MouseMove(gpui::MouseMoveEvent {
@@ -345,14 +356,14 @@ fn dev_press(position: gpui::Point<gpui::Pixels>, times: usize, window: &mut Win
     window.dispatch_event(there, cx);
     for click_count in 1..=times {
         let down = PlatformInput::MouseDown(MouseDownEvent {
-            button: MouseButton::Left,
+            button,
             position,
             modifiers: Modifiers::none(),
             click_count,
             first_mouse: false,
         });
         let up = PlatformInput::MouseUp(MouseUpEvent {
-            button: MouseButton::Left,
+            button,
             position,
             modifiers: Modifiers::none(),
             click_count,

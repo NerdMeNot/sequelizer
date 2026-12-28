@@ -140,6 +140,7 @@ fn a_tables_rows_page_filter_and_open_by_their_id() {
         filters: &filters,
         columns: None,
         members: &[],
+        order: None,
     };
     let rows = lake.table_rows(&query, 100, false).unwrap();
     assert_eq!((rows.columns.len(), rows.first.rows()), (6, 100));

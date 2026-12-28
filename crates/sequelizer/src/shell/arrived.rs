@@ -31,7 +31,7 @@ use crate::theme::size::{
 };
 use crate::theme::ty::Type as _;
 use crate::theme::{self, Palette};
-use crate::ui::{Button, Kind, dot, icon, popover_shadow};
+use crate::ui::{Button, Kind, dot, icon, icon_button, popover_shadow, tip};
 use crate::units;
 
 /// What the page asks the workspace to do.
@@ -124,6 +124,8 @@ pub(super) struct ArrivedView {
     /// The line that allows the rest is on the clipboard.
     copied: bool,
     toast: Toast,
+    /// Puts the note away by itself, unless something is being changed.
+    leaving: Option<Task<()>>,
     /// What is known about the database, once connected: the window's, so
     /// a description goes on with this page closed.
     meaning: Option<(Entity<Meaning>, [Subscription; 2])>,
@@ -162,6 +164,7 @@ impl ArrivedView {
             offer: None,
             copied: false,
             toast: if new { Toast::Shown } else { Toast::Hidden },
+            leaving: new.then(|| Self::leave(cx)),
             meaning: None,
             again: None,
             import: None,
@@ -365,6 +368,27 @@ impl ArrivedView {
 
     // ---- The toast's changes ----
 
+    /// Says what it is saved as, for a while.
+    fn say_saved(&mut self, cx: &mut Context<Self>) {
+        self.toast = Toast::Shown;
+        self.leaving = Some(Self::leave(cx));
+        cx.notify();
+    }
+
+    fn leave(cx: &Context<Self>) -> Task<()> {
+        cx.spawn(async move |view, cx| {
+            cx.background_executor().timer(READ).await;
+            view.update(cx, |view, cx| {
+                if matches!(view.toast, Toast::Shown) {
+                    view.toast = Toast::Hidden;
+                    cx.notify();
+                }
+            })
+            // The page closed meanwhile.
+            .ok();
+        })
+    }
+
     fn start_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(saved) = &self.saved else {
             return;
@@ -392,8 +416,7 @@ impl ArrivedView {
         };
         let name: Box<str> = field.read(cx).text().trim().into();
         if name.is_empty() {
-            self.toast = Toast::Shown;
-            cx.notify();
+            self.say_saved(cx);
             return;
         }
         let group = saved.group.id;
@@ -410,7 +433,7 @@ impl ArrivedView {
                         if let Some(saved) = &mut view.saved {
                             saved.group.name = name;
                         }
-                        view.toast = Toast::Shown;
+                        view.say_saved(cx);
                         view.changed(cx);
                     }
                     _ => {
@@ -524,7 +547,7 @@ impl ArrivedView {
             saved.environment = to;
             saved.ai_access = access;
         }
-        self.toast = Toast::Shown;
+        self.say_saved(cx);
         self.changed(cx);
     }
 
@@ -956,6 +979,15 @@ impl ArrivedView {
                     .render(palette)
                     .on_click(cx.listener(|_, _, _, cx| Self::start_choosing(cx))),
             )
+            .child(
+                icon_button("arrived-close", Icon::Close, palette.muted, palette)
+                    .debug_selector(|| "arrived-close".to_owned())
+                    .tooltip(tip("Put this away", None))
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.toast = Toast::Hidden;
+                        cx.notify();
+                    })),
+            )
             .into_any_element()
     }
 
@@ -1114,6 +1146,8 @@ fn declined(key: &(Box<str>, Box<str>)) -> String {
 
 /// The figures' columns: "1.9 M", "1.1 GB".
 const FIGURE: f32 = 70.;
+/// How long the note of what was saved stays, when it isn't put away.
+const READ: std::time::Duration = std::time::Duration::from_secs(10);
 /// Tables named over the schemas, where there are far too many to list.
 const BUSIEST: usize = 8;
 
@@ -1129,8 +1163,7 @@ fn back(id: &'static str, palette: &Palette, cx: &Context<ArrivedView>) -> impl 
         .small()
         .render(palette)
         .on_click(cx.listener(|view, _, _, cx| {
-            view.toast = Toast::Shown;
-            cx.notify();
+            view.say_saved(cx);
         }))
 }
 

@@ -5,9 +5,10 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Bounds, ContentMask, Element, ElementId, Entity, FontWeight, GlobalElementId, Hsla,
-    InspectorElementId, LayoutId, PaintQuad, Pixels, Point, ShapedLine, SharedString, Style,
-    TextRun, Window, fill, font, point, px, quad, relative, rgb, rgba, size,
+    App, Bounds, ContentMask, CursorStyle, Element, ElementId, Entity, FontWeight, GlobalElementId,
+    Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId, PaintQuad, Pixels, Point,
+    ShapedLine, SharedString, Style, TextRun, Window, fill, font, point, px, quad, relative, rgb,
+    rgba, size,
 };
 use sequelizer_engine::chart::{number, written_plain};
 use sequelizer_engine::result::{Cell, ResultColumn};
@@ -320,6 +321,7 @@ pub struct Frame {
     cells: Vec<(Point<Pixels>, ShapedLine)>,
     body: Bounds<Pixels>,
     header_strip: Bounds<Pixels>,
+    pressed: Hitbox,
     /// Row numbers down the left, when the rows are numbered.
     numbers: Vec<(Point<Pixels>, ShapedLine)>,
     gutter_strip: Bounds<Pixels>,
@@ -594,20 +596,27 @@ impl Element for GridElement {
                 continue;
             };
             let room = rooms.get(index).copied().unwrap_or(0);
+            // An order's arrow takes the type's room where there isn't more:
+            // no column moves as it is put in order.
+            let arrow = grid.sorted_by(index);
+            let arrow = arrow.map(|descending| if descending { " ↓" } else { " ↑" });
+            let room = room.saturating_sub(arrow.map_or(0, |_| 2));
             let name = fit(&column.name, room);
             // Column names are the interface's words, not data. The type
             // follows, quieter, where there is room for all of it.
             let named = styled_run(name.len(), text, font(ty::UI), ty::MEDIUM);
-            let (words, runs) = if heading(column) <= room {
+            let (mut words, mut runs) = if heading(column) <= room {
                 let typed =
                     styled_run(column.type_name.len() + 1, muted, font(ty::UI), ty::REGULAR);
-                (
-                    SharedString::from(format!("{name} {}", column.type_name)),
-                    vec![named, typed],
-                )
+                (format!("{name} {}", column.type_name), vec![named, typed])
             } else {
-                (name, vec![named])
+                (name.to_string(), vec![named])
             };
+            if let Some(arrow) = arrow {
+                words.push_str(arrow);
+                runs.push(styled_run(arrow.len(), ring, font(ty::UI), ty::MEDIUM));
+            }
+            let words = SharedString::from(words);
             let shaped = text_system.shape_line(words, font_size, &runs, None);
             let x = body.origin.x + left - scroll.x;
             // A numeric column's name sits over its right-aligned numbers.
@@ -849,6 +858,17 @@ impl Element for GridElement {
             row_height,
             bars,
         };
+        // Headings are pressed for the rows in their order.
+        let pressed = {
+            let strip = Bounds::new(
+                point(body.origin.x, bounds.origin.y),
+                size(
+                    (content_width - scroll.x).min(body.size.width),
+                    header_height,
+                ),
+            );
+            window.insert_hitbox(strip, HitboxBehavior::Normal)
+        };
         self.view.update(cx, |grid, cx| {
             if let State::Rows(rows) = &mut grid.state {
                 rows.scroll = scroll;
@@ -869,6 +889,7 @@ impl Element for GridElement {
                 point(body.origin.x, bounds.origin.y),
                 size(body.size.width, header_height),
             ),
+            pressed,
             numbers,
             picked_ring,
             gutter_strip: Bounds::new(
@@ -894,6 +915,7 @@ impl Element for GridElement {
             return;
         };
         let row_height = frame.row_height;
+        window.set_cursor_style(CursorStyle::PointingHand, &frame.pressed);
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             for quad in frame.quads {
                 window.paint_quad(quad);

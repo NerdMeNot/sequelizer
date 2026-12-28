@@ -2627,9 +2627,15 @@ fn a_querys_columns_say_what_they_mean(cx: &mut TestAppContext) {
             })
             .map(|(_, header)| header)
     };
+    // From the heading's menu; the click itself puts the rows in order.
     let press = |column: usize, cx: &mut VisualTestContext| {
         if let Some(at) = header(column, cx) {
-            cx.simulate_click(at, Modifiers::none());
+            cx.simulate_mouse_down(at, gpui::MouseButton::Right, Modifiers::none());
+            cx.simulate_mouse_up(at, gpui::MouseButton::Right, Modifiers::none());
+            cx.run_until_parked();
+            if cx.debug_bounds("heading-means").is_some() {
+                click("heading-means", cx);
+            }
         }
     };
     until(cx, "the rows", |cx| header(0, cx).is_some());

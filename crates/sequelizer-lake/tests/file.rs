@@ -12,7 +12,7 @@ use common::{Folder, open, shop};
 use sequelizer_engine::edit::{Applied, Edits, Refusal};
 use sequelizer_engine::import::{Imported, Record};
 use sequelizer_engine::result::{Cell, Limits};
-use sequelizer_engine::rows::{TableQuery, key_of};
+use sequelizer_engine::rows::{Order, TableQuery, key_of};
 use sequelizer_engine::{
     AiAccess, AiScope, ConnectProblem, ConstraintKind, Engine, Marked, MarkedColumn, ObjectDetails,
     ObjectKind, Personal, TypeShape,
@@ -223,6 +223,7 @@ fn key_at(file: &Lake, table: &Table, (schema, name): (&str, &str), wanted: &str
         filters: &[],
         columns: None,
         members: &[],
+        order: None,
     };
     let first = file.table_rows(&query, 256, false).unwrap();
     let skip = wanted.parse().unwrap();
@@ -248,6 +249,49 @@ fn delete(file: &Lake, table: &Table, (schema, name): (&str, &str), key: &[Box<s
     };
     file.apply_edits(&statements(&target, &edits).unwrap())
         .unwrap()
+}
+
+/// Rows in a column's order: by its values, not by the text a page shows,
+/// and by their key where it is the same, so no row is on two pages.
+#[test]
+fn rows_come_in_a_columns_order() {
+    let (_folder, file) = made();
+    file.run("CREATE TABLE sales (id INTEGER, amount INTEGER)")
+        .unwrap();
+    file.run("INSERT INTO sales VALUES (1, 9), (2, 100), (3, 10), (4, 9)")
+        .unwrap();
+    let table = whole(&file, "main", "sales");
+    let key = table.key.unwrap();
+    let by = |column: &str, descending| Order {
+        column: column.into(),
+        descending,
+    };
+    for (order, ids) in [
+        (by("amount", false), "1432"),
+        (by("amount", true), "2314"),
+        (by("id", true), "4321"),
+    ] {
+        let query = TableQuery {
+            schema: "main",
+            table: "sales",
+            key: &key,
+            filters: &[],
+            columns: None,
+            members: &[],
+            order: Some(&order),
+        };
+        let first = file.table_rows(&query, 2, false).unwrap().first;
+        let next = file.table_page(&query, None, 2, 2, 2).unwrap();
+        let read = [(&first, 0), (&first, 1), (&next, 0), (&next, 1)];
+        let read: String = read
+            .iter()
+            .map(|(page, row)| match page.cell(*row, 0) {
+                Some(Cell::Text { text, .. }) => text,
+                _ => "-",
+            })
+            .collect();
+        assert_eq!(read, ids, "{order:?}");
+    }
 }
 
 /// Once rows are deleted and the file tidied, a `rowid` belongs to another
@@ -653,6 +697,7 @@ fn a_json_member_is_read_as_a_column() {
         filters: &[],
         columns: Some(&own),
         members: &members,
+        order: None,
     };
     let first = file.table_rows(&query, 2, false).unwrap();
     let names: Vec<&str> = first.columns.iter().map(|c| &*c.name).collect();

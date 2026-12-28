@@ -258,7 +258,20 @@ fn page_sql_as(
         )
         .map_err(|_| unwritten())?;
     }
-    write!(sql, " ORDER BY {}", columns.join(", ")).map_err(|_| unwritten())?;
+    let mut order = columns;
+    if let Some(asked) = query.order {
+        // With its table: a bare name would be the page's own column, cut
+        // to its text, and 10 would come before 9.
+        let value = query.member(&asked.column).map_or_else(
+            || {
+                let (schema, table) = (name(query.schema), name(query.table));
+                format!("{schema}.{table}.{}", name(&asked.column))
+            },
+            |member| format!("({})", json_path(&member.column, &member.path)),
+        );
+        order.insert(0, asked.written(value));
+    }
+    write!(sql, " ORDER BY {}", order.join(", ")).map_err(|_| unwritten())?;
     if skip > 0 {
         write!(sql, " OFFSET {skip}").map_err(|_| unwritten())?;
     }
@@ -737,6 +750,7 @@ mod tests {
             filters,
             columns: None,
             members: &[],
+            order: None,
         }
     }
 

@@ -13,7 +13,8 @@
 | ⌘. | Stop |
 | ⌃Space | Show what could be typed here |
 
-Large results are read a page at a time as you scroll. **Count rows** says how many there are in all.
+Press a column's heading to sort the rows. Large results are read a page at a time as you scroll, and are sorted by
+ending the query with `ORDER BY`. **Count rows** says how many there are in all.
 
 A statement is committed as it finishes, unless you began a transaction with `BEGIN`. While one is open the bar
 above the rows says so, with **Commit** and **Roll back**. Closing the tab, the window or the app asks first.

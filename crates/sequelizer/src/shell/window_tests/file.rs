@@ -284,3 +284,37 @@ fn a_turso_database_is_worked_in(cx: &mut TestAppContext) {
     is_worked_in((io, local), (saved, target.clone()), token, &SQLITE, cx);
     clear(&made);
 }
+
+/// The card saying what a new connection was saved as is put away by its
+/// button, and goes by itself once there was time to read it.
+#[gpui::test]
+fn the_card_of_what_was_saved_goes_away(cx: &mut TestAppContext) {
+    use super::super::arrived::{ArrivedView, Opened};
+
+    cx.executor().allow_parking();
+    let local = Local::start(None).unwrap();
+    let saved = saved_file(&local, Engine::Sqlite, "/nowhere/shop.db");
+    cx.update(|cx| cx.set_global(local));
+    let opened = |saved: &SavedConnection| Opened {
+        label: "shop".into(),
+        saved: Some((saved.clone(), true)),
+    };
+    let first = opened(&saved);
+    let (_, shown) = cx.add_window_view(|_, cx| ArrivedView::new(first, cx));
+    shown.run_until_parked();
+    assert!(shown.debug_bounds("arrived-close").is_some());
+    click("arrived-close", shown);
+    assert!(shown.debug_bounds("arrived-close").is_none(), "put away");
+
+    let (_, shown) = cx.add_window_view(|_, cx| ArrivedView::new(opened(&saved), cx));
+    shown.run_until_parked();
+    assert!(shown.debug_bounds("arrived-close").is_some());
+    shown
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(11));
+    shown.run_until_parked();
+    assert!(
+        shown.debug_bounds("arrived-close").is_none(),
+        "gone by itself"
+    );
+}

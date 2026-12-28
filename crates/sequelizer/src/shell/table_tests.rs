@@ -592,6 +592,7 @@ fn editing_with<'a>(
         filters: Box::new([]),
         columns: None,
         members: Box::default(),
+        order: None,
     };
     view.update_in(cx, |view, window, cx| {
         let editable = super::review::editable(view.table().unwrap().details());

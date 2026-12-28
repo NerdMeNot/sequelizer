@@ -13,7 +13,7 @@ mod selection;
 mod told;
 
 pub use editing::{Editable, Unchangeable};
-pub use menu::CopyAs;
+pub use menu::{CopyAs, Narrowing};
 pub use told::Told;
 
 use std::collections::BTreeMap;
@@ -30,7 +30,7 @@ use sequelizer_engine::edit::Edits;
 use sequelizer_engine::result::{Cell, Outcome, ResultColumn};
 
 use crate::assets::Icon;
-use crate::db::{Connection, PageAt, TableSource};
+use crate::db::{Connection, Error, Order, PageAt, TableSource};
 use crate::io::Io;
 use crate::theme::size::{ICON, RADIUS, S1, S2, S3, S4, TIGHT};
 use crate::theme::ty::Type as _;
@@ -152,7 +152,7 @@ struct Refused {
 impl Failure {
     /// What `error` says; `login` is who ran the statement, `None` for a
     /// table's own rows: its page says itself what may not be read.
-    fn new(error: &crate::db::Error, at: Option<Placed>, login: Option<&str>) -> Self {
+    fn new(error: &Error, at: Option<Placed>, login: Option<&str>) -> Self {
         Self {
             message: error.to_string().into(),
             code: error.code(),
@@ -181,11 +181,9 @@ pub struct Placed {
 }
 
 /// A reply from either source, as one type.
-type Reply<T> = std::pin::Pin<Box<dyn Future<Output = Result<T, crate::db::Error>> + Send>>;
+type Reply<T> = std::pin::Pin<Box<dyn Future<Output = Result<T, Error>> + Send>>;
 
-fn futures_box<T>(
-    reply: impl Future<Output = Result<T, crate::db::Error>> + Send + 'static,
-) -> Reply<T> {
+fn futures_box<T>(reply: impl Future<Output = Result<T, Error>> + Send + 'static) -> Reply<T> {
     Box::pin(reply)
 }
 
@@ -260,7 +258,9 @@ impl Keyset {
     /// end is known, skipping the rows between; from the start otherwise.
     fn at(&self, index: u64, columns: usize) -> PageAt {
         let (start, count) = Pages::request(index);
-        let (after, skip) = match self.ends.range(..index).next_back() {
+        // Another order than the key's isn't gone on with from a key.
+        let known = self.ends.range(..index).next_back();
+        let (after, skip) = match known.filter(|_| self.table.order.is_none()) {
             Some((known, key)) => (
                 // The request's own copy: it travels to the connection.
                 Some(key.clone()),
@@ -282,6 +282,15 @@ impl Keyset {
         if let Some(key) = sequelizer_engine::rows::last_key(page, &self.key_at) {
             self.ends.insert(index, key);
         }
+    }
+}
+
+/// Why the rows from before are still the ones shown.
+fn not_read_again(error: &Error) -> String {
+    if error.cancelled() {
+        "Cancelled: the rows from before are shown".to_owned()
+    } else {
+        format!("Not sorted: {error}")
     }
 }
 
@@ -523,6 +532,13 @@ pub enum ResultEvent {
     },
     /// ⌘S: review the pending edits and commit them.
     Review,
+    /// A table's column is pressed: its rows in this order.
+    Order(Option<Order>),
+    /// "Filter by this": the picked cell's value, or this column.
+    Narrow(Narrowing),
+    /// Reading the table again came to nothing, and the rows from before
+    /// are still shown: in the order they were.
+    Kept,
     /// Change what this column of a table means.
     Meaning(sequelizer_context::Name, Box<str>),
     /// "Explain this error": ask the assistant about the error shown.
@@ -563,7 +579,7 @@ pub struct ResultGrid {
     /// `SEQUELIZER_DEV_EDIT`'s edits, made once their rows are drawn.
     dev_edits: Option<String>,
     /// The right-click menu is open, there in the window.
-    menu: Option<Point<Pixels>>,
+    menu: Option<menu::Menu>,
     /// What is known of each of the result's columns, by its place.
     told: Vec<Option<Told>>,
     /// The column whose card is open under its header.
@@ -630,6 +646,19 @@ impl ResultGrid {
             head: rows.selection.map(|s| s.head()),
             scroll: rows.scroll,
             column,
+            there: false,
+        })
+    }
+
+    /// The same columns as now, at the top: for these rows in another order.
+    pub fn top(&self) -> Option<Place> {
+        let State::Rows(rows) = &self.state else {
+            return None;
+        };
+        Some(Place {
+            head: None,
+            scroll: point(rows.scroll.x, px(0.)),
+            column: None,
             there: false,
         })
     }
@@ -977,7 +1006,7 @@ impl ResultGrid {
 
     /// Says who could do what this login may not, once it is known.
     fn find_owner(
-        asked: impl Future<Output = Result<crate::db::Owner, crate::db::Error>> + 'static,
+        asked: impl Future<Output = Result<crate::db::Owner, Error>> + 'static,
         cx: &Context<Self>,
     ) {
         cx.spawn(async move |this, cx| {
@@ -1046,12 +1075,14 @@ impl ResultGrid {
                             Task::ready(()),
                         )));
                     }
-                    // Cancelled while the rows from before are still shown:
-                    // they stay, and say so.
+                    // The rows from before are still shown, and it was
+                    // cancelled, or the column can't be put in order (a
+                    // JSON one in PostgreSQL): they stay, and say so.
                     Err(error)
-                        if error.cancelled()
-                            && grid.stop_reloading("Cancelled: the rows from before are shown") =>
+                        if (error.cancelled() || grid.reorders(&table))
+                            && grid.stop_reloading(&not_read_again(&error)) =>
                     {
+                        cx.emit(ResultEvent::Kept);
                         cx.emit(ResultEvent::Changed);
                     }
                     Err(error) => {
@@ -1178,6 +1209,16 @@ impl ResultGrid {
             })
             .detach();
         }
+    }
+
+    /// The order the table's rows shown are in, where it isn't their key's.
+    pub fn order(&self) -> Option<&Order> {
+        self.table()?.order.as_ref()
+    }
+
+    /// Whether `table` is asked for in another order than its rows shown.
+    fn reorders(&self, table: &TableSource) -> bool {
+        table.order.is_some() && table.order.as_ref() != self.order()
     }
 
     /// Ends a read of the table again, keeping the rows from before with
@@ -2190,6 +2231,7 @@ mod tests {
                 filters: Box::new([]),
                 columns: None,
                 members: Box::default(),
+                order: None,
             }),
             key_at: Box::new([0]),
             estimate: 10_000,

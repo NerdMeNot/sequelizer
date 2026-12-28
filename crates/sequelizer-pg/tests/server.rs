@@ -3410,6 +3410,7 @@ async fn the_newest_rows_come_newest_first() {
         filters: &[],
         columns: None,
         members: &[],
+        order: None,
     };
     let newest = server.newest_table_rows(&query, 3).await;
     db.batch_execute("DROP SCHEMA sqz_newest CASCADE;")
@@ -3455,6 +3456,7 @@ async fn a_text_keys_newest_rows_come_in_byte_order() {
         filters: &[],
         columns: None,
         members: &[],
+        order: None,
     };
     let newest = server.newest_table_rows(&query, 4).await;
     db.batch_execute("DROP SCHEMA sqz_bytes CASCADE;")
@@ -3503,6 +3505,7 @@ async fn a_table_is_paged_by_its_key_with_far_jumps_and_odd_values() {
         filters: &[],
         columns: None,
         members: &[],
+        order: None,
     };
     let open = server.open_table_rows(&k, 100).await.unwrap();
     assert_eq!(&*open.key_at, [0, 1]);
@@ -3617,6 +3620,7 @@ async fn a_failed_page_inside_the_persons_transaction_leaves_it_usable() {
         filters: &[],
         columns: None,
         members: &[],
+        order: None,
     };
     assert!(!server.inside_transaction().await.unwrap());
     server.run("BEGIN", 10).await.unwrap();
@@ -4258,6 +4262,7 @@ async fn a_table_is_read_through_its_filters() {
         filters: &both,
         columns: None,
         members: &[],
+        order: None,
     };
     let open = server.open_table_rows(&query, 100).await.unwrap();
     assert_eq!(open.first.rows(), 100);
@@ -4395,6 +4400,7 @@ async fn counted(
         filters,
         columns: None,
         members: &[],
+        order: None,
     };
     server.count_table(&query).await
 }
@@ -4424,14 +4430,14 @@ async fn a_cell_is_read_whole_and_a_key_followed() {
     .unwrap();
     let mut server = server().await;
     let table = server.table("sqz_cell", "orders").await.unwrap().unwrap();
-    let key = table.key.unwrap();
     let query = TableQuery {
         schema: "sqz_cell",
         table: "orders",
-        key: &key,
+        key: table.key.as_ref().unwrap(),
         filters: &[],
         columns: None,
         members: &[],
+        order: None,
     };
     // Whole, not cut; NULL as NULL; a row that's gone as gone.
     let value = |key: &'static str| {
@@ -4510,6 +4516,62 @@ async fn a_cell_is_read_whole_and_a_key_followed() {
         .unwrap();
 }
 
+/// Rows in a column's order: by its values, not by the text a page shows,
+/// and by their key where it is the same, so no row is on two pages.
+#[tokio::test]
+async fn rows_come_in_a_columns_order() {
+    use sequelizer_engine::json::Step;
+    use sequelizer_engine::rows::{Member, Order};
+    use sequelizer_pg::keyset::TableQuery;
+
+    let db = admin().await;
+    db.batch_execute(
+        "DROP SCHEMA IF EXISTS sqz_order CASCADE; CREATE SCHEMA sqz_order;
+         CREATE TABLE sqz_order.\"Sales\" (id int PRIMARY KEY, \"Amount\" int, doc jsonb, raw json);
+         INSERT INTO sqz_order.\"Sales\" VALUES (1, 9, '{\"a\": \"c\"}', '{}'), (2, 100, NULL, '{}'),
+           (3, 10, '{\"a\": \"b\"}', '{}'), (4, 9, '{\"a\": \"a\"}', '{}');",
+    )
+    .await
+    .unwrap();
+    let mut server = server().await;
+    let table = server.table("sqz_order", "Sales").await.unwrap().unwrap();
+    let columns: Vec<Box<str>> = ["id", "Amount"].map(Box::from).into();
+    let members = [Member::of("doc", &[Step::Key("a".into())])];
+    let by = |column: &str, descending| Order {
+        column: column.into(),
+        descending,
+    };
+    for (order, ids) in [
+        (by("Amount", false), "1432"),
+        (by("Amount", true), "2314"),
+        (by("id", true), "4321"),
+        (by("doc.a", false), "4312"),
+    ] {
+        let query = TableQuery {
+            schema: "sqz_order",
+            table: "Sales",
+            key: table.key.as_ref().unwrap(),
+            filters: &[],
+            columns: Some(&columns),
+            members: &members,
+            order: Some(&order),
+        };
+        let first = server.open_table_rows(&query, 2).await.unwrap().first;
+        let next = server.table_page(&query, None, 2, 2, 2, 3).await.unwrap();
+        let read: String = [(&first, 0), (&first, 1), (&next, 0), (&next, 1)]
+            .iter()
+            .map(|(page, row)| match page.cell(*row, 0) {
+                Some(Cell::Text { text, .. }) => text,
+                _ => "-",
+            })
+            .collect();
+        assert_eq!(read, ids, "{order:?}");
+    }
+    db.batch_execute("DROP SCHEMA sqz_order CASCADE")
+        .await
+        .unwrap();
+}
+
 /// A login with SELECT on some columns only: the details say which, and
 /// reading just those by key works where `SELECT *` is refused.
 #[tokio::test]
@@ -4559,6 +4621,7 @@ async fn a_login_reads_only_the_columns_it_may() {
         filters: &[],
         columns: Some(&columns),
         members: &[],
+        order: None,
     };
     let open = server.open_table_rows(&query, 10).await.unwrap();
     assert_eq!(open.columns.len(), 3);
@@ -4851,6 +4914,7 @@ async fn exports_read_parts_by_key_and_keep_long_values_whole() {
         filters: &filters,
         columns: None,
         members: &[],
+        order: None,
     };
     let columns: Vec<(Box<str>, Kind)> = vec![
         ("id".into(), Kind::Number),
@@ -5563,6 +5627,7 @@ async fn grid_pages_cut_large_values_on_the_server_and_keep_the_rest() {
         filters: &[],
         columns: Some(&names),
         members: &[],
+        order: None,
     };
     let open = server.open_table_rows(&query, 10).await.unwrap();
     // The columns keep their own types.
@@ -7475,6 +7540,7 @@ async fn a_json_member_is_read_as_a_column() {
         filters: &[],
         columns: Some(&own),
         members: &members,
+        order: None,
     };
     let open = server.open_table_rows(&query, 2).await.unwrap();
     let names: Vec<&str> = open.columns.iter().map(|c| &*c.name).collect();

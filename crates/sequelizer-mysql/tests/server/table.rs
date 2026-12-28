@@ -8,7 +8,7 @@ use sequelizer_engine::export::{Format, Kind};
 use sequelizer_engine::filter::{Filter, Test, Unit};
 use sequelizer_engine::json::Step;
 use sequelizer_engine::result::{Cell, Page};
-use sequelizer_engine::rows::{Export, Member, RowKey, RowValue, TableQuery};
+use sequelizer_engine::rows::{Export, Member, Order, RowKey, RowValue, TableQuery};
 use sequelizer_engine::{ColumnDefault, DdlOptions, Engine, ObjectDetails, ObjectKind, Version};
 use sequelizer_mysql::table::{
     Target, drop_index, replace_trigger, replace_view, statements, table_ddl,
@@ -274,6 +274,7 @@ const fn query<'a>(table: &'a str, key: &'a RowKey, filters: &'a [Filter]) -> Ta
         filters,
         columns: None,
         members: &[],
+        order: None,
     }
 }
 
@@ -281,6 +282,42 @@ fn at(page: &Page, row: usize, column: usize) -> &str {
     match page.cell(row, column) {
         Some(Cell::Text { text, .. }) => text,
         _ => "-",
+    }
+}
+
+/// Rows in a column's order: by its values, not by the text a page shows,
+/// and by their key where it is the same, so no row is on two pages.
+#[test]
+fn rows_come_in_a_columns_order() {
+    let shop = Shop::with(
+        "CREATE TABLE sales (id INT PRIMARY KEY, amount INT);
+         INSERT INTO sales VALUES (1, 9), (2, 100), (3, 10), (4, 9)",
+    );
+    let key = key(&shop, "sales");
+    let by = |column: &str, descending| Order {
+        column: column.into(),
+        descending,
+    };
+    for (order, ids) in [
+        (by("amount", false), "1432"),
+        (by("amount", true), "2314"),
+        (by("id", true), "4321"),
+    ] {
+        let query = TableQuery {
+            order: Some(&order),
+            ..query("sales", &key, &[])
+        };
+        let first = shop.server.table_rows(&query, 2, false).unwrap().first;
+        let next = shop.server.table_page(&query, None, 2, 2, 2).unwrap();
+        let read = [(&first, 0), (&first, 1), (&next, 0), (&next, 1)];
+        let read: String = read
+            .iter()
+            .map(|(page, row)| match page.cell(*row, 0) {
+                Some(Cell::Text { text, .. }) => text,
+                _ => "-",
+            })
+            .collect();
+        assert_eq!(read, ids, "{order:?}");
     }
 }
 

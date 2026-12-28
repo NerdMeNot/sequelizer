@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
-use sequelizer_engine::result::Page;
+use sequelizer_engine::result::{Cell, Page};
 
 /// Rows per page: a screenful or two, so a jump costs one round trip.
 pub const PAGE_ROWS: u32 = 256;
@@ -27,6 +27,32 @@ pub struct Pages {
     /// No more pages will come: the cursor was released or closed.
     stopped: bool,
     budget: usize,
+    /// Every row, in another order than it was read: which column's, and
+    /// each one's own place. Only while all of them are held.
+    order: Option<(Sorted, Box<[u64]>)>,
+}
+
+/// The column rows held here are in the order of, and which way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sorted {
+    pub column: usize,
+    pub descending: bool,
+}
+
+/// The most rows put in order here: more would hold up the window.
+const SORTS: u64 = 50_000;
+
+/// A value as it is put in order: numbers by what they come to, words
+/// whatever their case. One that isn't there is after all others.
+fn weighed(value: Cell<'_>, numeric: bool) -> (bool, f64, String) {
+    match value {
+        Cell::Null => (true, 0.0, String::new()),
+        Cell::Text { text, .. } if numeric => {
+            (false, text.parse().unwrap_or(f64::NAN), text.to_owned())
+        }
+        // The order's own: letters' case is left out of it.
+        Cell::Text { text, .. } => (false, 0.0, text.to_lowercase()),
+    }
 }
 
 const fn page_of(row: u64) -> u64 {
@@ -54,14 +80,61 @@ impl Pages {
             past: None,
             stopped: false,
             budget,
+            order: None,
         }
     }
 
     /// The page holding `row`, and the row's index within it.
     pub fn row(&self, row: u64) -> Option<(&Page, usize)> {
+        let row = match &self.order {
+            Some((_, places)) => *places.get(usize::try_from(row).ok()?)?,
+            None => row,
+        };
+        self.as_read(row)
+    }
+
+    /// The same, by the row's place as it was read.
+    fn as_read(&self, row: u64) -> Option<(&Page, usize)> {
         let page = self.by_index.get(&page_of(row))?;
         let within = usize::try_from(row.checked_sub(page.start)?).ok()?;
         (within < page.rows()).then_some((page, within))
+    }
+
+    /// The order the rows are in, if not the one they were read in.
+    pub fn sorted(&self) -> Option<Sorted> {
+        self.order.as_ref().map(|(sorted, _)| *sorted)
+    }
+
+    /// Puts the rows in the order of a column, or back as they were read.
+    /// False, and nothing done, unless every one of them is held.
+    pub fn sort(&mut self, by: Option<(Sorted, bool)>) -> bool {
+        let Some((sorted, numeric)) = by else {
+            self.order = None;
+            return true;
+        };
+        let Some(len) = self.len.filter(|len| *len <= SORTS) else {
+            return false;
+        };
+        let weigh = |row| {
+            let (page, within) = self.as_read(row)?;
+            Some((row, weighed(page.cell(within, sorted.column)?, numeric)))
+        };
+        let Some(mut rows) = (0..len).map(weigh).collect::<Option<Vec<_>>>() else {
+            return false;
+        };
+        rows.sort_by(|(_, a), (_, b)| {
+            // What isn't there stays last, either way; the same stay as read.
+            a.0.cmp(&b.0).then_with(|| {
+                let way = a.1.total_cmp(&b.1).then_with(|| a.2.cmp(&b.2));
+                if sorted.descending {
+                    way.reverse()
+                } else {
+                    way
+                }
+            })
+        });
+        self.order = Some((sorted, rows.into_iter().map(|(row, _)| row).collect()));
+        true
     }
 
     /// Rows in the result if known, otherwise how far it is known to go:
@@ -192,9 +265,52 @@ impl Pages {
 
 #[cfg(test)]
 mod tests {
-    use sequelizer_engine::result::Page;
+    use sequelizer_engine::result::{Cell, Page};
 
-    use super::{PAGE_ROWS, Pages};
+    use super::{PAGE_ROWS, Pages, Sorted};
+
+    /// Rows all held are put in order here: numbers by what they come to,
+    /// words whatever their case, NULL last both ways, the same as they
+    /// were read. One not held, and there is no order.
+    #[test]
+    fn rows_all_held_are_put_in_order() {
+        let read = |pages: &Pages, column| -> String {
+            let cell = |row| match pages.row(row)?.0.cell(pages.row(row)?.1, column)? {
+                Cell::Text { text, .. } => Some(text.to_owned()),
+                Cell::Null => Some("-".to_owned()),
+            };
+            let all: Vec<String> = (0..pages.len().unwrap()).filter_map(cell).collect();
+            all.join(" ")
+        };
+        let cells = [
+            [Some("9"), Some("b")],
+            [None, Some("C")],
+            [Some("100"), None],
+            [Some("-2.5"), Some("a")],
+            [Some("9"), Some("B")],
+        ];
+        let page = Page::from_cells(0, 2, cells.into_iter().flatten()).unwrap();
+        let mut pages = Pages::new(page, Some(5));
+        let by = |column, descending| Sorted { column, descending };
+        assert!(pages.sort(Some((by(0, false), true))));
+        assert_eq!(read(&pages, 0), "-2.5 9 9 100 -");
+        assert_eq!(read(&pages, 1), "a b B - C");
+        assert!(pages.sort(Some((by(0, true), true))));
+        assert_eq!(read(&pages, 0), "100 9 9 -2.5 -");
+        assert!(pages.sort(Some((by(1, false), false))));
+        assert_eq!(read(&pages, 1), "a b B C -");
+        assert!(pages.sort(None));
+        assert_eq!(read(&pages, 0), "9 - 100 -2.5 9", "as they were read");
+
+        let mut more = Pages::new(self::page(0, PAGE_ROWS as usize), None);
+        assert!(!more.sort(Some((by(0, false), true))), "not all of them");
+        more.set_len(1_000);
+        assert!(
+            !more.sort(Some((by(0, false), true))),
+            "nor known, but held"
+        );
+        assert_eq!(more.sorted(), None);
+    }
 
     /// A page of `rows` rows of one cell each, starting at page `index`.
     fn page(index: u64, rows: usize) -> Page {

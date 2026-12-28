@@ -278,10 +278,16 @@ fn page_sql(
     } else {
         format!(" WHERE {}", tests.join(" AND "))
     };
+    let asked = query.order.map(|asked| {
+        let mut asked = asked.written(shown_as(query, &asked.column));
+        asked.push_str(", ");
+        asked
+    });
     Ok(format!(
-        "SELECT {} FROM {}{tests} ORDER BY {} LIMIT {} OFFSET {}",
+        "SELECT {} FROM {}{tests} ORDER BY {}{} LIMIT {} OFFSET {}",
         shown.join(", "),
         relation(query),
+        asked.unwrap_or_default(),
         by.order(stretch.newest),
         stretch.count,
         stretch.skip

@@ -41,9 +41,9 @@ use super::peek::holds_at;
 use super::profile::{self, Profiled};
 use super::uses::{Sort, Uses};
 use crate::assets::Icon;
-use crate::db::{Connection, TableRead};
+use crate::db::{Connection, Order, TableRead};
 use crate::editor::{Source, SqlEditor};
-use crate::grid::{ResultEvent, ResultGrid};
+use crate::grid::{Narrowing, ResultEvent, ResultGrid};
 use crate::motion::{Held, Refresh, draw_again, soon};
 use crate::shell::filters::{FilterBar, FilterEvent};
 use crate::shell::run_bar::save_button;
@@ -238,6 +238,8 @@ pub(super) struct TableView {
     shown: Sub,
     /// Values inside its JSON columns that Data shows as columns too.
     members: Vec<Member>,
+    /// The order asked for Data's rows; the table's own when `None`.
+    order: Option<Order>,
     /// Meaning: what is known about the table, once the window has it.
     meaning: Option<(Entity<TableMeaning>, Subscription)>,
     profile: Profiled,
@@ -494,34 +496,9 @@ impl TableView {
                     }
                 }
             });
-        let grid_events = cx.subscribe_in(
-            &grid,
-            window,
-            |view, _, event: &ResultEvent, window, cx| match event {
-                // A read by key that came back whole says exactly how many
-                // rows the filters let through; none at all may need
-                // explaining.
-                ResultEvent::Finished {
-                    rows: Some(rows),
-                    paged: true,
-                    error: None,
-                    ..
-                } => {
-                    let rows = *rows;
-                    view.filters.update(cx, |bar, cx| bar.counted(rows, cx));
-                    if rows == 0 {
-                        view.found_nothing(cx);
-                    }
-                }
-                ResultEvent::CannotEdit {
-                    column,
-                    why,
-                    anchor,
-                } => view.explain_refusal(*column, *why, *anchor, cx),
-                ResultEvent::Review => view.open_review(window, cx),
-                _ => {}
-            },
-        );
+        let grid_events = cx.subscribe_in(&grid, window, |view, _, event, window, cx| {
+            view.heard(event, window, cx);
+        });
         Self {
             focus: cx.focus_handle(),
             // The view's own copies, for its header and its reads.
@@ -530,6 +507,7 @@ impl TableView {
             read: Read::Missing,
             shown: opens_on(cx),
             members: Vec::new(),
+            order: None,
             meaning: None,
             profile: Profiled::NotRead,
             can,
@@ -570,6 +548,43 @@ impl TableView {
             scroll: ScrollHandle::new(),
             _uses: cx.observe(&uses, |_, _, cx| cx.notify()),
             uses,
+        }
+    }
+
+    /// What the rows say was done to them.
+    fn heard(&mut self, event: &ResultEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            // A read by key that came back whole says exactly how many
+            // rows the filters let through; none at all may need
+            // explaining.
+            ResultEvent::Finished {
+                rows: Some(rows),
+                paged: true,
+                error: None,
+                ..
+            } => {
+                let rows = *rows;
+                self.filters.update(cx, |bar, cx| bar.counted(rows, cx));
+                if rows == 0 {
+                    self.found_nothing(cx);
+                }
+            }
+            ResultEvent::CannotEdit {
+                column,
+                why,
+                anchor,
+            } => self.explain_refusal(*column, *why, *anchor, cx),
+            ResultEvent::Review => self.open_review(window, cx),
+            ResultEvent::Order(order) => {
+                // The view's own copy: a refresh asks for it again.
+                self.order.clone_from(order);
+                cx.emit(TableEvent::Filtered);
+            }
+            ResultEvent::Kept => {
+                self.order = self.grid.read(cx).order().cloned();
+            }
+            ResultEvent::Narrow(to) => self.narrow_to(to, window, cx),
+            _ => {}
         }
     }
 
@@ -735,6 +750,12 @@ impl TableView {
         // One whose column is gone since is left out.
         let columns = &table.details().columns;
         let is_here = |member: &Member| columns.iter().any(|c| *c.name == *member.column);
+        // The read's own copy: the next one asks for the same.
+        let order = self.order.as_ref().filter(|order| {
+            let own = columns.iter().any(|c| *c.name == *order.column);
+            own || self.members.iter().any(|m| m.name == order.column)
+        });
+        let order = order.cloned();
         let bar = self.filters.read(cx);
         let estimate = bar
             .estimate()
@@ -748,14 +769,54 @@ impl TableView {
                 .filter(|m| is_here(m))
                 .cloned()
                 .collect(),
+            order,
             ..source
         };
+        // The same rows in another order: from the top, the same columns.
+        let grid = self.grid.read(cx);
+        let top = (grid.order() != source.order.as_ref())
+            .then(|| grid.top())
+            .flatten();
         self.read_at = jiff::Zoned::now()
             .strftime("Read at %H:%M")
             .to_string()
             .into();
-        self.grid
-            .update(cx, |grid, cx| grid.browse(connection, source, estimate, cx));
+        self.grid.update(cx, |grid, cx| {
+            grid.browse(connection, source, estimate, cx);
+            if top.is_some() {
+                grid.go_back_to(top);
+            }
+        });
+    }
+
+    /// Filters Data by what a cell or a heading was asked for.
+    fn narrow_to(&mut self, to: &Narrowing, window: &mut Window, cx: &mut Context<Self>) {
+        let (column, test) = match to {
+            Narrowing::By(column) => {
+                let bar = self.filters.read(cx);
+                let within = self.member(column).map(|(member, _)| &*member.column);
+                let named = within.unwrap_or(column);
+                let at = bar.columns().iter().position(|(name, _)| **name == *named);
+                self.filters
+                    .update(cx, |bar, cx| bar.open(None, at, window, cx));
+                return;
+            }
+            // The filter's own copies of the value.
+            Narrowing::To(column, Some(value)) => (column, Test::Equals(value.clone())),
+            Narrowing::To(column, None) => (column, Test::IsNull),
+            Narrowing::Without(column, Some(value)) => (column, Test::NotEquals(value.clone())),
+            Narrowing::Without(column, None) => (column, Test::IsNotNull),
+        };
+        let columns = self.filters.read(cx).columns();
+        let type_name = columns.iter().find(|(name, _)| name == column);
+        let filter = Filter {
+            type_name: type_name.map_or_else(Box::default, |(_, type_name)| type_name.clone()),
+            column: column.clone(),
+            test,
+        };
+        if !self.filters.read(cx).filters().contains(&filter) {
+            self.add_filters(vec![filter], cx);
+        }
     }
 
     /// Data as it is filtered now, for a question of the same rows.

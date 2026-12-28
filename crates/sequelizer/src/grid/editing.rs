@@ -144,7 +144,7 @@ impl ResultGrid {
             let at = At { row: 2, column: 2 };
             let bounds = layout.cell_bounds(at, rows.scroll);
             rows.selection = Some(super::selection::Selection::at(at));
-            self.menu = Some(bounds.center());
+            self.menu = Some(super::menu::Menu::on_cells(bounds.center()));
             cx.notify();
         }
         let Some(asked) = self.dev_edits.as_deref() else {

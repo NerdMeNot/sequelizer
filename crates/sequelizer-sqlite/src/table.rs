@@ -212,6 +212,10 @@ fn page_sql(
         .iter()
         .map(|column| format!("{}{way}", name(&column.name)))
         .collect();
+    let asked = query
+        .order
+        .map(|asked| asked.written(shown_as(query, &asked.column)));
+    let order: Vec<String> = asked.into_iter().chain(order).collect();
     Ok(format!(
         "SELECT {} FROM {}{tests} ORDER BY {} LIMIT {} OFFSET {}",
         shown.join(", "),

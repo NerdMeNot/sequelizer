@@ -41,6 +41,30 @@ pub struct TableQuery<'a> {
     pub columns: Option<&'a [Box<str>]>,
     /// Values inside its JSON columns, read as columns after its own.
     pub members: &'a [Member],
+    /// The order the person asked for; the key's own when `None`. Rows in
+    /// another order than their key's can't be read after a key: their
+    /// pages are found by skipping alone.
+    pub order: Option<&'a Order>,
+}
+
+/// Rows in the order of one column, and of their key where it is the same.
+/// Where NULL goes is the engine's own way, which an index has them in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Order {
+    /// One of the table's columns, or a member.
+    pub column: Box<str>,
+    pub descending: bool,
+}
+
+impl Order {
+    /// `value`, the column as SQL, as an `ORDER BY` has it.
+    #[must_use]
+    pub fn written(&self, mut value: String) -> String {
+        if self.descending {
+            value.push_str(" DESC");
+        }
+        value
+    }
 }
 
 impl<'a> TableQuery<'a> {

@@ -1768,6 +1768,17 @@ fn environments_of_one_database_share_it_and_an_emptied_database_is_forgotten() 
     assert!(!store.rename_group(orders, "  ").unwrap());
     assert!(store.groups().unwrap().iter().any(|g| &*g.name == "Orders"));
 
+    // Another's name is refused, however it is written.
+    assert!(!store.rename_group(orders, "BILLING").unwrap());
+
+    // One added to the wrong connection is moved, and not asked about.
+    store.move_between(staging, Joining::Group(alone)).unwrap();
+    let all = store.connections().unwrap();
+    let moved = all.iter().find(|c| c.id == staging).unwrap();
+    assert_eq!(moved.group.id, alone);
+    assert!(moved.title().starts_with("billing · staging"));
+    store.move_between(staging, Joining::Group(orders)).unwrap();
+
     for id in [prod, staging, replica] {
         store.forget_connection(id).unwrap();
     }

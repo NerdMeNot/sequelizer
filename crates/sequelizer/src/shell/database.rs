@@ -251,7 +251,12 @@ impl DatabaseView {
                         .flex()
                         .gap(px(S1))
                         .items_baseline()
-                        .child(div().semibold().child(saved.environment.name.to_string()))
+                        .child(
+                            div()
+                                .semibold()
+                                .truncate()
+                                .child(saved.environment.name.to_string()),
+                        )
                         .when(saved.replica, |d| {
                             d.child(
                                 div()
@@ -262,27 +267,21 @@ impl DatabaseView {
                         }),
                 )
                 .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .child(div().truncate().child(saved.name.to_string()))
-                        .child(
-                            div()
-                                .small()
-                                .mono()
-                                .truncate()
-                                .text_color(rgb(palette.muted))
-                                .child({
-                                    let place = windows::place_of(saved);
-                                    if saved.host.is_empty() {
-                                        place
-                                    } else {
-                                        format!("{place}/{}", saved.database)
-                                    }
-                                }),
-                        ),
+                    div().flex_1().min_w_0().flex().flex_col().child(
+                        div()
+                            .small()
+                            .mono()
+                            .truncate()
+                            .text_color(rgb(palette.muted))
+                            .child({
+                                let place = windows::place_of(saved);
+                                if saved.host.is_empty() {
+                                    place
+                                } else {
+                                    format!("{place}/{}", saved.database)
+                                }
+                            }),
+                    ),
                 )
                 .child(
                     div()

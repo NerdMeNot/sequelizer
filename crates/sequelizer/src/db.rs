@@ -3187,6 +3187,7 @@ mod tests {
                 name: "orders".into(),
             },
             replica: false,
+            apart: None,
             password,
             lake: None,
             keys: None,

@@ -86,10 +86,7 @@ impl Shell {
     /// What the window holds: the database's name, its environment, and
     /// the server's own name for it where that says something more.
     pub(super) fn place(&self, window: &Window, palette: &Palette, cx: &Context<Self>) -> Div {
-        let name = self.saved.as_ref().map_or_else(
-            || self.label(),
-            |saved| SharedString::from(saved.group.name.to_string()),
-        );
+        let name = self.connection_name();
         // On another database of the same server than the one saved.
         let elsewhere = self.link.connection().and_then(|connection| {
             let here = connection.database();

@@ -31,6 +31,7 @@ mod form_view;
 mod guess;
 mod jump;
 mod lake;
+mod named;
 mod save_as;
 mod saved;
 mod steps;
@@ -298,6 +299,7 @@ impl Connections {
                     id: group.id,
                     // The form keeps its own list while it is open.
                     name: group.name.clone(),
+                    alone: members().count() == 1,
                     detail: format!("{environments}{tables}").into(),
                 }
             })
@@ -610,7 +612,7 @@ impl Connections {
             .caption()
             .medium()
             .text_color(rgb(palette.muted))
-            .child(div().flex_1().child("Databases"))
+            .child(div().flex_1().child("Connections"))
             .child(div().tabular().child(count.to_string()));
         div()
             .w(px(LIST))

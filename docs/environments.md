@@ -1,7 +1,11 @@
 # Environments
 
 The same database often exists more than once: local, staging, production. Add each as an environment of one
-database, and what you know about it (questions, dashboards, what columns mean) is shared between them.
+connection, and what you know about it (questions, dashboards, what columns mean) is shared between them.
+
+- **Add environment**, on the connection's page, asks where the next one is. Only the connection has a name.
+- The pencil beside that name changes it, for all its environments.
+- **Move…** takes an environment to another connection, or makes it one of its own, if it was added to the wrong one.
 
 ## Moving between them
 

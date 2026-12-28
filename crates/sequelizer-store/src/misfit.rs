@@ -114,6 +114,22 @@ impl Store {
         )
     }
 
+    /// Moves `connection` to another database, as the person said: whether
+    /// it belongs there isn't asked again, nor whether it belongs with the
+    /// one it leaves for a database of its own.
+    pub fn move_between(&mut self, connection: i64, joining: Joining<'_>) -> Result<()> {
+        let before = self
+            .connections()?
+            .into_iter()
+            .find(|c| c.id == connection)
+            .ok_or_else(|| Error::Unreadable(format!("no saved connection {connection}").into()))?;
+        let now = self.move_to_group(connection, joining, false)?;
+        match joining {
+            Joining::Group(_) => self.insist(connection, now),
+            Joining::New(_) => self.keep_apart(connection, before.group.id),
+        }
+    }
+
     /// Makes `connection` a database of its own, called as it is on its
     /// server, and never suggests the one it leaves.
     pub fn separate(&mut self, connection: i64) -> Result<SavedConnection> {

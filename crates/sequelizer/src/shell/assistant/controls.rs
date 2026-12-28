@@ -351,13 +351,13 @@ impl Controls {
         let what = match change {
             Change::Running(to) => format!(
                 "-- The AI's queries on {}: {} → {}",
-                saved.name,
+                saved.title(),
                 running_name(kept.running()),
                 running_name(to)
             ),
             Change::Sends(to) => format!(
                 "-- What the AI is sent about {}: {} → {}",
-                saved.name,
+                saved.title(),
                 sends_name(kept.ai.privacy),
                 sends_name(to)
             ),

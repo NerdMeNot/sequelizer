@@ -30,7 +30,8 @@
 <main>
 <section class="white"><div class="w read"><aside><h2>On this page</h2><ul><li><a href="#moving-between-them">Moving between them</a></li><li><a href="#protected-ones">Protected ones</a></li></ul></aside>
 <article class="prose">
-<p>The same database often exists more than once: local, staging, production. Add each as an environment of one database, and what you know about it (questions, dashboards, what columns mean) is shared between them.</p>
+<p>The same database often exists more than once: local, staging, production. Add each as an environment of one connection, and what you know about it (questions, dashboards, what columns mean) is shared between them.</p>
+<ul><li><b>Add environment</b>, on the connection’s page, asks where the next one is. Only the connection has a name.</li><li>The pencil beside that name changes it, for all its environments.</li><li><b>Move…</b> takes an environment to another connection, or makes it one of its own, if it was added to the wrong one.</li></ul>
 <h2 id="moving-between-them">Moving between them</h2>
 <ul><li>The name in the title bar switches between them.</li><li><span class="combo"><kbd>⌃</kbd><kbd>⌘</kbd><kbd>↓</kbd></span> takes the SQL you are writing to the next environment. It isn’t run until you say so.</li><li><b>Compare with…</b> in <span class="combo"><kbd>⌘</kbd><kbd>K</kbd></span> shows a table or a query here beside another environment.</li></ul>
 <h2 id="protected-ones">Protected ones</h2>

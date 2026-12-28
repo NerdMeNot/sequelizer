@@ -273,7 +273,7 @@ fn words(found: &Suggestion, saved: &SavedConnection, palette: &Palette) -> Div 
                 .text_color(rgb(palette.muted))
                 .child(SharedString::from(format!(
                     "Added, {} shares {}'s knowledge, saved SQL and history. Its login, safety and AI settings stay its own.",
-                    saved.name, found.group.name
+                    saved.group.name, found.group.name
                 ))),
         )
         .when(found.likeness.shared < found.likeness.total, |d| {

@@ -490,10 +490,11 @@ fn place(id: i64, name: &str, environment: &str) -> Place {
             server_version: None,
             last_used_at: None,
             group: Group {
-                id: 1,
-                name: "orders".into(),
+                id,
+                name: name.into(),
             },
             replica: false,
+            apart: None,
             password: PasswordFrom::System,
             lake: None,
             keys: None,

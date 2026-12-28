@@ -81,8 +81,18 @@ pub fn on_this_mac(host: &str) -> bool {
     matches!(host, "localhost" | "127.0.0.1" | "::1" | "[::1]") || address::is_socket(host)
 }
 
-/// The name a connection is saved under when none is typed: its
-/// database, and the host when that isn't this Mac.
+/// What a new connection is called until the person says: after its
+/// database, and its host too where another in `taken` has that name.
+pub fn new_name(database: &str, host: &str, taken: &[Box<str>]) -> String {
+    if taken.iter().any(|t| t.eq_ignore_ascii_case(database)) {
+        free_name(default_name(database, host), taken)
+    } else {
+        database.to_owned()
+    }
+}
+
+/// What a saved connection's history and catalog are kept under, never
+/// shown: its database, and the host when that isn't this Mac.
 pub fn default_name(database: &str, host: &str) -> String {
     if database.is_empty() || host.is_empty() || on_this_mac(host) {
         database.to_owned()
@@ -552,6 +562,12 @@ mod tests {
     #[test]
     fn a_default_name_never_repeats_a_saved_one() {
         let taken: Vec<Box<str>> = vec!["postgres".into(), "postgres 2".into()];
+        assert_eq!(new_name("orders", "db.example.com", &taken), "orders");
+        assert_eq!(
+            new_name("postgres", "db.example.com", &taken),
+            "postgres on db.example.com"
+        );
+        assert_eq!(new_name("postgres", "localhost", &taken), "postgres 3");
         assert_eq!(free_name("orders".to_owned(), &taken), "orders");
         assert_eq!(free_name("postgres".to_owned(), &taken), "postgres 3");
         assert_eq!(free_name("postgres".to_owned(), &[]), "postgres");

@@ -1041,6 +1041,7 @@ impl Shell {
                         environment: now.environment,
                         group: now.group,
                         ai_access: now.ai_access,
+                        apart: now.apart,
                         // The rest of the window's own.
                         ..own.clone()
                     };
@@ -1134,8 +1135,7 @@ impl Shell {
     /// The connection's name, which a protected environment waits for
     /// before anything is written to it.
     fn typed_name(&self) -> Option<SharedString> {
-        self.protected()
-            .then(|| SharedString::from(self.label().to_string()))
+        self.protected().then(|| self.connection_name())
     }
 
     /// Whether Work (the list and the tabs) is out of view.
@@ -1202,8 +1202,20 @@ impl Shell {
         self.link.connection().filter(|c| !c.has_ended())
     }
 
-    /// What the window calls this workspace: its connection's name.
+    /// The connection's own name, whichever its environment.
+    pub(super) fn connection_name(&self) -> SharedString {
+        self.saved.as_ref().map_or_else(
+            || self.label(),
+            |saved| SharedString::from(saved.group.name.to_string()),
+        )
+    }
+
+    /// What the window calls this workspace, to read: its database and
+    /// environment. (What its work is kept under is `Link::scope`'s.)
     pub fn label(&self) -> SharedString {
+        if let Some(saved) = &self.saved {
+            return saved.title().into();
+        }
         match &self.link {
             Link::Connecting { label, .. }
             | Link::Offline { label, .. }

@@ -135,7 +135,7 @@ impl Settings {
             .child(Self::back(palette, Page::General, cx))
             .child(title(
                 palette,
-                format!("{} on {}", conn.saved.name, conn.saved.environment.name),
+                conn.saved.title(),
                 "What the AI may do here, and what it is sent.",
             ))
             .child(self.goes_card(conn, palette, cx))
@@ -338,19 +338,19 @@ impl Settings {
         let what = match &change {
             Change::Access(level) => format!(
                 "-- AI access on {}: {} → {}",
-                conn.saved.name,
+                conn.saved.title(),
                 level_name(conn.saved.ai_access),
                 level_name(*level)
             ),
             Change::Privacy(privacy) => format!(
                 "-- AI privacy on {}: {} → {}",
-                conn.saved.name,
+                conn.saved.title(),
                 privacy_words(conn.ai.privacy),
                 privacy_words(*privacy)
             ),
             Change::Scope(scope) => format!(
                 "-- What the AI may read on {}: {} → {}",
-                conn.saved.name,
+                conn.saved.title(),
                 conn.ai.scope.words(),
                 scope.words()
             ),
@@ -504,7 +504,7 @@ struct RaiseWords {
 
 /// The question, what changes and what never happens, for `change`.
 fn raise_words(conn: &Conn, change: &Change) -> RaiseWords {
-    let name = &conn.saved.name;
+    let name = conn.saved.title();
     let database = &conn.saved.database;
     let limits = Limits::default();
     let (question, today, changes, never, allow, keep) = match change {
@@ -601,7 +601,7 @@ fn raise_words(conn: &Conn, change: &Change) -> RaiseWords {
 /// What the raise card says for letting the AI read more: `scope`.
 fn scope_words(conn: &Conn, scope: &AiScope) -> RaiseWords {
     RaiseWords {
-        question: format!("Let the AI read more of {}?", conn.saved.name),
+        question: format!("Let the AI read more of {}?", conn.saved.title()),
         today: format!(
             "Today it may read {}. This lets it read {}.",
             conn.ai.scope.words(),
@@ -645,7 +645,7 @@ fn scope_editor(conn: &Conn, scoping: &Scoping, palette: &Palette, cx: &Context<
             div()
                 .small()
                 .semibold()
-                .child(format!("What the AI may read on {}", conn.saved.name)),
+                .child(format!("What the AI may read on {}", conn.saved.title())),
         )
         .child(note(
             palette,

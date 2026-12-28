@@ -512,7 +512,7 @@ impl Settings {
             .connections
             .iter()
             .filter(|c| c.saved.environment.id == environment.id)
-            .map(|c| SharedString::from(format!("· {}", c.saved.name)))
+            .map(|c| SharedString::from(format!("· {}", c.saved.title())))
             .collect();
         div().pt(px(S4)).child(
             card(palette)

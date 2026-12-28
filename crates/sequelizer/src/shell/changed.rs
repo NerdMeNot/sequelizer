@@ -645,10 +645,11 @@ impl Shell {
         let Some(connection) = self.link.connection() else {
             return;
         };
-        let label = self.label();
-        self.explorer
-            .update(cx, |explorer, cx| explorer.load(connection, &label, cx));
-        Self::load_catalog(connection, &label, cx);
+        let kept_under = self.link.scope().connection;
+        self.explorer.update(cx, |explorer, cx| {
+            explorer.load(connection, kept_under, cx);
+        });
+        Self::load_catalog(connection, kept_under, cx);
     }
 
     /// The person came back to the window: one row says whether the

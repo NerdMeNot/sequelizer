@@ -297,6 +297,9 @@ pub struct TlsFiles {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SavedConnection {
     pub id: i64,
+    /// What its history, saved SQL and catalog are kept under: made up
+    /// when it is first saved, and never shown. [`SavedConnection::title`]
+    /// is what people read.
     pub name: Box<str>,
     pub engine: Engine,
     pub host: Box<str>,
@@ -311,6 +314,8 @@ pub struct SavedConnection {
     pub group: Group,
     /// A read replica of another connection in its database.
     pub replica: bool,
+    /// What tells it from another of its database in the same environment.
+    pub apart: Option<Box<str>>,
     pub password: PasswordFrom,
     /// The server's version when it was last opened, as it reported it.
     pub server_version: Option<Box<str>>,
@@ -325,6 +330,23 @@ pub struct SavedConnection {
 }
 
 impl SavedConnection {
+    /// Which of its database's environments it is: "staging", "staging
+    /// replica", or "staging (10.0.0.4)" where there is another.
+    #[must_use]
+    pub fn place(&self) -> String {
+        let replica = if self.replica { " replica" } else { "" };
+        match &self.apart {
+            Some(apart) => format!("{}{replica} ({apart})", self.environment.name),
+            None => format!("{}{replica}", self.environment.name),
+        }
+    }
+
+    /// What people call it: "orders · staging".
+    #[must_use]
+    pub fn title(&self) -> String {
+        format!("{} · {}", self.group.name, self.place())
+    }
+
     /// The file it is opened from: the database's own, or a lake's catalog.
     #[must_use]
     pub fn path(&self) -> Option<&str> {
@@ -701,6 +723,10 @@ impl Store {
 
     /// Every saved connection, the most recently used first.
     pub fn connections(&self) -> Result<Vec<SavedConnection>> {
+        self.read_connections().map(group::told_apart)
+    }
+
+    fn read_connections(&self) -> Result<Vec<SavedConnection>> {
         let mut lakes = lake::all(&self.db)?;
         let mut keys = lake::all_keys(&self.db)?;
         let mut statement = self.db.prepare(
@@ -790,6 +816,7 @@ impl Store {
                     name: group_name.into(),
                 },
                 replica,
+                apart: None,
                 password: PasswordFrom::from_key(&password)
                     .ok_or_else(|| unreadable("password source", &password))?,
                 lake: lakes.remove(&id),

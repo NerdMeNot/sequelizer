@@ -61,6 +61,22 @@ enum State {
     Problem(SharedString),
 }
 
+/// What the card is asking, one thing at a time.
+pub(super) enum Asking {
+    Nothing,
+    /// Whether to forget it.
+    Forget,
+    /// Which connection its environment moves to.
+    Where,
+    /// What the connection is to be called.
+    Name {
+        field: Entity<TextField>,
+        /// Why the last one typed wasn't kept.
+        problem: Option<SharedString>,
+        _events: Subscription,
+    },
+}
+
 struct Steps {
     check: Entity<Check>,
     _events: Subscription,
@@ -89,8 +105,8 @@ pub(super) struct Card {
     then: Then,
     /// Keep the password typed, once the server accepts it.
     remember: bool,
-    /// Forget was pressed: asked about in place.
-    forgetting: bool,
+    /// What was pressed that asks something more, in place.
+    pub(super) asking: Asking,
     here: Here,
     /// Its address was copied: the button says so until another is shown.
     copied: bool,
@@ -104,7 +120,7 @@ impl Card {
             wanted: None,
             then: Then::AsLeft,
             remember: false,
-            forgetting: false,
+            asking: Asking::Nothing,
             here: Here {
                 recent: Vec::new(),
                 work: false,
@@ -121,7 +137,7 @@ impl Card {
         self.wanted = None;
         self.then = Then::AsLeft;
         self.remember = false;
-        self.forgetting = false;
+        self.asking = Asking::Nothing;
         self.here = Here::default();
         self.copied = false;
         self.state = State::Idle;
@@ -142,6 +158,11 @@ impl Card {
     /// Whether it says why the last try failed.
     pub(super) const fn stopped(&self) -> bool {
         matches!(self.state, State::Failed { .. } | State::Problem(_))
+    }
+
+    /// Something asked of it went wrong, and `why`.
+    pub(super) fn wrong(&mut self, why: SharedString) {
+        self.state = State::Problem(why);
     }
 
     /// Its window shows `then` once it opens.
@@ -183,7 +204,7 @@ fn kept(saved: &SavedConnection) -> ConnectionSettings<'_> {
 
 /// What forgetting `saved` takes with it.
 fn forgets(saved: &SavedConnection, is_last: bool) -> String {
-    let (name, secret) = (&saved.name, secret_name(saved.engine).to_lowercase());
+    let (name, secret) = (saved.title(), secret_name(saved.engine).to_lowercase());
     let more = if is_last {
         " So do the questions, dashboards and notes kept for this database: \
          they can\u{2019}t be opened without it."
@@ -361,7 +382,7 @@ impl Connections {
                 _ => Ok(()),
             };
             page.update(cx, |page, cx| {
-                page.card.forgetting = false;
+                page.card.asking = Asking::Nothing;
                 let problem: Option<SharedString> = match (password, removed) {
                     (Ok(()), Some(Ok(_))) => None,
                     (Err(error), _) => Some(format!("Its saved password stays: {error}").into()),
@@ -451,7 +472,7 @@ impl Connections {
         let offline = (!open && failed && wanted.is_none() && self.card.here.work)
             .then(|| Self::without_connecting(palette, cx));
         column
-            .child(self.head(saved, palette))
+            .child(self.head(saved, palette, cx))
             .child(self.tiles(saved, palette, cx))
             .child(self.address(saved, open, palette, cx))
             .children(password)
@@ -464,7 +485,7 @@ impl Connections {
     }
 
     /// The database: its mark and name, and what is known of it.
-    fn head(&self, saved: &SavedConnection, palette: &Palette) -> Div {
+    fn head(&self, saved: &SavedConnection, palette: &Palette, cx: &Context<Self>) -> Div {
         let all = self.saved.as_deref().unwrap_or_default();
         let members = || all.iter().filter(|s| s.group.id == saved.group.id);
         let tables = members()
@@ -490,12 +511,7 @@ impl Connections {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .child(
-                        div()
-                            .heading()
-                            .truncate()
-                            .child(SharedString::from(saved.group.name.to_string())),
-                    )
+                    .child(self.name(saved, palette, cx))
                     .child(
                         div()
                             .small()
@@ -519,11 +535,6 @@ impl Connections {
             let id = member.id;
             let on = id == saved.id;
             let open = self.open.contains(&id);
-            let name = if member.replica {
-                format!("{} replica", member.environment.name)
-            } else {
-                member.environment.name.to_string()
-            };
             let when = if open {
                 "Open now".to_owned()
             } else {
@@ -541,7 +552,7 @@ impl Connections {
                         .items_center()
                         .gap(px(TIGHT))
                         .child(dot(palette.hue(member.environment.hue), 8.))
-                        .child(div().min_w_0().medium().truncate().child(name)),
+                        .child(div().min_w_0().medium().truncate().child(member.place())),
                 )
                 .child(
                     div()
@@ -824,7 +835,7 @@ impl Connections {
     }
 
     /// Whether `saved` is the only way left to its database.
-    fn is_last_of(&self, saved: &SavedConnection) -> bool {
+    pub(super) fn is_last_of(&self, saved: &SavedConnection) -> bool {
         let mut all = self.saved.iter().flatten();
         !all.any(|other| other.id != saved.id && other.group.id == saved.group.id)
     }
@@ -846,7 +857,10 @@ impl Connections {
             .pt(px(S3))
             .border_t_1()
             .border_color(rgb(palette.line));
-        if self.card.forgetting {
+        if matches!(self.card.asking, Asking::Where) {
+            return self.moving(saved, palette, cx);
+        }
+        if matches!(self.card.asking, Asking::Forget) {
             return line
                 .child(
                     div()
@@ -858,8 +872,7 @@ impl Connections {
                     Button::new("keep-saved", "Keep it")
                         .render(palette)
                         .on_click(cx.listener(|page, _, _, cx| {
-                            page.card.forgetting = false;
-                            cx.notify();
+                            page.ask_nothing(cx);
                         })),
                 )
                 .child(
@@ -883,6 +896,15 @@ impl Connections {
                 .render(palette)
                 .on_click(cx.listener(|page, _, window, cx| page.duplicate_shown(window, cx))),
         )
+        .children(self.can_move(saved).then(|| {
+            Button::new("move-saved", "Move…")
+                .render(palette)
+                .tooltip(tip("To another connection", None))
+                .on_click(cx.listener(|page, _, _, cx| {
+                    page.card.asking = Asking::Where;
+                    cx.notify();
+                }))
+        }))
         .child(div().flex_1())
         // Only with its window closed: an open one still uses it.
         .when(!open, |d| {
@@ -892,7 +914,7 @@ impl Connections {
                     .render(palette)
                     .text_color(rgb(palette.danger))
                     .on_click(cx.listener(|page, _, _, cx| {
-                        page.card.forgetting = true;
+                        page.card.asking = Asking::Forget;
                         cx.notify();
                     })),
             )
@@ -902,8 +924,8 @@ impl Connections {
         })
     }
 
-    /// A copy of the one shown, on the form: another environment of its
-    /// database, or a connection like it.
+    /// A copy of the one shown, on the form: a connection of its own like
+    /// it.
     fn duplicate_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // The form edits its own copy.
         let Some(original) = self.selected_connection().cloned() else {
@@ -920,7 +942,9 @@ impl Connections {
         let Some(original) = self.selected_connection().cloned() else {
             return;
         };
-        let group = original.group.id;
+        // Copied: the original moves into the form.
+        let database = original.group.clone();
+        let group = database.id;
         let used = |id: i64| {
             self.saved
                 .iter()
@@ -928,8 +952,6 @@ impl Connections {
                 .any(|s| s.group.id == group && s.environment.id == id)
         };
         let next = self.environments.iter().map(|e| e.id).find(|id| !used(*id));
-        // Copied: the original moves into the form.
-        let database = original.group.name.clone();
         self.open_form(Some(original), true, window, cx, |form, cx| {
             form.make_environment(next, &database, cx);
         });

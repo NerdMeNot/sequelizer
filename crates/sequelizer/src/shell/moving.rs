@@ -569,7 +569,7 @@ impl Shell {
                     .items_center()
                     .gap(px(S2))
                     .child(dot(hue, 8.))
-                    .child(div().body().semibold().child(self.label()))
+                    .child(div().body().semibold().child(self.connection_name()))
                     .children(environment.map(|e| badge(e.name.to_string(), hue)))
                     .child(div().flex_1())
                     .child(

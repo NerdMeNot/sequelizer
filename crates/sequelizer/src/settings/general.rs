@@ -357,7 +357,10 @@ fn connection_row(conn: &Conn, palette: &Palette, cx: &Context<Settings>) -> imp
             cell(170.)
                 .medium()
                 .truncate()
-                .child(conn.saved.name.to_string()),
+                .child(match &conn.saved.apart {
+                    Some(apart) => format!("{} ({apart})", conn.saved.group.name),
+                    None => conn.saved.group.name.to_string(),
+                }),
         )
         .child(environment_cell(palette, &conn.saved.environment))
         .child(

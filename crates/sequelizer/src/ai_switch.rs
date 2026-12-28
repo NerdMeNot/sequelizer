@@ -211,7 +211,7 @@ fn keep(store: &mut Store, change: &Change) -> Result<(), sequelizer_store::Erro
             store.set_ai_in_app(*on, &audit("", "", &what, None))
         }
         Change::Connection { saved, on } => {
-            let what = format!("-- AI on {}: {}", saved.name, word(*on));
+            let what = format!("-- AI on {}: {}", saved.title(), word(*on));
             let note = audit(&saved.name, &saved.database, &what, Some(&saved.user));
             store.set_ai_on_connection(saved.id, saved.environment.protection, *on, &note)
         }

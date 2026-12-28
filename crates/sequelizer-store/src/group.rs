@@ -6,7 +6,7 @@
 use rusqlite::{Transaction, params};
 use sequelizer_context::{Catalog, Likeness, Name, Table, likeness};
 
-use crate::{Environment, Error, Result, Scope, Store};
+use crate::{Environment, Error, Result, SavedConnection, Scope, Store};
 
 /// A database, as the person named it: "orders".
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,6 +57,42 @@ pub enum Joining<'a> {
     Group(i64),
 }
 
+/// Says of each that shares its database's environment with another what
+/// is its own: its host, else its database, else its login.
+pub(crate) fn told_apart(all: Vec<SavedConnection>) -> Vec<SavedConnection> {
+    let apart: Vec<Option<Box<str>>> = all
+        .iter()
+        .map(|own| {
+            let twins: Vec<&SavedConnection> = all
+                .iter()
+                .filter(|c| {
+                    c.id != own.id
+                        && (c.group.id, c.environment.id, c.replica)
+                            == (own.group.id, own.environment.id, own.replica)
+                })
+                .collect();
+            if twins.is_empty() {
+                return None;
+            }
+            let says: [fn(&SavedConnection) -> &str; 4] = [
+                |c| &c.host,
+                |c| c.path().unwrap_or_default(),
+                |c| &c.database,
+                |c| &c.user,
+            ];
+            let told = says
+                .into_iter()
+                .find(|say| !say(own).is_empty() && twins.iter().all(|c| say(c) != say(own)))
+                .map_or(&*own.name, |say| say(own));
+            Some(told.into())
+        })
+        .collect();
+    all.into_iter()
+        .zip(apart)
+        .map(|(own, apart)| SavedConnection { apart, ..own })
+        .collect()
+}
+
 impl Store {
     /// Every database, by name.
     pub fn groups(&self) -> Result<Vec<Group>> {
@@ -72,14 +108,15 @@ impl Store {
         rows.map(|row| row.map_err(Error::from)).collect()
     }
 
-    /// Renames database `id`. A blank name is refused.
+    /// Renames database `id`. A blank name, or another one's, is refused.
     pub fn rename_group(&self, id: i64, name: &str) -> Result<bool> {
         let name = name.trim();
         if name.is_empty() {
             return Ok(false);
         }
         let changed = self.db.execute(
-            "UPDATE database_group SET name = ?2 WHERE id = ?1",
+            "UPDATE database_group SET name = ?2 WHERE id = ?1 AND NOT EXISTS
+             (SELECT 1 FROM database_group WHERE id <> ?1 AND name = ?2 COLLATE NOCASE)",
             params![id, name],
         )?;
         Ok(changed > 0)

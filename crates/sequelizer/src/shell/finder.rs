@@ -933,7 +933,7 @@ impl Finder {
                     (false, true) => "Shows its window",
                     (false, false) => "Opens its window",
                 };
-                let name = format!("{} on {}", saved.name, saved.environment.name);
+                let name = saved.title();
                 (Icon::Database, name, does.into())
             }
             Line::Elsewhere(at) => {
@@ -1252,8 +1252,9 @@ fn place_lines(places: &[Place], query: &str) -> Vec<Line> {
         .iter()
         .enumerate()
         .filter_map(|(at, p)| {
-            let score = search::score(&p.saved.name, query)
-                .or_else(|| search::score(&p.saved.environment.name, query).map(|s| s + 4))?;
+            let score = search::score(&p.saved.group.name, query)
+                .or_else(|| search::score(&p.saved.environment.name, query).map(|s| s + 4))
+                .or_else(|| search::score(&p.saved.host, query).map(|s| s + 8))?;
             Some((score, at))
         })
         .collect();

@@ -1,8 +1,8 @@
-//! Save as, under the form once there is something to save: a name, the
-//! environment and the database it belongs to, each guessed and shown,
-//! each one press to change. The environment's picker finds one of the
-//! person's or adds a new one, asked only how careful to be with it; the
-//! database's says which saved database this is another copy of.
+//! Under the form once there is something to save: the connection (a name
+//! for a new one, or one of those saved) and which of its environments
+//! this is, each guessed and shown, each one press to change. An
+//! environment has no name of its own to give. Its picker finds one of the
+//! person's or adds a new one, asked only how careful to be with it.
 
 use gpui::{
     Anchor, AnyElement, App, Context, Div, IntoElement, ParentElement as _, SharedString, Stateful,
@@ -10,13 +10,13 @@ use gpui::{
 };
 use sequelizer_engine::{Hue, Protection};
 
-use super::form::{Form, Menu};
+use super::form::{Database, Form, Menu};
 use super::form_view::{label, note};
 use super::guess;
 use crate::ai_switch;
 use crate::assets::Icon;
 use crate::theme::Palette;
-use crate::theme::size::{HAIR, ICON_SMALL, RADIUS, RADIUS_SMALL, S1, S2, S3, TIGHT};
+use crate::theme::size::{HAIR, ICON_SMALL, RADIUS, RADIUS_SMALL, S1, S2, S3, S4, TIGHT};
 use crate::theme::ty::Type as _;
 use crate::ui::{Button, Kind, dot, icon, popover_shadow};
 
@@ -26,28 +26,20 @@ fn protected_words(cx: &App) -> &'static str {
     let suggests =
         ai_switch::read(cx).is_some_and(|switches| switches.app && !switches.protected_start_off);
     if suggests {
-        " Protected: changes need the database’s name typed, and the assistant only suggests."
+        " Protected: changes need the connection’s name typed, and the assistant only suggests."
     } else {
-        " Protected: changes need the database’s name typed."
+        " Protected: changes need the connection’s name typed."
     }
 }
 
 impl Form {
+    /// The connection it is an environment of, and which one: a name for
+    /// a new connection, or one of those saved; never a name of its own.
     pub(super) fn save_as(&self, palette: &Palette, cx: &Context<Self>) -> Div {
-        // Another environment of a saved database: which one, and of what,
-        // are settled above the form, so only its name is asked here.
-        if self.heading.is_some() {
-            return div()
-                .flex()
-                .flex_col()
-                .gap(px(S2))
-                .child(label(palette, "Name", None))
-                // An entity handle is a cheap reference.
-                .child(div().w(px(260.)).child(self.name.clone()));
-        }
+        let picked = self.environment.name.to_string();
         let environment = picker(
             "pick-environment",
-            self.environment.name.to_string().into(),
+            picked.into(),
             Some(palette.hue(self.environment.hue)),
             self.menu == Some(Menu::Environment),
             palette,
@@ -55,45 +47,75 @@ impl Form {
         .on_click(cx.listener(|form, _, window, cx| {
             form.toggle_menu(Menu::Environment, window, cx);
         }));
-        let group = self
-            .group
-            .and_then(|id| self.databases.iter().find(|d| d.id == id));
-        let database = picker(
-            "pick-database",
-            group.map_or_else(
-                || "a new database".into(),
-                |group| group.name.to_string().into(),
-            ),
-            None,
-            self.menu == Some(Menu::Database),
-            palette,
-        )
-        .on_click(cx.listener(|form, _, window, cx| {
-            form.toggle_menu(Menu::Database, window, cx);
-        }));
-        let row = div()
+        let open = self.menu == Some(Menu::Database);
+        let database = match self.joined() {
+            Some(group) => Some(picker(
+                "pick-database",
+                group.name.to_string().into(),
+                None,
+                open,
+                palette,
+            )),
+            None => (!self.databases.is_empty()).then(|| {
+                picker(
+                    "pick-database",
+                    "Or one you have".into(),
+                    None,
+                    open,
+                    palette,
+                )
+            }),
+        };
+        let database = database.map(|button| {
+            div()
+                .relative()
+                .child(button.on_click(cx.listener(|form, _, window, cx| {
+                    form.toggle_menu(Menu::Database, window, cx);
+                })))
+                .children(open.then(|| above(self.database_menu(palette, cx))))
+        });
+        let connection = div()
             .flex()
             .items_center()
             .gap(px(S2))
             // An entity handle is a cheap reference.
-            .child(div().w(px(190.)).flex_none().child(self.name.clone()))
-            .child(
-                div().relative().child(environment).children(
-                    (self.menu == Some(Menu::Environment))
-                        .then(|| above(self.environment_menu(palette, cx))),
-                ),
+            .children(
+                self.group
+                    .is_none()
+                    .then(|| div().w(px(200.)).flex_none().child(self.name.clone())),
             )
-            .child(div().text_color(rgb(palette.muted)).child("of"))
-            .child(div().relative().child(database).children(
-                (self.menu == Some(Menu::Database)).then(|| above(self.database_menu(palette, cx))),
-            ));
+            .children(database);
+        let environment = div().relative().child(environment).children(
+            (self.menu == Some(Menu::Environment))
+                .then(|| above(self.environment_menu(palette, cx))),
+        );
+        let part = |name: &'static str, control: Div| {
+            div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(px(TIGHT))
+                .child(label(palette, name, None))
+                .child(control)
+        };
         div()
             .flex()
             .flex_col()
             .gap(px(S2))
-            .child(label(palette, "Save as", None))
-            .child(row)
+            .child(
+                div()
+                    .flex()
+                    .gap(px(S4))
+                    .child(part("Connection", connection))
+                    .child(part("Environment", environment)),
+            )
             .child(note(palette, self.saving_words(cx)))
+    }
+
+    /// The saved connection it is, or becomes, an environment of.
+    fn joined(&self) -> Option<&Database> {
+        let id = self.group?;
+        self.databases.iter().find(|d| d.id == id)
     }
 
     /// Under the environments, when one is added to a saved database:
@@ -104,10 +126,7 @@ impl Form {
         } else {
             ""
         };
-        let group = self
-            .group
-            .and_then(|id| self.databases.iter().find(|d| d.id == id));
-        match group {
+        match self.joined() {
             Some(group) => format!(
                 "Shares what is known about {}, its saved SQL and history.{care}",
                 group.name
@@ -133,16 +152,12 @@ impl Form {
         } else {
             ""
         };
-        let group = self
-            .group
-            .and_then(|id| self.databases.iter().find(|d| d.id == id));
-        let joins = match group {
+        let joins = match self.joined() {
             Some(group) => format!(
-                " Joins {}: they share what is known about it, saved SQL and history.",
+                " {}’s environments share what is known about it, its questions and dashboards.",
                 group.name
             ),
-            None if self.databases.is_empty() => String::new(),
-            None => " A database of its own.".to_owned(),
+            None => String::new(),
         };
         format!("{why}{care}{joins}")
     }
@@ -237,7 +252,7 @@ impl Form {
             ),
             (
                 Protection::Protected,
-                "Real customers. Changes need the database’s name typed.",
+                "Real customers. Changes need the connection’s name typed.",
             ),
         ];
         let choices = kinds.into_iter().enumerate().map(|(at, (kind, detail))| {
@@ -336,7 +351,7 @@ impl Form {
             .child(div().flex().items_center().children(swatches))
     }
 
-    /// Which saved database this is another copy of, or its own.
+    /// Which saved connection it is an environment of, or a new one.
     fn database_menu(&self, palette: &Palette, cx: &Context<Self>) -> Stateful<Div> {
         let choice = |at: usize, group: Option<i64>, name: SharedString, detail: SharedString| {
             let on = self.group == group;
@@ -366,8 +381,8 @@ impl Form {
         let own = choice(
             self.databases.len(),
             None,
-            "Its own database".into(),
-            format!("Start a new one called {}", self.called(cx)).into(),
+            "A new connection".into(),
+            "With a name of its own".into(),
         );
         panel("database-menu", 280., palette, cx)
             .child(
@@ -377,7 +392,7 @@ impl Form {
                     .pb(px(TIGHT))
                     .caption()
                     .text_color(rgb(palette.muted))
-                    .child("Which database is this a copy of?"),
+                    .child("Which connection is it part of?"),
             )
             .child(
                 div()
@@ -386,7 +401,7 @@ impl Form {
                     .flex()
                     .flex_col()
                     .children(saved)
-                    .child(own),
+                    .children((!self.is_alone()).then_some(own)),
             )
     }
 }

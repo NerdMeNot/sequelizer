@@ -24,7 +24,8 @@ use sequelizer_engine::{
     AiAccess, ConnectProblem, Engine, Hue, Protection, Route, SshKey, TlsMode,
 };
 use sequelizer_store::{
-    ConnectionSettings, Environment, Joining, KeptFile, PasswordFrom, SavedConnection, TlsFiles,
+    ConnectionSettings, Environment, Group, Joining, KeptFile, PasswordFrom, SavedConnection,
+    TlsFiles,
 };
 
 use super::cloud::CloudFields;
@@ -72,7 +73,7 @@ pub enum Tab {
     Details,
 }
 
-/// The pickers of Save as.
+/// The pickers under the fields: which environment, of which connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Menu {
     Environment,
@@ -145,11 +146,13 @@ pub(super) enum Row {
     Key,
 }
 
-/// A database already saved, for "which database is this a copy of".
+/// A connection already saved, for "which connection is it part of".
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Database {
     pub id: i64,
     pub name: Box<str>,
+    /// It has one environment.
+    pub alone: bool,
     /// Its environments and how many tables it has, in words.
     pub detail: SharedString,
 }
@@ -184,7 +187,7 @@ pub struct Form {
     /// Said over the form in place of its title: "Add an environment of
     /// orders".
     pub(super) heading: Option<SharedString>,
-    /// The names other saved connections have: a name is used once.
+    /// What other saved connections' work is kept under: each its own.
     pub(super) taken: Vec<Box<str>>,
     /// The saved connection being edited, if any.
     pub(super) editing: Option<SavedConnection>,
@@ -192,6 +195,7 @@ pub struct Form {
     pub(super) url: Entity<TextField>,
     /// Why the URL typed can't be read.
     pub(super) url_problem: Option<SharedString>,
+    /// What a new connection is called; one saved is renamed on its page.
     pub(super) name: Entity<TextField>,
     pub(super) host: Entity<TextField>,
     pub(super) port: Entity<TextField>,
@@ -239,7 +243,7 @@ pub struct Form {
     pub(super) group: Option<i64>,
     /// A read replica of another connection in that database.
     replica: bool,
-    /// The picker open over Save as.
+    /// The picker open under the fields.
     pub(super) menu: Option<Menu>,
     /// Find or add an environment.
     pub(super) env_query: Entity<TextField>,
@@ -278,7 +282,10 @@ pub(super) struct LeftOut {
 struct Typed {
     /// The one picked.
     engine: Engine,
+    /// What its work is kept under.
     name: Box<str>,
+    /// What a connection of its own is called.
+    called: Box<str>,
     host: Box<str>,
     port: u16,
     database: Box<str>,
@@ -310,10 +317,9 @@ impl Typed {
             environment: self.environment.id,
             ai_access: self.ai_access,
             way: self.way.as_ref(),
-            // A new database is named after the one it connects to.
             joining: match self.group {
                 Some(id) => Joining::Group(id),
-                None => Joining::New(&self.database),
+                None => Joining::New(&self.called),
             },
             replica: self.replica,
             password: &self.password,
@@ -473,7 +479,7 @@ impl Form {
         let saved = editing.as_ref();
         let port = saved.map_or_else(String::new, |s| s.port.to_string());
         let url = address_field(engine, cx);
-        let name = plain(saved.map_or("", |s| &s.name), "", cx);
+        let name = plain("", "", cx);
         let host = plain(saved.map_or("", |s| &s.host), "", cx);
         let port = plain(&port, engine.default_port().to_string(), cx);
         let database = plain(saved.map_or("", |s| &s.database), "", cx);
@@ -782,7 +788,13 @@ impl Form {
         self.name_follows(cx);
     }
 
-    /// The name it will be saved under, shown in the empty Name field.
+    /// The names connections have.
+    fn names(&self) -> Vec<Box<str>> {
+        // Copied: names are compared, not kept.
+        self.databases.iter().map(|d| d.name.clone()).collect()
+    }
+
+    /// What it will be called, shown in the empty field for it.
     fn name_follows(&self, cx: &mut Context<Self>) {
         // One at an address of its own is named by it already.
         let host = if self.engine.takes_token() {
@@ -790,7 +802,7 @@ impl Form {
         } else {
             self.server(cx)
         };
-        let placeholder = guess::free_name(guess::default_name(self.called(cx), host), &self.taken);
+        let placeholder = guess::new_name(self.called(cx), host, &self.names());
         self.name.update(cx, |field, cx| {
             field.set_placeholder(placeholder);
             cx.notify();
@@ -971,17 +983,12 @@ impl Form {
         } else {
             guess::port(self.port.read(cx).text(), self.engine.default_port())?
         };
-        let name = text(&self.name);
-        let name: Box<str> = if name.is_empty() {
-            guess::free_name(guess::default_name(&database, &host), &self.taken).into()
-        } else if self.taken.contains(&name) {
-            return Err(format!(
-                "Another connection is already named “{name}”. Give this one a different name."
-            )
-            .into());
-        } else {
-            name
+        let name: Box<str> = match &self.editing {
+            // Its work stays where it is.
+            Some(saved) => saved.name.clone(),
+            None => guess::free_name(guess::default_name(&database, &host), &self.taken).into(),
         };
+        let called = self.new_name(&database, &host, cx)?;
         if self.tls == TlsMode::Off
             && !self.is_file()
             && (self.ca.is_some() || self.client.is_some())
@@ -1007,6 +1014,7 @@ impl Form {
         Ok(Typed {
             engine: self.engine,
             name,
+            called,
             host,
             port,
             database,
@@ -1032,6 +1040,35 @@ impl Form {
             lake,
             file,
             keys,
+        })
+    }
+
+    /// What a connection of its own is called: as typed, or after its
+    /// database. One that joins another takes that one's name.
+    fn new_name(&self, database: &str, host: &str, cx: &App) -> Result<Box<str>, Box<str>> {
+        let typed = self.name.read(cx).text().trim();
+        if typed.is_empty() || self.group.is_some() {
+            return Ok(guess::new_name(database, host, &self.names()).into());
+        }
+        if self
+            .databases
+            .iter()
+            .any(|d| d.name.eq_ignore_ascii_case(typed))
+        {
+            return Err(format!(
+                "There’s already a connection called “{typed}”. Pick it under Connection to add this to it, or type another name."
+            )
+            .into());
+        }
+        Ok(typed.into())
+    }
+
+    /// Whether it is an environment of a connection with no other: made
+    /// one of its own, it would be as it is.
+    pub(super) fn is_alone(&self) -> bool {
+        self.editing.as_ref().is_some_and(|saved| {
+            let own = |d: &&Database| d.id == saved.group.id;
+            self.databases.iter().find(own).is_some_and(|d| d.alone)
         })
     }
 
@@ -1103,8 +1140,11 @@ impl Form {
             return;
         };
         self.name.update(cx, |f, cx| {
-            f.set_text(&format!("{} copy", original.name), cx);
+            let copy = format!("{} copy", original.group.name);
+            f.set_text(&guess::free_name(copy, &self.names()), cx);
         });
+        self.group = None;
+        self.replica = false;
         for field in [
             &self.password,
             &self.ssh_passphrase,
@@ -1126,10 +1166,14 @@ impl Form {
     }
 
     /// A copy, made into another environment of `database`: where it is
-    /// and what it is called are asked again, the login and the rest
-    /// stay, and it starts in environment `next` (the first the database
+    /// is asked again, the login and the rest stay, and it starts in environment `next` (the first the database
     /// has none in) until another is picked.
-    pub fn make_environment(&mut self, next: Option<i64>, database: &str, cx: &mut Context<Self>) {
+    pub fn make_environment(
+        &mut self,
+        next: Option<i64>,
+        database: &Group,
+        cx: &mut Context<Self>,
+    ) {
         for field in [&self.name, &self.host, &self.url, &self.file.path] {
             field.update(cx, |f, cx| f.set_text("", cx));
         }
@@ -1138,7 +1182,8 @@ impl Form {
             self.environment = next.clone();
             self.chosen.environment = true;
         }
-        self.heading = Some(format!("Add an environment of {database}").into());
+        self.group = Some(database.id);
+        self.heading = Some(format!("Add an environment to {}", database.name).into());
         self.tab = Tab::Details;
         self.edited(cx);
     }
@@ -1274,7 +1319,7 @@ impl Form {
         self.edited(cx);
     }
 
-    /// Opens or closes a picker of Save as.
+    /// Opens or closes a picker under the fields.
     pub(super) fn toggle_menu(&mut self, menu: Menu, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = (self.menu != Some(menu)).then_some(menu);
         self.env_problem = None;
@@ -1900,6 +1945,44 @@ mod tests {
 
     /// What the address leaves out is asked for under it, and a button
     /// that can't be pressed says what it waits for.
+    /// A connection has a name; its environments only say which they are.
+    #[gpui::test]
+    fn a_new_connection_is_named_and_one_joined_is_not(cx: &mut TestAppContext) {
+        let form = cx.update(|cx| {
+            let environments = ["development", "staging"]
+                .into_iter()
+                .filter_map(Environment::starting)
+                .collect();
+            let saved = Database {
+                id: 7,
+                name: "shop".into(),
+                alone: true,
+                detail: "staging".into(),
+            };
+            cx.new(|cx| Form::new(None, environments, vec![saved], false, cx))
+        });
+        form.update(cx, |form, cx| {
+            form.drive("postgres://ada:x@10.0.0.4/shop", false, cx);
+            let called = |form: &Form, cx: &App| form.attempt(cx).map(|a| a.typed.called);
+            // Another has that name: told apart without asking.
+            assert_eq!(called(form, cx).as_deref(), Ok("shop on 10.0.0.4"));
+            form.name.update(cx, |field, cx| field.set_text("Shop", cx));
+            assert!(
+                called(form, cx)
+                    .unwrap_err()
+                    .contains("already a connection")
+            );
+            // Part of that one: what was typed isn't asked about.
+            form.pick_database(Some(7), cx);
+            let typed = form.attempt(cx).map(|a| a.typed).ok().unwrap();
+            assert_eq!(typed.group, Some(7));
+            form.pick_database(None, cx);
+            form.name
+                .update(cx, |field, cx| field.set_text("Prism", cx));
+            assert_eq!(called(form, cx).as_deref(), Ok("Prism"));
+        });
+    }
+
     #[gpui::test]
     fn what_an_address_leaves_out_is_asked_for_beside_it(cx: &mut TestAppContext) {
         let (form, cx) =

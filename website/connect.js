@@ -206,7 +206,7 @@
     const seg = (label, choices, on, beside) => make('span', beside ? 'field flat' : 'field', label ? make('span', 'label', label) : null, make('span', 'seg', ...choices.map(c => make('span', c === on ? 'on' : '', c))));
     const tick = (label, on) => make('span', on ? 'tick on' : 'tick', label);
     const head = (title, aside) => make('span', 'headed', make('b', '', title), ' ', make('i', '', aside));
-    const save = () => { const name = box('Save as', '', { ghost: 'shop' }); name.classList.add('saves'); line([name, make('span', 'drop', 'development'), make('span', 'drop', 'a new database')], 'What to call it, and whether it’s development, staging or production.'); };
+    const save = () => { const name = box('Connection', '', { ghost: 'shop' }); name.classList.add('saves'); line([name, make('span', 'drop', 'development')], 'What to call it, and which environment this is: development, staging or production.'); };
 
     const encryption = (on, note) => line([seg('Encryption', ['Off', 'Required', 'Verify the server'], on, true), make('span', 'link', 'Certificates…')], note);
     const store = (at, title, aside) => {

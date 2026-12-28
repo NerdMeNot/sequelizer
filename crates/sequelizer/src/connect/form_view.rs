@@ -83,7 +83,8 @@ impl Render for Form {
                 None => d.child(self.engines(palette, cx)),
             })
             .child(self.card(palette, cx))
-            .when(self.filled(cx) || self.heading.is_some(), |d| {
+            // Which one it is an environment of was settled above the form.
+            .when(self.filled(cx) && self.heading.is_none(), |d| {
                 d.child(self.save_as(palette, cx))
             });
         // Under the fields, and always in view however many there are: how a

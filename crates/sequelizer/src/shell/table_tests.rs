@@ -212,6 +212,22 @@ fn clicking_a_sub_tab_shows_it(cx: &mut TestAppContext) {
     assert_eq!(view.read_with(cx, |view, _| view.menu), None);
 }
 
+/// Going from table to table for their rows takes one press each: once Data
+/// is asked for, the next table opens on it, and Structure brings it back.
+#[gpui::test]
+fn the_next_table_opens_on_the_tab_pressed_last(cx: &mut TestAppContext) {
+    let (_, _, cx) = bench(cx);
+    let next = |cx: &mut VisualTestContext| cx.read(super::opens_on);
+    assert_eq!(next(cx), Sub::Structure);
+    click("sub-Data", cx);
+    assert_eq!(next(cx), Sub::Data);
+    // A look at its indexes isn't a wish to start there.
+    click("sub-Indexes", cx);
+    assert_eq!(next(cx), Sub::Data);
+    click("sub-Structure", cx);
+    assert_eq!(next(cx), Sub::Structure);
+}
+
 #[gpui::test]
 fn the_ddl_is_copied_and_opened_whole(cx: &mut TestAppContext) {
     let (view, events, cx) = bench(cx);

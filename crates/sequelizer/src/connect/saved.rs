@@ -8,8 +8,8 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{
-    App, AppContext as _, AsyncApp, AsyncWindowContext, ClipboardItem, Context, Div, Entity,
-    Focusable as _, IntoElement, ParentElement as _, SharedString, Stateful, Styled as _,
+    App, AppContext as _, AsyncApp, AsyncWindowContext, ClickEvent, ClipboardItem, Context, Div,
+    Entity, Focusable as _, IntoElement, ParentElement as _, SharedString, Stateful, Styled as _,
     Subscription, Task, WeakEntity, Window, div, prelude::*, px, rgb,
 };
 use sequelizer_engine::lake::LakeCatalog;
@@ -252,6 +252,23 @@ impl Connections {
         let task = cx.spawn_in(window, async move |page, cx| attempt.make(page, cx).await);
         self.card.state = State::Connecting { who, _task: task };
         cx.notify();
+    }
+
+    /// A connection was pressed: it is shown, and twice connects to it, as
+    /// twice opens a file.
+    pub(super) fn pressed(
+        &mut self,
+        id: i64,
+        event: &ClickEvent,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The second of the two finds it shown already.
+        if event.click_count() == 2 && self.selected == Some(id) {
+            self.connect_shown(window, cx);
+        } else {
+            self.select(Some(id), cx);
+        }
     }
 
     /// It didn't connect: why, with the password asked for if that is what
@@ -573,7 +590,9 @@ impl Connections {
                                 .child(when),
                         ),
                 )
-                .on_click(cx.listener(move |page, _, _, cx| page.select(Some(id), cx)))
+                .on_click(cx.listener(move |page, event: &ClickEvent, window, cx| {
+                    page.pressed(id, event, window, cx);
+                }))
         });
         let add = tile(palette, false)
             .id("add-environment")

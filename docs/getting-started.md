@@ -41,7 +41,8 @@ Three keys take you most places:
 
 ## Try it out
 
-1. In Explorer, press a table. It opens on **Structure**; **Data** has its rows.
+1. In Explorer, press a table. It opens on **Structure**; **Data** has its rows. The next
+   table opens on whichever of the two you pressed last.
 2. Press ⌘T for a new query, write some SQL, and press ⌘↵ to run it.
 3. Press **Chart** above the rows to see them drawn.
 4. If the answer is worth keeping, press **Save**, then **Save as question**.

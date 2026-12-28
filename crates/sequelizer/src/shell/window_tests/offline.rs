@@ -233,6 +233,44 @@ fn its_window_opens_once_the_password_is_right(cx: &TestAppContext) {
     assert!(cx.debug_bounds("offline-bar").is_none());
 }
 
+/// Two presses on a connection connect to it; one only shows it.
+#[gpui::test]
+fn a_connection_pressed_twice_connects(cx: &TestAppContext) {
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = silent.local_addr().unwrap().port();
+    let (window, cx) = opening(port, true, carried(), cx);
+    let home = cx.read(|cx| window.read(cx).unwrap().home().clone());
+    let connecting = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        home.read_with(cx, |home, _| home.connecting())
+    };
+    until(cx, "it is connecting", |cx| {
+        connecting(cx) && cx.debug_bounds("database-1").is_some()
+    });
+    click("connect-saved", cx);
+    assert!(!connecting(cx), "stopped");
+
+    let press = |click_count, cx: &mut VisualTestContext| {
+        let position = cx.debug_bounds("database-1").unwrap().center();
+        cx.simulate_event(gpui::MouseDownEvent {
+            button: gpui::MouseButton::Left,
+            position,
+            click_count,
+            ..gpui::MouseDownEvent::default()
+        });
+        cx.simulate_event(gpui::MouseUpEvent {
+            button: gpui::MouseButton::Left,
+            position,
+            click_count,
+            ..gpui::MouseUpEvent::default()
+        });
+        connecting(cx)
+    };
+    assert!(!press(1, cx));
+    assert!(press(2, cx));
+    drop(silent);
+}
+
 #[gpui::test]
 fn a_slow_connection_can_be_cancelled(cx: &TestAppContext) {
     // It takes the connection and never says a word.

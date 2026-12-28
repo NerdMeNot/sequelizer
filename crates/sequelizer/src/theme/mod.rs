@@ -294,7 +294,8 @@ pub const LIGHT: Palette = Palette {
         gutter_current: 0x003F_4042,
         current_line: 0x00F8_F8FA,
         cursor: 0x0000_7D66,
-        selection: 0x00E7_E8E9,
+        // Seen through, so it ends in how much: 0xRRGGBBAA, unlike the rest.
+        selection: 0x007D_6633,
         menu: 0x00FF_FFFF,
         menu_selected: 0x00D5_ECE5,
         menu_detail: 0x0064_6567,
@@ -387,6 +388,17 @@ pub const DARK: Palette = Palette {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The one colour with its transparency in it: a sweep over the greys
+    /// once left that out, and what was selected turned bright cyan.
+    #[test]
+    fn what_is_selected_is_a_tint_of_the_accent() {
+        for palette in [&LIGHT, &DARK] {
+            let [red, green, blue, seen] = palette.code.selection.to_be_bytes();
+            assert!((0x20..=0x80).contains(&seen), "{seen:#x}");
+            assert!(green > red && green >= blue, "green, as the accent is");
+        }
+    }
 
     #[test]
     fn light_is_the_default() {

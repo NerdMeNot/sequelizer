@@ -34,6 +34,7 @@ use super::lake::{Changes, LakeEvent, TableFiles};
 use super::meaning::Meaning;
 use super::meaning::table::{TableMeaning, TableMeaningEvent};
 use super::object::object_head;
+use super::opens::{self, OpensOn};
 use super::peek::holds_at;
 use super::profile::{self, Profiled};
 use super::uses::{Sort, Uses};
@@ -520,7 +521,7 @@ impl TableView {
             schema: SharedString::from(schema.to_owned()),
             name: SharedString::from(name.to_owned()),
             read: Read::Missing,
-            shown: opens_on(),
+            shown: opens_on(cx),
             members: Vec::new(),
             meaning: None,
             profile: Profiled::NotRead,
@@ -1078,8 +1079,16 @@ impl TableView {
             .into_iter()
             .filter(|sub| !sub.more() && sub.known_to(&self.can))
             .map(|sub| {
-                page_tab(sub.label(), sub == self.shown, palette)
-                    .on_click(cx.listener(move |view, _, _, cx| view.show(sub, cx)))
+                page_tab(sub.label(), sub == self.shown, palette).on_click(cx.listener(
+                    move |view, _, _, cx| {
+                        match sub {
+                            Sub::Structure => opens::pressed(OpensOn::Structure, cx),
+                            Sub::Data => opens::pressed(OpensOn::Data, cx),
+                            _ => {}
+                        }
+                        view.show(sub, cx);
+                    },
+                ))
             });
         // More takes the name of what it shows.
         let under = self.shown.more();
@@ -2149,18 +2158,18 @@ fn keyless_note(palette: &Palette) -> impl IntoElement {
     )
 }
 
-/// A table opens on its columns and what each means; its rows are read only
-/// once Data is shown. `SEQUELIZER_DEV_SUBTAB` picks another, and Data's own
+/// A table opens on its columns, or on its rows where those were asked for
+/// last (`opens.rs`); no row is read before. `SEQUELIZER_DEV_SUBTAB` picks another, and Data's own
 /// switches open on Data, for screenshots.
-fn opens_on() -> Sub {
+fn opens_on(cx: &gpui::App) -> Sub {
     let asked = crate::switches::var("SEQUELIZER_DEV_SUBTAB").ok();
-    asked.and_then(|word| Sub::named(&word)).unwrap_or_else(|| {
-        if dev_wants_data() {
-            Sub::Data
-        } else {
-            Sub::Structure
-        }
-    })
+    asked
+        .and_then(|word| Sub::named(&word))
+        .unwrap_or_else(|| match opens::opens_on(cx) {
+            _ if dev_wants_data() => Sub::Data,
+            OpensOn::Data => Sub::Data,
+            OpensOn::Structure => Sub::Structure,
+        })
 }
 
 /// Whether a development switch for Data is set: the table then opens on

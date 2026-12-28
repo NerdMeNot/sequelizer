@@ -27,6 +27,7 @@ use super::explorer::first_rows;
 use super::flat::{code, fixed, flat_table, grow, right, words};
 use super::meaning::Meaning;
 use super::meaning::table::{TableMeaning, TableMeaningEvent};
+use super::opens::{self, OpensOn};
 use super::table::page_tab;
 use crate::assets::Icon;
 use crate::db::{Connection, ObjectRead};
@@ -226,7 +227,10 @@ impl ObjectView {
                         .into_iter()
                         .find(|sub| sub.label().eq_ignore_ascii_case(&word))
                 })
-                .unwrap_or(Sub::Structure),
+                .unwrap_or_else(|| match opens::opens_on(cx) {
+                    OpensOn::Structure => Sub::Structure,
+                    OpensOn::Data => Sub::Data,
+                }),
             rows_read: false,
             security_invoker,
             read: Read::Missing,
@@ -418,8 +422,16 @@ impl ObjectView {
                     .gap(px(PAGE))
                     .body()
                     .children(Sub::ALL.into_iter().map(|sub| {
-                        page_tab(sub.label(), sub == self.shown, palette)
-                            .on_click(cx.listener(move |view, _, _, cx| view.show(sub, cx)))
+                        page_tab(sub.label(), sub == self.shown, palette).on_click(cx.listener(
+                            move |view, _, _, cx| {
+                                match sub {
+                                    Sub::Structure => opens::pressed(OpensOn::Structure, cx),
+                                    Sub::Data => opens::pressed(OpensOn::Data, cx),
+                                    Sub::Meaning | Sub::Ddl => {}
+                                }
+                                view.show(sub, cx);
+                            },
+                        ))
                     }))
                     .child(div().flex_1())
                     .child(self.refresh_button(cx)),

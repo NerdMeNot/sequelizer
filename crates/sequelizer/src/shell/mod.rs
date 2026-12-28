@@ -43,6 +43,7 @@ mod monitor;
 mod moving;
 mod object;
 mod opening;
+mod opens;
 mod optimise;
 mod past;
 mod peek;
@@ -171,6 +172,11 @@ actions!(
         CompareTable
     ]
 );
+
+/// Reads which tab tables were last asked to open on.
+pub fn start(cx: &App) {
+    opens::start(cx);
+}
 
 /// The window's shortcuts. They work wherever focus is in the window.
 pub fn bind_keys(cx: &mut App) {

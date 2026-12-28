@@ -745,6 +745,7 @@ impl Connections {
         Some(
             div()
                 .id(("database", u64::try_from(group).unwrap_or_default()))
+                .debug_selector(move || format!("database-{group}"))
                 .h(px(36.))
                 .flex_none()
                 .flex()
@@ -761,9 +762,10 @@ impl Connections {
                     d.border_color(gpui::transparent_black())
                         .hover(|s| s.bg(rgb(palette.hover_side)))
                 })
-                .on_click(cx.listener(move |page, _, window, cx| {
+                .on_click(cx.listener(move |page, event: &ClickEvent, window, cx| {
                     page.form = None;
-                    page.select(Some(recent), cx);
+                    // Its other environments stay a press away once shown.
+                    page.pressed(recent, event, window, cx);
                     page.focus.focus(window, cx);
                 }))
                 .child(engine_mark(first.engine, 22., palette))

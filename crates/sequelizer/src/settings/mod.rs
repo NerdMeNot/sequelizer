@@ -8,6 +8,7 @@
 //! presses Check.
 
 mod access;
+mod account;
 mod environments;
 mod general;
 mod nearby;
@@ -134,6 +135,9 @@ pub struct Settings {
     copied: bool,
     key: Entity<TextField>,
     address: Entity<TextField>,
+    /// A cloud's: the profile or project, and the region or location.
+    account: Entity<TextField>,
+    region: Entity<TextField>,
     /// The model's name, where only the person knows it.
     model: Entity<TextField>,
     /// What the servers set up have, asked as Settings opens.
@@ -277,7 +281,7 @@ pub(crate) fn catalog_model(reference: &str) -> Option<ModelInfo<'static>> {
     if sequelizer_ai::group(vendor) == Group::OnThisMac {
         return None;
     }
-    if lists(vendor) != Lists::Catalog {
+    if matches!(lists(vendor), Lists::Server | Lists::Typed) {
         return sequelizer_ai::listed_as(id);
     }
     sequelizer_ai::models(vendor).find(|model| model.id() == id)
@@ -313,7 +317,7 @@ impl Settings {
             _ => None,
         };
         let address = field(usual.unwrap_or_default(), "https://…", cx);
-        let model = field("", "Its name, as the server has it", cx);
+        let model = field("", "Its name", cx);
         let filter = field("", "Filter", cx);
         let limit = field("", "Dollars a month", cx);
         let confirm = field("", "Database name", cx);
@@ -366,6 +370,8 @@ impl Settings {
             copied: false,
             key,
             address,
+            account: field("", "", cx),
+            region: field("", "", cx),
             model,
             served: ai::Served::default(),
             serving: Vec::new(),
@@ -432,11 +438,24 @@ impl Settings {
         let address = address.to_owned();
         self.address
             .update(cx, |field, cx| field.set_text(&address, cx));
+        let account = match page {
+            // Every model is there; a place of one's own is typed over it.
+            Page::Add(Some(sequelizer_ai::VERTEX)) => sequelizer_ai::Account {
+                who: "",
+                place: "global",
+            },
+            _ => sequelizer_ai::Account::read(&address),
+        };
+        for (field, text) in [(&self.account, account.who), (&self.region, account.place)] {
+            field.update(cx, |field, cx| field.set_text(text, cx));
+        }
         if let Page::Add(Some(vendor)) = page {
             let wants_key = known(vendor).is_some_and(ProviderInfo::needs_key)
                 && ai::key_in_environment(vendor).is_none();
             let first = if sequelizer_ai::needs_address(vendor) {
                 Some(&self.address)
+            } else if sequelizer_ai::in_account(vendor) {
+                Some(&self.account)
             } else {
                 wants_key.then_some(&self.key)
             };
@@ -1139,7 +1158,7 @@ impl Settings {
                 month: spend.job(ANSWERS).is_some().then_some(0.0),
             }];
         }
-        if lists(vendor) != Lists::Catalog {
+        if matches!(lists(vendor), Lists::Server | Lists::Typed) {
             let local = sequelizer_ai::group(vendor) == Group::OnThisMac;
             return self
                 .offers(vendor)
@@ -1172,18 +1191,22 @@ impl Settings {
                 })
                 .collect();
         }
+        let row = |m: ModelInfo<'_>| ModelRow {
+            reference: format!("{vendor}/{}", m.id()),
+            name: m.display_name().to_owned(),
+            id: m.id().to_owned(),
+            provider,
+            price: price(m),
+            context: tokens(m.context_window()),
+            tools: Some(m.calls_tools()),
+            month: month_on(spend, m),
+        };
+        if sequelizer_ai::in_account(vendor) {
+            return self.account_rows(vendor, row);
+        }
         sequelizer_ai::models(vendor)
             .filter(|m| older || !m.deprecated())
-            .map(|m| ModelRow {
-                reference: format!("{vendor}/{}", m.id()),
-                name: m.display_name().to_owned(),
-                id: m.id().to_owned(),
-                provider,
-                price: price(m),
-                context: tokens(m.context_window()),
-                tools: Some(m.calls_tools()),
-                month: month_on(spend, m),
-            })
+            .map(row)
             .collect()
     }
 
@@ -1217,6 +1240,11 @@ impl Settings {
             )
         } else {
             format!("{} in the catalog", rows.len())
+        };
+        let what = if sequelizer_ai::in_account(vendor) {
+            format!("{} that region has, by the catalog", rows.len())
+        } else {
+            what
         };
         let used_for = |reference: &str| {
             let answers = saved.model.as_deref() == Some(reference);
@@ -1576,6 +1604,34 @@ mod tests {
             .add_window_view(|window, cx| Settings::new(Page::Provider("hyperbolic"), window, cx));
         until(cx, "a field for the key", |cx| {
             cx.debug_bounds("key-field").is_some()
+        });
+    }
+
+    /// A cloud account is asked for by whose it is and where, never a key,
+    /// and shows the models that region answers to.
+    #[gpui::test]
+    fn a_cloud_accounts_models_are_picked_from_its_region(cx: &mut gpui::TestAppContext) {
+        let page = Page::Add(Some(sequelizer_ai::BEDROCK));
+        let (settings, cx) = opened(page, cx);
+        until(cx, "the form", |cx| cx.debug_bounds("add-check").is_some());
+        press("add-check", cx);
+        cx.run_until_parked();
+        let said = settings.read_with(cx, |s, _| s.failure().unwrap().said.to_string());
+        assert_eq!(said, "No region");
+
+        settings.update(cx, |settings, cx| {
+            let region = &settings.region;
+            region.update(cx, |field, cx| field.set_text("eu-west-1", cx));
+        });
+        press("add-check", cx);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("offered-0").is_some());
+        settings.read_with(cx, |settings, _| {
+            let Checking::Pick(models) = &settings.checking else {
+                panic!("nothing to pick from");
+            };
+            assert!(models.iter().any(|m| m.id.starts_with("eu.anthropic.")));
+            assert!(!models.iter().any(|m| m.id.starts_with("us.")));
         });
     }
 

@@ -40,7 +40,10 @@ gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16", default-fe
 
 # AI gateway. `reqwest` gives `Catalog::connect` its HTTP client; rustls avoids OpenSSL.
 rig-core = { version = "0.47.2", default-features = false, features = ["reqwest", "rustls"] }
-# Bedrock brings the AWS SDK and tokio "full", so it sits behind sequelizer-ai's `bedrock` feature.
+# Already built by rig-core: its HTTP client, for Vertex AI's addresses (asked for 2026-12-29).
+rig-reqwest = { version = "0.47.2", default-features = false }
+# Bedrock brings the AWS SDK and tokio "full", so it sits behind sequelizer-ai's `bedrock` feature,
+# which the app turns on.
 rig-bedrock = { version = "0.47.2" }
 
 # Sequelizer's own store on this Mac. `bundled` compiles the SQLite it ships with

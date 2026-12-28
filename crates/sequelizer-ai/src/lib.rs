@@ -3,7 +3,8 @@
 //! Every model rig's catalog knows is reached the same way: a [`Route`] names
 //! the model, a [`Credential`] says where its key comes from, and
 //! [`Gateway::connect`] returns one handle whose [`Gateway::ask`] sends a
-//! request. With the `bedrock` feature, Amazon Bedrock is one more route.
+//! request. A model in a cloud account ([`Account`]) is named the same way; Amazon
+//! Bedrock is there with the `bedrock` feature.
 //!
 //! Nothing here touches the network until [`Gateway::ask`] is awaited, and no
 //! runtime is started: the caller owns the executor.
@@ -21,6 +22,7 @@
 //! ```
 
 mod check;
+mod cloud;
 mod conversation;
 mod credential;
 mod error;
@@ -35,6 +37,7 @@ mod trouble;
 mod vendor;
 
 pub use check::{CHECK_PROMPT, Checked, check_model};
+pub use cloud::{Account, BEDROCK, VERTEX, account_models, in_account};
 pub use conversation::{Call, Conversation, Heard, Stepped, Tool, Turn};
 pub use credential::Credential;
 pub use error::Error;

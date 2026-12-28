@@ -193,6 +193,9 @@ fn connect_catalog(
     address: Option<&str>,
 ) -> Result<Gateway, Error> {
     let (vendor, id) = (reference.vendor(), reference.model());
+    if crate::in_account(vendor) {
+        return crate::cloud::connect(reference, credential, address);
+    }
     if vendor == "ollama" {
         return Ok(Gateway {
             model: local::connect_ollama(id, credential, address),
@@ -233,7 +236,7 @@ fn connect_catalog(
 }
 
 #[cfg(feature = "bedrock")]
-fn connect_bedrock(route: &crate::BedrockRoute) -> Gateway {
+pub(crate) fn connect_bedrock(route: &crate::BedrockRoute) -> Gateway {
     use rig_bedrock::client::BedrockRuntime;
 
     let builder = BedrockRuntime::builder();
@@ -247,7 +250,8 @@ fn connect_bedrock(route: &crate::BedrockRoute) -> Gateway {
     };
     Gateway {
         model: builder.build().completion(&*route.model_id).erase(),
-        thinking: Thinking::None,
+        thinking: ModelRef::parse(&format!("{}/{}", crate::BEDROCK, route.model_id))
+            .map_or(Thinking::None, |reference| Thinking::of(&reference)),
         prices: None,
         reach: Reach::Hosted,
     }

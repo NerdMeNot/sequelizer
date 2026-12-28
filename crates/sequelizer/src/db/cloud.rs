@@ -68,16 +68,31 @@ fn stamp(at: SystemTime) -> String {
 
 /// A token for Cloud SQL from `gcloud auth login`.
 fn google_token() -> Result<Box<str>, Error> {
-    let ran = storage::told("gcloud", &["sql", "generate-login-token", "--quiet"]).map_err(
-        |error| {
-            Error::here(if error.kind() == std::io::ErrorKind::NotFound {
-                "Google’s command line, gcloud, isn’t on this Mac. Install it, or sign in with a password."
-                    .to_owned()
-            } else {
-                format!("Google’s command line, gcloud, didn’t run: {error}")
-            })
-        },
-    )?;
+    google(
+        &["sql", "generate-login-token", "--quiet"],
+        "Install it, or sign in with a password.",
+    )
+}
+
+/// A token for Google Cloud itself, good for about an hour: what Vertex AI
+/// is asked with. Waits for `gcloud`.
+pub(crate) fn google_access() -> Result<Box<str>, Error> {
+    google(
+        &["auth", "print-access-token", "--quiet"],
+        "Install it from cloud.google.com/sdk, then run in a terminal: gcloud auth login",
+    )
+}
+
+/// The token `gcloud` gives when `asked`; `without` is what to do where it
+/// isn't installed.
+fn google(asked: &[&str], without: &str) -> Result<Box<str>, Error> {
+    let ran = storage::told("gcloud", asked).map_err(|error| {
+        Error::here(if error.kind() == std::io::ErrorKind::NotFound {
+            format!("Google’s command line, gcloud, isn’t on this Mac. {without}")
+        } else {
+            format!("Google’s command line, gcloud, didn’t run: {error}")
+        })
+    })?;
     let said = String::from_utf8_lossy(&ran.stdout);
     match said.split_whitespace().next() {
         Some(token) if ran.status.success() => Ok(token.into()),

@@ -9,11 +9,14 @@ publish.workspace = true
 
 [features]
 default = []
-# Amazon Bedrock through rig-bedrock. Off by default: it adds the AWS SDK and tokio "full".
+# Amazon Bedrock through rig-bedrock. The app turns it on (asked for 2026-12-29);
+# off here, as it adds the AWS SDK and tokio "full" (1.1 MB).
 bedrock = ["dep:rig-bedrock"]
 
 [dependencies]
 rig-core.workspace = true
+# The HTTP client rig-core already sends through, shared: Vertex AI's requests go out by it too.
+rig-reqwest.workspace = true
 rig-bedrock = { workspace = true, optional = true }
 thiserror.workspace = true
 # Only the `Stream` trait, to read a streamed reply rig hands back; no std

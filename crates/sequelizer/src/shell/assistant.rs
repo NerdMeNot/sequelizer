@@ -1876,7 +1876,7 @@ pub(super) fn settings_for(trouble: &Trouble, model: &str) -> Option<Page> {
 /// words said are already the plainest there are.
 pub(super) const fn headline(cause: Cause) -> Option<&'static str> {
     match cause {
-        Cause::Key => Some("The provider didn't accept the key"),
+        Cause::Key => Some("The provider didn't accept the key or sign-in"),
         Cause::Credit => Some("The provider's account is out of credit"),
         Cause::Busy => Some("The provider is busy"),
         Cause::Model => Some("This model isn't available"),
@@ -1892,7 +1892,7 @@ pub(super) const fn headline(cause: Cause) -> Option<&'static str> {
 /// A Settings button's words for `page`.
 pub(super) const fn settings_words(page: Page) -> &'static str {
     match page {
-        Page::Provider(_) => "Change its key or address",
+        Page::Provider(_) => "Change how it is reached",
         Page::Pick => "Pick a model",
         Page::Connection(_) => "What the AI may do here",
         Page::Environments => "Open Settings › Environments",

@@ -39,7 +39,8 @@ use crate::theme::size::{
 use crate::theme::ty::Type;
 use crate::theme::{self, Palette};
 use crate::ui::{
-    backdrop, icon, menu_panel, menu_row, menu_rule, popover_shadow, segmented_with, tip,
+    backdrop, icon, icon_button, menu_panel, menu_row, menu_rule, popover_shadow, segmented_with,
+    tip,
 };
 use crate::units;
 
@@ -701,6 +702,17 @@ impl Explorer {
             }
             _ => None,
         }
+    }
+
+    /// Shows the first object's facts, as its menu's Peek does.
+    #[cfg(all(test, feature = "server-tests"))]
+    pub fn peek_at_first(&mut self, cx: &mut Context<Self>) {
+        self.selected = self
+            .lines
+            .iter()
+            .position(|line| matches!(line, Line::Object { .. }));
+        self.peek = true;
+        cx.notify();
     }
 
     fn select(&mut self, line: usize, cx: &mut Context<Self>) {
@@ -1996,7 +2008,7 @@ impl Explorer {
 
     /// The selected object's catalog facts over the list's foot: columns
     /// and types, size, comment. No rows are read.
-    fn peek_card(&self, palette: &Palette) -> Option<impl IntoElement> {
+    fn peek_card(&self, palette: &Palette, cx: &Context<Self>) -> Option<impl IntoElement> {
         let (at, object) = self.object_at(self.selected?)?;
         let schema = self.listing.schema_at(object.schema)?;
         let table = self
@@ -2055,6 +2067,16 @@ impl Explorer {
                                 .mono()
                                 .semibold()
                                 .child(self.dialect.called(&schema.name, &object.name)),
+                        )
+                        .child(div().flex_1())
+                        .child(
+                            // Opened from the menu, it is closed by hand too.
+                            icon_button("peek-close", Icon::Close, palette.muted, palette)
+                                .debug_selector(|| "peek-close".to_owned())
+                                .on_click(cx.listener(|explorer, _, _, cx| {
+                                    explorer.peek = false;
+                                    cx.notify();
+                                })),
                         ),
                 )
                 .when(!size.is_empty(), |d| {
@@ -2180,7 +2202,7 @@ impl Render for Explorer {
                             }))
                     })),
             )
-            .children(self.peek.then(|| self.peek_card(palette)).flatten())
+            .children(self.peek.then(|| self.peek_card(palette, cx)).flatten())
             .when_some(self.menu, |d, menu| match menu {
                 Menu::Object { line, at } => d
                     .child(backdrop(window, cx, Self::close_menu))

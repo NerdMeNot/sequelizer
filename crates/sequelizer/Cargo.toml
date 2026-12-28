@@ -14,7 +14,7 @@ aws-credential-types.workspace = true
 aws-runtime.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
-sequelizer-ai.workspace = true
+sequelizer-ai = { workspace = true, features = ["bedrock"] }
 sequelizer-context.workspace = true
 sequelizer-editor.workspace = true
 sequelizer-engine.workspace = true

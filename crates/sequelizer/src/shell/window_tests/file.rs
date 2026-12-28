@@ -209,6 +209,7 @@ pub(super) fn is_worked_in(
             }
         );
     });
+    a_peek_is_put_away(&shell, cx);
     for (rail, there) in [
         ("rail-questions", true),
         ("rail-optimise", server),
@@ -283,6 +284,17 @@ fn a_turso_database_is_worked_in(cx: &mut TestAppContext) {
     clear(&made);
     is_worked_in((io, local), (saved, target.clone()), token, &SQLITE, cx);
     clear(&made);
+}
+
+/// The card of a table's columns, opened from its menu, has a button that
+/// puts it away: whoever used the mouse may not know Esc does.
+fn a_peek_is_put_away(shell: &gpui::Entity<Shell>, cx: &mut gpui::VisualTestContext) {
+    let explorer = shell.read_with(cx, |shell, _| shell.explorer.clone());
+    explorer.update(cx, super::super::explorer::Explorer::peek_at_first);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("peek-close").is_some());
+    click("peek-close", cx);
+    assert!(cx.debug_bounds("peek-close").is_none(), "put away");
 }
 
 /// The card saying what a new connection was saved as is put away by its

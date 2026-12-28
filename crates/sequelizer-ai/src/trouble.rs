@@ -83,7 +83,7 @@ impl Error {
     pub fn trouble(&self, vendor: &str) -> Trouble {
         let name = vendor::display_name(vendor);
         match self {
-            Self::MalformedReference { .. } => {
+            Self::MalformedReference { .. } | Self::Unserved => {
                 Trouble::new(self.to_string(), "").because(Cause::Model)
             }
             Self::Connect(error) => connect(error, vendor, name),
@@ -126,11 +126,16 @@ fn provider(error: &ProviderError, vendor: &str, name: &str) -> Trouble {
         (Some(status), None, None) if !body.trim().is_empty() => {
             format!("{status} {}", first_line(body))
         }
-        _ => error.to_string(),
+        _ => {
+            let said = error.to_string();
+            crate::cloud::unsaid(vendor, &said).map_or(said, str::to_owned)
+        }
     };
     let lower = said.to_lowercase();
     let local = server::is_theirs(vendor);
-    let (cause, fix) = if local && lower.contains("tool") && status.is_some() {
+    let (cause, fix) = if let Some((cause, fix)) = crate::cloud::refusal(vendor, status, &lower) {
+        (cause, fix.to_owned())
+    } else if local && lower.contains("tool") && status.is_some() {
         (Cause::Model, no_tools(vendor).to_owned())
     } else if matches!(error, ProviderError::InvalidAuthentication(_))
         || matches!(status, Some(401 | 403))

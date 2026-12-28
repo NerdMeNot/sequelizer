@@ -1008,7 +1008,7 @@ fn models_of(vendor: &'static str, provider: &AiProvider, served: &ai::Served) -
             price: "free".to_owned(),
         }];
     }
-    if lists(vendor) != Lists::Catalog {
+    if matches!(lists(vendor), Lists::Server | Lists::Typed) {
         let local = sequelizer_ai::group(vendor) == Group::OnThisMac;
         return served
             .offers(provider)
@@ -1030,8 +1030,15 @@ fn models_of(vendor: &'static str, provider: &AiProvider, served: &ai::Served) -
             })
             .collect();
     }
-    sequelizer_ai::models(vendor)
-        .filter(|model| !model.deprecated() && model.calls_tools())
+    let found: Vec<_> = if sequelizer_ai::in_account(vendor) {
+        sequelizer_ai::account_models(vendor, provider.address.as_deref())
+    } else {
+        sequelizer_ai::models(vendor)
+            .filter(|model| !model.deprecated() && model.calls_tools())
+            .collect()
+    };
+    found
+        .into_iter()
         .map(|model| Choice {
             vendor,
             reference: format!("{vendor}/{}", model.id()),

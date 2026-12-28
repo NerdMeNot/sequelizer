@@ -8,6 +8,7 @@ every screen.
 Press **Set up AI** where a screen offers it, or open Settings (⌘,) › General and add a provider:
 
 - **With a key of yours:** Anthropic, OpenAI, Google Gemini, Azure OpenAI, Mistral, OpenRouter and others.
+- **Your company's cloud:** Amazon Bedrock, Google Vertex AI or Azure OpenAI. See below.
 - **On your Mac:** Ollama, LM Studio or llama.cpp. No key, and nothing leaves your Mac. See below.
 - **Another server:** LiteLLM, or anything that speaks OpenAI's API.
 
@@ -36,6 +37,22 @@ The model must be able to use tools: that is how it reads your tables. The check
 - **On another computer:** press **Use another address** and type where it answers.
 
 A small model on your Mac is slower than a hosted one and gets more questions wrong. Read its queries with more care.
+
+### Your company's cloud
+
+If your company already pays for models in its own cloud account, use those. For Bedrock and Vertex AI there is no key to
+paste: Sequelizer uses the sign-in that the cloud's own command line keeps on your Mac.
+
+- **Amazon Bedrock:** type your AWS profile (leave it empty for the usual one) and the region. If the profile signs in
+  through a browser, run `aws sso login` first. Your login needs `bedrock:InvokeModel` and
+  `bedrock:InvokeModelWithResponseStream`.
+- **Google Vertex AI:** run `gcloud auth login` in Terminal, then type the project's id. The location `global` has every
+  model. Your login needs the role Vertex AI User, and a Claude model must first be turned on in Model Garden.
+  Sequelizer offers Gemini and Claude there.
+- **Azure OpenAI:** your resource's address, a key, and the name of the deployment.
+
+Then pick a model. The list is every model known for that region, and your account may not have all of them: the check
+says so if it doesn't.
 
 ## Asking
 

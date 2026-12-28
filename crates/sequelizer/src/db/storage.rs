@@ -182,6 +182,13 @@ pub(super) async fn profile(name: &str, region: Option<&str>) -> Result<Pass, Er
     of_profile(&to, EnvConfigFiles::default()).await
 }
 
+/// Why the AWS profile `name` can't sign in, and what puts it right;
+/// `None` where it can.
+pub(crate) async fn unsigned(name: &str, region: &str) -> Option<String> {
+    let tried = profile(name, Some(region)).await;
+    tried.err().map(|error| error.to_string())
+}
+
 /// What an AWS profile gives: its own keys, those its single sign-on or
 /// another program hands out, or a role's.
 ///

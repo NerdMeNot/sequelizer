@@ -50,6 +50,9 @@ pub enum Lists {
     Catalog,
     /// The server, asked at its address.
     Server,
+    /// rig's catalog, but only what the account's region answers to:
+    /// [`crate::account_models`].
+    Account,
     /// Nowhere: the person types the name. Azure's are the deployments a
     /// company named itself.
     Typed,
@@ -61,6 +64,7 @@ pub fn lists(vendor: &str) -> Lists {
     match vendor {
         OLLAMA | LM_STUDIO | LITELLM | COMPATIBLE => Lists::Server,
         AZURE => Lists::Typed,
+        _ if crate::in_account(vendor) => Lists::Account,
         _ => Lists::Catalog,
     }
 }

@@ -13,9 +13,10 @@ use sequelizer_ai::{
 };
 use sequelizer_store::{AiProvider, KeyFrom};
 
+use super::account::account_words;
 use super::{
-    Changing, Checking, Nearby, Page, Saved, Settings, ago, card, catalog_model, cell, detail_row,
-    heading, key_words, known, labelled, note, price, title, trouble_box, usd,
+    Changing, Checking, ModelRow, Nearby, Page, Saved, Settings, ago, card, catalog_model, cell,
+    detail_row, heading, key_words, known, labelled, note, price, title, trouble_box, usd,
 };
 use crate::ai::{self, Key};
 use crate::io::Io;
@@ -121,6 +122,13 @@ impl Settings {
         } else {
             Key::None
         };
+        if sequelizer_ai::in_account(vendor) {
+            let address = self.typed_account(vendor, cx)?;
+            return Ok(Typed {
+                key,
+                address: Some(address),
+            });
+        }
         let address = address_of(vendor, self.address.read(cx).text());
         if address.is_empty() && needs_address(vendor) {
             return Err(Trouble::new(
@@ -134,7 +142,7 @@ impl Settings {
         })
     }
 
-    fn failed(&mut self, trouble: Trouble, cx: &mut Context<Self>) {
+    pub(super) fn failed(&mut self, trouble: Trouble, cx: &mut Context<Self>) {
         self.checking = Checking::Failed(trouble);
         cx.notify();
     }
@@ -148,6 +156,10 @@ impl Settings {
             self.list(vendor, cx);
             return;
         }
+        if adding && !named && sequelizer_ai::in_account(vendor) {
+            self.list_account(vendor, cx);
+            return;
+        }
         if let Some(model) = self.check_model(vendor, cx) {
             self.check_with(vendor, model, named, cx);
             return;
@@ -155,7 +167,9 @@ impl Settings {
         let fix = match lists(vendor) {
             Lists::Server => "Give it a model first, then look again.",
             Lists::Typed => "Type the name you gave the deployment.",
-            Lists::Catalog => "The catalog lists no current model for this provider.",
+            Lists::Catalog | Lists::Account => {
+                "The catalog lists no current model for this provider."
+            }
         };
         self.failed(Trouble::new("No model to ask", fix), cx);
     }
@@ -529,7 +543,9 @@ impl Settings {
         let cost = listed
             .and_then(ModelInfo::price_per_million)
             .map(|(input, output)| (10. * input + 16. * output) / 1e6);
-        let does = if asks && lists(vendor) == Lists::Server {
+        let does = if asks && sequelizer_ai::in_account(vendor) {
+            "You pick a model next, and it gets one tiny request. Nothing is saved until that passes.".to_owned()
+        } else if asks && lists(vendor) == Lists::Server {
             "It is asked which models it has, then the one you pick gets one tiny request. Nothing is saved until that passes.".to_owned()
         } else {
             format!(
@@ -540,6 +556,8 @@ impl Settings {
         };
         let label = if self.is_awaited(vendor, cx) {
             "Look again"
+        } else if asks && sequelizer_ai::in_account(vendor) {
+            "Pick a model"
         } else if asks && lists(vendor) == Lists::Server {
             // Found already, but the one picked wouldn't do.
             if self
@@ -554,7 +572,9 @@ impl Settings {
             "Check and add"
         };
         card(palette)
-            .child(if needs_address(vendor) {
+            .child(if sequelizer_ai::in_account(vendor) {
+                self.account_fields(vendor, palette)
+            } else if needs_address(vendor) {
                 self.server_fields(vendor, palette, cx)
             } else {
                 self.hosted_fields(vendor, palette, cx)
@@ -599,7 +619,11 @@ impl Settings {
         let find = self.filter.read(cx).text().trim().to_lowercase();
         let found: Vec<&LocalModel> = models
             .iter()
-            .filter(|model| model.id.to_lowercase().contains(&find))
+            .filter(|model| {
+                model.id.to_lowercase().contains(&find)
+                    || catalog_model(&format!("{vendor}/{}", model.id))
+                        .is_some_and(|listed| listed.display_name().to_lowercase().contains(&find))
+            })
             .collect();
         let more = found.len().saturating_sub(LISTED);
         let count = units::count(u64::try_from(models.len()).unwrap_or(0), "model", "models");
@@ -627,6 +651,7 @@ impl Settings {
             .child(note(
                 palette,
                 match vendor {
+                    _ if sequelizer_ai::in_account(vendor) => "Your account may not have all of these: the one you pick gets one tiny request, which says so. Nothing is saved until that passes.",
                     "lmstudio" => "It gets one tiny request to check it. Load it in LM Studio with a context length of 16,000 or more, or it can't read what it is sent.",
                     _ => "It gets one tiny request to check it. Nothing is saved until that passes.",
                 },
@@ -676,7 +701,13 @@ impl Settings {
                     }))
             })
             .when(!pickable, |d| d.opacity(0.55))
-            .child(cell(0.).truncate().child(model.id.to_string()))
+            .child(
+                cell(0.).truncate().child(
+                    listed
+                        .filter(|_| sequelizer_ai::in_account(vendor))
+                        .map_or_else(|| model.id.to_string(), |m| m.display_name().to_owned()),
+                ),
+            )
             .child(div().small().text_color(rgb(palette.muted)).child(said))
             .into_any_element()
     }
@@ -721,7 +752,15 @@ impl Settings {
             .flex_col()
             .gap(px(S4))
             .child(Self::back(palette, Page::General, cx))
-            .child(title(palette, name, "Its key, its last check and the models it offers."))
+            .child(title(
+                palette,
+                name,
+                if sequelizer_ai::in_account(vendor) {
+                    "Its account, its last check and the models it offers."
+                } else {
+                    "Its key, its last check and the models it offers."
+                },
+            ))
             .child(self.provider_details(provider, vendor, palette, cx))
             .child(self.models_card(saved, vendor, palette, cx))
             .child(note(
@@ -775,7 +814,9 @@ impl Settings {
             },
         );
         // The field is there already where the key is gone.
-        let replaces = needs_address(vendor) || (provider.key_from != KeyFrom::None && !lacks);
+        let own = sequelizer_ai::in_account(vendor);
+        let replaces =
+            own || needs_address(vendor) || (provider.key_from != KeyFrom::None && !lacks);
         let key_buttons = Self::key_buttons(replaces, vendor, palette, cx);
         let check_again = Button::new(
             "check-again",
@@ -795,8 +836,12 @@ impl Settings {
         card(palette)
             .child(detail_row(
                 palette,
-                "API key",
-                div().flex_1().child(key),
+                if own { "Account" } else { "API key" },
+                div().flex_1().child(if own {
+                    account_words(vendor, provider.address.as_deref().unwrap_or_default())
+                } else {
+                    key
+                }),
                 Some(key_buttons.into_any_element()),
             ))
             .when(self.wants_key(vendor), |d| {
@@ -814,17 +859,19 @@ impl Settings {
             .when_some(self.failure(), |d, trouble| {
                 d.child(trouble_box(palette, trouble))
             })
-            .child(detail_row(
-                palette,
-                "Address",
-                div().child(
-                    provider
-                        .address
-                        .as_deref()
-                        .map_or_else(|| "The usual one".to_owned(), str::to_owned),
-                ),
-                None,
-            ))
+            .when(!own, |d| {
+                d.child(detail_row(
+                    palette,
+                    "Address",
+                    div().child(
+                        provider
+                            .address
+                            .as_deref()
+                            .map_or_else(|| "The usual one".to_owned(), str::to_owned),
+                    ),
+                    None,
+                ))
+            })
             .when(known(vendor).is_some_and(ProviderInfo::takes_key), |d| {
                 d.child(detail_row(
                     palette,
@@ -838,12 +885,17 @@ impl Settings {
     /// The key typed again, and with a server's its address and model.
     fn retyped(&self, vendor: &'static str, palette: &Palette, cx: &Context<Self>) -> Div {
         let save = self.check_button("key-check", "Check and save", vendor, palette, cx);
-        if needs_address(vendor) {
+        let own = sequelizer_ai::in_account(vendor);
+        if own || needs_address(vendor) {
             return div()
                 .flex()
                 .flex_col()
                 .gap(px(S3))
-                .child(self.server_fields(vendor, palette, cx))
+                .child(if own {
+                    self.account_fields(vendor, palette)
+                } else {
+                    self.server_fields(vendor, palette, cx)
+                })
                 .child(div().flex().justify_end().child(save));
         }
         div()
@@ -873,19 +925,22 @@ impl Settings {
                 d.child(
                     Button::new(
                         "key-replace",
-                        if needs_address(vendor) {
+                        if needs_address(vendor) || sequelizer_ai::in_account(vendor) {
                             "Change"
                         } else {
                             "Replace"
                         },
                     )
                     .render(palette)
-                    .on_click(cx.listener(|settings, _, window, cx| {
+                    .on_click(cx.listener(move |settings, _, window, cx| {
                         settings.changing = Some(Changing::Key);
                         settings.checking = Checking::Idle;
-                        settings
-                            .key
-                            .update(cx, |field, cx| field.focus_handle(cx).focus(window, cx));
+                        let first = if sequelizer_ai::in_account(vendor) {
+                            &settings.account
+                        } else {
+                            &settings.key
+                        };
+                        first.update(cx, |field, cx| field.focus_handle(cx).focus(window, cx));
                         cx.notify();
                     })),
                 )
@@ -900,9 +955,37 @@ impl Settings {
     }
 }
 
+/// The model that answered `provider`'s last check, where `listed` lacks
+/// it: one the person named.
+pub(super) fn one_not_listed(
+    vendor: &'static str,
+    provider: &AiProvider,
+    listed: &[ModelRow],
+) -> Option<ModelRow> {
+    let checked = provider.checked.as_ref()?;
+    let (_, id) = checked.model.split_once('/')?;
+    let known = listed.iter().any(|row| *row.reference == *checked.model);
+    (!known).then(|| ModelRow {
+        reference: checked.model.to_string(),
+        name: id.to_owned(),
+        id: id.to_owned(),
+        provider: sequelizer_ai::display_name(vendor),
+        price: "—".into(),
+        context: "—".into(),
+        tools: None,
+        month: None,
+    })
+}
+
 /// What a provider is, under its name.
 fn about(vendor: &str) -> &'static str {
     match (vendor, sequelizer_ai::group(vendor)) {
+        (sequelizer_ai::BEDROCK, _) => {
+            "The models your AWS account may use, signed in as the aws command is."
+        }
+        (sequelizer_ai::VERTEX, _) => {
+            "Gemini and Claude in your Google Cloud project, signed in as gcloud is."
+        }
         ("litellm", _) => "Your LiteLLM proxy, with whatever models it is set up for.",
         ("compatible", _) => "Any server that speaks OpenAI's API: vLLM, a company's own gateway.",
         ("openrouter", _) => "One key for the models of many providers.",

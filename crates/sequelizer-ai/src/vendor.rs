@@ -37,7 +37,7 @@ impl Group {
             Self::Popular | Self::More => "an API key from the provider",
             Self::Gateway => "an aggregator, or a server of your own",
             Self::OnThisMac => "no key, nothing leaves the Mac",
-            Self::Cloud => "your resource's address and a key",
+            Self::Cloud => "the models your company runs in its own account",
         }
     }
 }
@@ -74,6 +74,8 @@ const VENDORS: &[(&str, &str, Group, Option<&str>)] = &[
     ("ollama", "Ollama", Group::OnThisMac, None),
     ("lmstudio", "LM Studio", Group::OnThisMac, None),
     ("llamacpp", "llama.cpp server", Group::OnThisMac, None),
+    ("aws_bedrock", "Amazon Bedrock", Group::Cloud, None),
+    ("vertexai", "Google Vertex AI", Group::Cloud, None),
     (
         "azure.openai",
         "Azure OpenAI",

@@ -38,7 +38,7 @@ use sequelizer_net::helper::Helpers;
 pub use sequelizer_pg::edit::script;
 pub use sequelizer_pg::owner::Owner;
 
-mod cloud;
+pub(crate) mod cloud;
 pub(crate) mod embedded;
 mod error;
 mod inside;

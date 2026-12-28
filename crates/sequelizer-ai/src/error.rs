@@ -11,6 +11,10 @@ pub enum Error {
     )]
     MalformedReference { reference: Box<str> },
 
+    /// Not a model this app can ask Vertex AI for, or no sign-in to ask with.
+    #[error("this model can't be asked for here")]
+    Unserved,
+
     /// rig could not build the model: unknown vendor, missing key, and so on.
     /// Boxed, like [`Self::Provider`], so every `Result` stays two words wide.
     #[error("could not set up the model: {0}")]

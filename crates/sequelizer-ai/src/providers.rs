@@ -17,6 +17,8 @@ enum Reached {
     /// By name: what rig keeps of one is large, and found again by it.
     Registered(&'static str),
     Server(&'static Dialect),
+    /// A cloud account of the person's.
+    Account(&'static str),
 }
 
 impl ProviderInfo {
@@ -24,7 +26,7 @@ impl ProviderInfo {
     #[must_use]
     pub fn vendor(self) -> &'static str {
         match self.0 {
-            Reached::Registered(vendor) => vendor,
+            Reached::Registered(vendor) | Reached::Account(vendor) => vendor,
             Reached::Server(dialect) => dialect.name,
         }
     }
@@ -37,7 +39,7 @@ impl ProviderInfo {
             Reached::Registered(vendor) => {
                 ProviderId::catalog(vendor).is_some_and(|id| id.requires_credential())
             }
-            Reached::Server(_) => false,
+            Reached::Server(_) | Reached::Account(_) => false,
         }
     }
 
@@ -58,6 +60,7 @@ impl ProviderInfo {
                 .filter(|name| !name.is_empty())
                 .into_iter()
                 .collect(),
+            Reached::Account(_) => Vec::new(),
         }
     }
 }
@@ -68,13 +71,14 @@ const SIGN_INS: [&str; 2] = ["chatgpt", "copilot"];
 
 /// Every vendor this build of rig can configure, once each, in its primary
 /// request format (rig registers some vendors, such as Ollama, in two), and
-/// the servers described here.
+/// the servers and clouds described here.
 pub fn providers() -> impl Iterator<Item = ProviderInfo> {
     ProviderId::all()
         .filter(|id| ProviderId::catalog(id.vendor()) == Some(*id))
         .filter(|id| !SIGN_INS.contains(&id.vendor()))
         .map(|id| Reached::Registered(id.vendor()))
         .chain(server::all().map(Reached::Server))
+        .chain(crate::cloud::CLOUDS.iter().copied().map(Reached::Account))
         .map(ProviderInfo)
 }
 

@@ -7055,6 +7055,7 @@ dependencies = [
  "futures-core",
  "rig-bedrock",
  "rig-core",
+ "rig-reqwest",
  "thiserror 2.0.21",
  "tokio",
 ]

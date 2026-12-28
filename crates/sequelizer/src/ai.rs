@@ -127,6 +127,16 @@ pub fn without_keys(providers: &[AiProvider]) -> Vec<Box<str>> {
 
 /// Reads the key on the IO thread's blocking pool.
 async fn credential(vendor: &'static str, key: Key) -> Result<Credential, Trouble> {
+    if vendor == sequelizer_ai::VERTEX {
+        let signed = tokio::task::spawn_blocking(crate::db::cloud::google_access).await;
+        return match signed {
+            Ok(Ok(token)) => Ok(Credential::key(String::from(token))),
+            Ok(Err(error)) => {
+                Err(trouble("Not signed in to Google Cloud", error.to_string()).because(Cause::Key))
+            }
+            Err(_) => Err(trouble("Signing in was stopped", "")),
+        };
+    }
     match key {
         Key::Typed(key) => Ok(Credential::key(String::from(key))),
         Key::Environment => Ok(Credential::Environment),
@@ -151,6 +161,19 @@ async fn credential(vendor: &'static str, key: Key) -> Result<Credential, Troubl
     }
 }
 
+/// `told`, or, where an AWS profile was typed and it is the profile that
+/// can't sign in, exactly why: Bedrock's client doesn't say.
+async fn why_unsigned(vendor: &str, address: Option<&str>, told: Trouble) -> Trouble {
+    let account = sequelizer_ai::Account::read(address.unwrap_or_default());
+    if vendor != sequelizer_ai::BEDROCK || told.cause != Cause::Key || account.who.is_empty() {
+        return told;
+    }
+    match crate::db::storage::unsigned(account.who, account.place).await {
+        None => told,
+        Some(why) => trouble("Not signed in to AWS", why).because(Cause::Key),
+    }
+}
+
 /// Sends the check's one tiny request to `model` (`vendor/model`), with
 /// the key from `key`, at `address` or the vendor's usual one.
 pub fn check(
@@ -168,7 +191,10 @@ pub fn check(
             .map_err(|error| error.trouble(vendor))?;
         let allowed = allowed(vendor, CHECK_TIMEOUT, LOCAL_CHECK_TIMEOUT);
         match tokio::time::timeout(allowed, gateway.check()).await {
-            Ok(checked) => checked.map_err(|error| error.trouble(vendor)),
+            Ok(Ok(checked)) => Ok(checked),
+            Ok(Err(error)) => {
+                Err(why_unsigned(vendor, address.as_deref(), error.trouble(vendor)).await)
+            }
             Err(_) => Err(trouble(
                 format!("No answer in {} s", allowed.as_secs()),
                 format!(
@@ -667,7 +693,8 @@ pub fn check_model_for(vendor: &'static str, pulled: &[LocalModel]) -> Option<St
             .find(|m| m.calls_tools != Some(false))
             .or_else(|| pulled.first())
             .map(|m| format!("{vendor}/{}", m.id)),
-        Lists::Typed => None,
+        // One is picked of those the account has.
+        Lists::Typed | Lists::Account => None,
         Lists::Catalog => {
             sequelizer_ai::check_model(vendor).map(|m| format!("{vendor}/{}", m.id()))
         }

@@ -1293,6 +1293,72 @@ async fn a_query_that_writes_runs_to_its_end_and_is_kept() {
     }
 }
 
+/// The same inside a transaction the person began, whether or not they had
+/// written in it before: every row is written, theirs to commit or roll
+/// back. A query that only reads stays open to page through.
+#[tokio::test]
+async fn a_query_that_writes_in_the_persons_transaction_runs_to_its_end() {
+    let mut server = server().await;
+    for sql in [
+        "DROP TABLE IF EXISTS public.sqz_inside",
+        "CREATE TABLE public.sqz_inside (n int)",
+        "CREATE OR REPLACE FUNCTION public.sqz_inside_note(n int, most int) RETURNS int \
+         LANGUAGE plpgsql AS $$ BEGIN \
+         IF n > most THEN RAISE EXCEPTION 'too many'; END IF; \
+         INSERT INTO public.sqz_inside VALUES (n); RETURN n; END $$",
+    ] {
+        server.run(sql, 10).await.unwrap();
+    }
+    let noted = async |server: &mut Server| {
+        let count = "SELECT count(*) FROM public.sqz_inside";
+        let Outcome::Rows(rows) = server.run(count, 10).await.unwrap() else {
+            panic!("rows");
+        };
+        match rows.first.cell(0, 0) {
+            Some(Cell::Text { text, .. }) => text.to_owned(),
+            _ => panic!("a count"),
+        }
+    };
+    for (wrote_before, expected) in [(false, "1000"), (true, "1001")] {
+        server.run("BEGIN", 10).await.unwrap();
+        if wrote_before {
+            let one = "INSERT INTO public.sqz_inside VALUES (0)";
+            server.run(one, 10).await.unwrap();
+        }
+        let reads = "SELECT g FROM generate_series(1, 1000) g";
+        let Outcome::Rows(rows) = server.run(reads, 10).await.unwrap() else {
+            panic!("rows");
+        };
+        assert_eq!(rows.len, None);
+        assert_eq!(server.fetch(990, 20, 1).await.unwrap().rows(), 10);
+
+        let asked = "SELECT public.sqz_inside_note(g, 1000) FROM generate_series(1, 1000) g";
+        let Outcome::Rows(rows) = server.run(asked, 10).await.unwrap() else {
+            panic!("rows");
+        };
+        assert_eq!((rows.first.rows(), rows.len), (10, Some(1000)));
+        let error = server.fetch(10, 10, 1).await.unwrap_err();
+        assert!(error.to_string().contains("wrote"), "{error}");
+        assert_eq!(noted(&mut server).await, expected);
+
+        // One that fails past its first page leaves nothing of its own, and
+        // their transaction as it was.
+        let fails = "SELECT public.sqz_inside_note(g, 500) FROM generate_series(1, 1000) g";
+        let error = server.run(fails, 10).await.unwrap_err();
+        assert!(error.to_string().contains("too many"), "{error}");
+        assert_eq!(noted(&mut server).await, expected);
+
+        server.run("ROLLBACK", 10).await.unwrap();
+        assert_eq!(noted(&mut server).await, "0", "theirs to take back");
+    }
+    for sql in [
+        "DROP FUNCTION public.sqz_inside_note(int, int)",
+        "DROP TABLE public.sqz_inside",
+    ] {
+        server.run(sql, 10).await.unwrap();
+    }
+}
+
 #[tokio::test]
 async fn a_running_statement_can_be_cancelled_from_another_task() {
     let mut server = server().await;

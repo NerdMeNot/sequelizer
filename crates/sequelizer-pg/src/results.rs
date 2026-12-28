@@ -12,9 +12,9 @@
 //! was ours. Inside a transaction the person began, the cursor sits in a
 //! savepoint, so an error while reading never aborts their transaction.
 //!
-//! A query that writes, through a function it calls, is run to its end and
-//! committed at once: a cursor would have called it for the first page
-//! alone. Inside the person's own transaction it still does.
+//! A query that writes, through a function it calls, is run to its end at
+//! once, and committed if the transaction is ours: a cursor would have
+//! called the function for the first page alone.
 
 use std::fmt::Write as _;
 
@@ -50,8 +50,28 @@ pub(crate) fn inside_of(messages: &[SimpleQueryMessage]) -> bool {
 }
 const SAVEPOINT: &str = "sequelizer_rows";
 
-/// Whether our transaction wrote anything: only then has it a number.
-const WROTE: &str = "SELECT pg_catalog.pg_current_xact_id_if_assigned() IS NOT NULL";
+/// How many transaction numbers this session holds, its savepoints' among
+/// them. One is given at the first write inside each, so a query run in a
+/// savepoint of its own wrote if there are more after it than before. The
+/// server's locks are looked through only in a transaction that has written:
+/// without a number of its own there can be none.
+const WRITERS: &str = "SELECT CASE \
+     WHEN pg_catalog.pg_current_xact_id_if_assigned() IS NULL THEN 0 \
+     ELSE (SELECT pg_catalog.count(*) FROM pg_catalog.pg_locks AS l \
+     WHERE l.pid OPERATOR(pg_catalog.=) pg_catalog.pg_backend_pid() \
+     AND l.locktype OPERATOR(pg_catalog.=) 'transactionid' \
+     AND l.mode OPERATOR(pg_catalog.=) 'ExclusiveLock') END";
+
+/// The answer to [`WRITERS`]; none known of if it wasn't answered.
+fn writers_of(
+    messages: &std::result::Result<Vec<SimpleQueryMessage>, tokio_postgres::Error>,
+) -> u64 {
+    let said = messages.iter().flatten().find_map(|m| match m {
+        SimpleQueryMessage::Row(row) => row.get(0)?.parse().ok(),
+        _ => None,
+    });
+    said.unwrap_or(0)
+}
 
 /// How the open cursor was made, so closing it undoes exactly that.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -270,12 +290,13 @@ impl Server {
         let fetch = format!("FETCH FORWARD {first_page} FROM {CURSOR}");
         let start_transaction = format!("BEGIN; SAVEPOINT {SAVEPOINT}");
         // One round trip, sent in this order: whether the person is inside a
-        // transaction (the timestamps differ there), the column types, our
-        // transaction and savepoint, the cursor, its first page. The cursor
-        // goes through the extended protocol, which takes exactly one
-        // statement: `SELECT 1; DROP TABLE t` is refused, never half run.
-        // BEGIN inside the person's transaction is only a warning.
-        let (checked, described, begun, declared, first, wrote) = tokio::join!(
+        // transaction (the timestamps differ there), the column types, what
+        // has written so far, our transaction and savepoint, the cursor, its
+        // first page, what has written since. The cursor goes through the
+        // extended protocol, which takes exactly one statement: `SELECT 1;
+        // DROP TABLE t` is refused, never half run. BEGIN inside the
+        // person's transaction is only a warning.
+        let (checked, described, before, begun, declared, first, after) = tokio::join!(
             // Simple protocol: one message, so outside a transaction block
             // the two timestamps are equal. (Under the extended protocol the
             // implicit transaction starts at Parse and they differ.)
@@ -287,10 +308,11 @@ impl Server {
                     None => self.client.prepare(sql).await,
                 }
             },
+            self.client.simple_query(WRITERS),
             self.client.batch_execute(&start_transaction),
             self.client.execute_typed(&declare, &[]),
             self.client.simple_query(&fetch),
-            self.client.simple_query(WROTE),
+            self.client.simple_query(WRITERS),
         );
         let inside = match &checked {
             Ok(messages) => messages.iter().find_map(|m| match m {
@@ -363,7 +385,7 @@ impl Server {
                 return Err(error.into());
             }
         };
-        let wrote = wrote.is_ok_and(|messages| inside_of(&messages));
+        let wrote = writers_of(&after) > writers_of(&before);
         self.opened(open, (&described, &messages), first_page, wrote)
             .await
     }
@@ -381,7 +403,7 @@ impl Server {
         let len = (first.rows() < usize::try_from(first_page).unwrap_or(usize::MAX))
             .then(|| u64::try_from(first.rows()).unwrap_or(u64::MAX));
         self.open = Some(open);
-        let len = if len.is_none() && wrote && open == Open::OurTransaction {
+        let len = if len.is_none() && wrote {
             let rest = self.finish(open).await?;
             Some(rest.saturating_add(first_page.into()))
         } else {
@@ -394,9 +416,10 @@ impl Server {
         }))
     }
 
-    /// Runs the open query to its end and commits it: how many rows came
-    /// after those read. A cursor calls a function only for the rows asked
-    /// for, so one that writes would have written for the first page alone.
+    /// Runs the open query to its end and closes it, which commits it if the
+    /// transaction is ours: how many rows came after those read. A cursor
+    /// calls a function only for the rows asked for, so one that writes
+    /// would have written for the first page alone.
     async fn finish(&mut self, open: Open) -> Result<u64> {
         let rest = format!("MOVE FORWARD ALL IN {CURSOR}");
         let moved = match self.client.simple_query(&rest).await {
@@ -477,7 +500,7 @@ impl Server {
     pub async fn fetch(&mut self, start: u64, count: u32, columns: usize) -> Result<Page> {
         let Some(open) = self.open else {
             return Err(Error::Unexpected(if self.finished {
-                "the query wrote something, so it was finished and committed: \
+                "the query wrote something, so it was run to its end: \
                  only its first rows are here"
                     .into()
             } else {

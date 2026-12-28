@@ -37,10 +37,13 @@ mod tests {
                 let text = fs::read_to_string(&path).unwrap();
                 // As rustfmt may break the line after the bracket.
                 let joined: String = text.split_whitespace().collect();
-                for read in ["env::var(", "env::var_os("] {
-                    if joined.contains(&format!("{read}\"SEQUELIZER_DEV")) {
-                        found.push(path.display().to_string());
-                    }
+                // Its name may be put together there: `format!("…")`.
+                let reads = joined.split("env::var").skip(1).any(|after| {
+                    let name: String = after.chars().take(32).collect();
+                    name.contains("SEQUELIZER_DEV")
+                });
+                if reads {
+                    found.push(path.display().to_string());
                 }
             }
         }

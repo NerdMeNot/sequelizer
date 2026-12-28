@@ -259,7 +259,7 @@ impl Shell {
         // asking below does.
         let shows = ["CONVERSE", "COMPOSE", "ASK"]
             .iter()
-            .any(|what| std::env::var_os(format!("SEQUELIZER_DEV_{what}")).is_some());
+            .any(|what| crate::switches::var_os(&format!("SEQUELIZER_DEV_{what}")).is_some());
         if shows && self.ai_on(cx) {
             self.surface = Surface::Converse;
             self.load_conversations(cx);

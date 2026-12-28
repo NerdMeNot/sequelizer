@@ -58,12 +58,13 @@ python3 -I scripts/duckdb_paths.py "target/duckdb/$arch/libduckdb_static.a"
 cargo build --release --locked -p sequelizer
 binary=$CARGO_TARGET_DIR/release/sequelizer
 
-if strings - "$binary" | LC_ALL=C grep -aF -e "$HOME" -e /private/tmp/ >&2; then
+# Read as it is: `strings` leaves out text with no zero after it, as Rust's is.
+if LC_ALL=C grep -aoE "($HOME|/private/tmp/)[ -~]{0,80}" "$binary" >&2; then
     die "the program names this Mac's folders (above)"
 fi
 
 # What drives the app for our own checks is in no app given out.
-if strings - "$binary" | grep -F SEQUELIZER_DEV_ >&2; then
+if LC_ALL=C grep -aoE "SEQUELIZER_DEV_[ -~]{0,40}" "$binary" >&2; then
     die "the program has development switches (above)"
 fi
 

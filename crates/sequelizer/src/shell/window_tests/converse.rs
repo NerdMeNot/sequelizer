@@ -404,6 +404,81 @@ fn notes_after_a_look_are_no_answer(cx: &mut TestAppContext) {
     settled(&shell, cx);
 }
 
+/// Asks what the data doesn't record of a model that only ever looks:
+/// how often it looked, and what the person reads in the end.
+fn asks_of_a_looker(
+    name: &'static str,
+    reply: fn(&str) -> String,
+    cx: &mut TestAppContext,
+) -> (usize, String) {
+    let window = shop_answered(name, AiAccess::Read, reply, cx);
+    let (shell, sent, cx) = in_converse(window);
+    asks(&shell, "How many VIP customers do we have?", cx);
+    settled(&shell, cx);
+    let assistant = shell.read_with(cx, |s, _| Entity::clone(&s.assistant));
+    let said = assistant.read_with(cx, |a, _| a.last_words());
+    let sent = sent.lock().unwrap();
+    let looking = sent.iter().filter(|text| text.contains("\"tool\""));
+    (looking.count(), said)
+}
+
+const NO_VIPS: &str = "Nothing here records who is a VIP.";
+
+/// A model that goes round in circles is told to answer with what it has,
+/// and says what the data doesn't record.
+#[gpui::test]
+fn a_model_going_in_circles_is_told_to_answer(cx: &mut TestAppContext) {
+    fn reply(asked: &str) -> String {
+        if asked.contains("careful data analyst") {
+            "data: no".to_owned()
+        } else if asked.contains("That was the last look") {
+            NO_VIPS.to_owned()
+        } else {
+            "CALL find_tables {\"words\":\"vip\"}".to_owned()
+        }
+    }
+    let (looked, said) = asks_of_a_looker("sqz_window_converse_circles", reply, cx);
+    assert_eq!(said, NO_VIPS);
+    assert_eq!(looked, 2, "the second look found it repeating itself");
+}
+
+/// A small model can write the call out as words: nobody reads that, and
+/// it is reminded once.
+#[gpui::test]
+fn a_call_written_as_words_is_no_answer(cx: &mut TestAppContext) {
+    fn reply(asked: &str) -> String {
+        if asked.contains("careful data analyst") {
+            return "data: no".to_owned();
+        }
+        match asked.matches("That was the last look").count() {
+            0 => "CALL find_tables {\"words\":\"vip\"}".to_owned(),
+            1 => "<tool_call>\n<function=facts>\n</function>\n</tool_call>".to_owned(),
+            _ => NO_VIPS.to_owned(),
+        }
+    }
+    let (_, said) = asks_of_a_looker("sqz_window_converse_written", reply, cx);
+    assert_eq!(said, NO_VIPS);
+}
+
+/// One that always has another place to look is told so at the last step,
+/// and the person is told what to do where it still says nothing.
+#[gpui::test]
+fn a_model_that_never_answers_ends_in_plain_words(cx: &mut TestAppContext) {
+    fn reply(asked: &str) -> String {
+        if asked.contains("careful data analyst") {
+            return "data: no".to_owned();
+        }
+        let looks = asked.matches("\"tool\"").count();
+        format!("CALL find_tables {{\"words\":\"vip{looks}\"}}")
+    }
+    let (looked, said) = asks_of_a_looker("sqz_window_converse_never", reply, cx);
+    assert_eq!(looked, 7);
+    assert!(
+        said.contains("couldn't find where your data records this"),
+        "{said}"
+    );
+}
+
 /// Where each query waits for the person, the model tries none: it is
 /// offered the catalog alone, and refused if it asks all the same.
 #[gpui::test]

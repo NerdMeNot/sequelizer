@@ -35,6 +35,7 @@ mod server;
 mod thinking;
 mod trouble;
 mod vendor;
+mod written;
 
 pub use check::{CHECK_PROMPT, Checked, check_model};
 pub use cloud::{Account, BEDROCK, VERTEX, account_models, in_account};

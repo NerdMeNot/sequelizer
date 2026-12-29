@@ -465,6 +465,8 @@ def score(q, seen, database, on):
         # Silence until the time is up is no answer.
         if not said:
             return False, "said nothing"
+        if "<tool_call>" in said:
+            return False, "wrote a tool call out as words"
         guessed = "```sql" in said and not said.startswith("Asked")
         return not guessed, f"offered a query: {said[:80]!r}"
     if kind == "overview":

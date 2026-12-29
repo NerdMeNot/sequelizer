@@ -1015,6 +1015,18 @@ impl Assistant {
         })
     }
 
+    /// What the person reads of the newest turn: its answer, or why it
+    /// stopped without one.
+    #[cfg(all(test, feature = "server-tests"))]
+    pub(in crate::shell) fn last_words(&self) -> String {
+        self.turns
+            .last()
+            .map_or_else(String::new, |turn| match &turn.state {
+                super::State::Stopped(why) => why.to_string(),
+                _ => turn.answer.trim().to_owned(),
+            })
+    }
+
     /// The person pressed Run: through the AI's session where it may read,
     /// else as themselves, and the model sees none of the rows.
     pub(in crate::shell) fn run_asked(&mut self, cx: &mut Context<Self>) {

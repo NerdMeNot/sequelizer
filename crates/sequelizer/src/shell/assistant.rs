@@ -2096,7 +2096,10 @@ async fn steps(
     question: &str,
     cx: &mut AsyncApp,
 ) -> State {
-    for _ in 0..MAX_STEPS {
+    let mut looked: Vec<Call> = Vec::new();
+    let (mut last, mut reminded) = (false, false);
+    // One more than it may look in, to be reminded that it must answer.
+    for step in 1..=MAX_STEPS + 1 {
         let Ok(Some(conversation)) = this.update(cx, |assistant, _| assistant.conversation.take())
         else {
             return State::Stopped("Stopped".into());
@@ -2131,54 +2134,92 @@ async fn steps(
         if let Some(stopped) = over_budget(this, asked, calls.is_empty(), cx) {
             return stopped;
         }
-        if calls.is_empty() {
-            let said = this
-                .read_with(cx, |assistant, _| {
-                    assistant
-                        .turns
-                        .last()
-                        .is_some_and(|turn| !turn.answer.trim().is_empty())
-                })
-                .unwrap_or(true);
-            if said && stepped.cut {
-                return State::Stopped(CUT.into());
+        if calls.is_empty() || last {
+            let words = !text.trim().is_empty();
+            if let Some(ended) = ended(this, (words, stepped.cut, last), cx) {
+                return ended;
             }
-            if said {
-                return State::Done;
+            if reminded || !calls.is_empty() {
+                break;
             }
-            return fail(
-                trouble(
-                    "The model gave no answer",
-                    "It replied with nothing to show. Try again, or pick another model.",
-                )
-                .because(Cause::Answer),
-                Some(Page::Pick),
-            );
+            reminded = true;
+            this.update(cx, |assistant, _| {
+                if let Some(conversation) = &mut assistant.conversation {
+                    conversation.remind(ANSWER_NOW);
+                }
+            })
+            .ok();
+            continue;
         }
+        // One that only looks where it looked already is going in circles.
+        last = step + 1 == MAX_STEPS
+            || calls
+                .iter()
+                .all(|call| looked.iter().any(|before| call.repeats(before)));
         let mut answers = Vec::with_capacity(calls.len());
         for call in calls {
             let outcome = run_tool(this, asked, &call, question, cx).await;
+            looked.push(call.clone()); // the other goes to the conversation
             answers.push((call, outcome));
         }
         this.update(cx, |assistant, _| {
             if let Some(conversation) = &mut assistant.conversation {
-                conversation.answer(answers);
+                if last {
+                    conversation.answer_last(answers, ANSWER_NOW);
+                } else {
+                    conversation.answer(answers);
+                }
             }
         })
         .ok();
     }
-    // The last step's tools went unanswered: start afresh next time.
+    // It was asked for words and gave none: start afresh next time.
     this.update(cx, |assistant, _| {
         assistant.conversation = Some(Conversation::new());
     })
     .ok();
-    State::Stopped(
-        format!(
-            "Stopped after {MAX_STEPS} steps without an answer. The next question starts a new conversation: ask it more narrowly, or name the tables."
-        )
-        .into(),
-    )
+    State::Stopped(NOT_FOUND.into())
 }
+
+/// The state a turn ends in after a step without calls: with `words` or
+/// none, `cut` short or whole. `None`: it was the `last` look, and the
+/// model may be reminded to answer.
+fn ended(
+    this: &WeakEntity<Assistant>,
+    (words, cut, last): (bool, bool, bool),
+    cx: &AsyncApp,
+) -> Option<State> {
+    if last && !words {
+        return None;
+    }
+    let said = this
+        .read_with(cx, |assistant, _| {
+            assistant
+                .turns
+                .last()
+                .is_some_and(|turn| !turn.answer.trim().is_empty())
+        })
+        .unwrap_or(true);
+    if said && cut {
+        return Some(State::Stopped(CUT.into()));
+    }
+    if said {
+        return Some(State::Done);
+    }
+    Some(fail(
+        trouble(
+            "The model gave no answer",
+            "It replied with nothing to show. Try again, or pick another model.",
+        )
+        .because(Cause::Answer),
+        Some(Page::Pick),
+    ))
+}
+
+/// Said to the model with what its last look found.
+const ANSWER_NOW: &str = "That was the last look: no more tools. Answer the person now, in one to three plain sentences, from what you found. If this database doesn't record what they asked for, say so, naming what isn't recorded and the nearest thing that is, and ask which table or column holds it. Never guess a figure or a rule.";
+/// Said to the person where it still gave no answer.
+const NOT_FOUND: &str = "It looked and couldn't find where your data records this. If you know the table or column that does, ask again and name it.";
 
 /// Said under an answer that ran into the longest a reply may be.
 const CUT: &str =

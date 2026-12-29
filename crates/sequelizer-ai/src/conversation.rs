@@ -13,11 +13,12 @@ use rig_core::completion::{
     CacheRetention, CompletionRequest, CompletionResponse, FinishReason, OnUnsupported,
     ToolDefinition,
 };
-use rig_core::message::{Message, ToolCall, ToolName, ToolResult, ToolResultContent};
+use rig_core::message::{Message, ToolCall, ToolChoice, ToolName, ToolResult, ToolResultContent};
 use rig_core::serde_json::{Map, Value, json};
 use rig_core::streaming::{Item, StreamEvent};
 
 use crate::thinking::Thinking;
+use crate::written::{Sieve, without_calls};
 use crate::{Error, Gateway, Spend};
 
 /// What arrives while a reply streams.
@@ -80,6 +81,12 @@ impl Call {
         self.call.function.name.as_str()
     }
 
+    /// Whether it asks for just what `other` did.
+    #[must_use]
+    pub fn repeats(&self, other: &Self) -> bool {
+        self.name() == other.name() && self.call.function.arguments == other.call.function.arguments
+    }
+
     /// One text argument. `None` if it is missing or not text.
     #[must_use]
     pub fn text(&self, argument: &str) -> Option<&str> {
@@ -120,6 +127,8 @@ pub struct Conversation {
     history: Vec<Arc<Message>>,
     /// Where each question starts in `history`.
     questions: Vec<usize>,
+    /// The next reply is to be words: no tool may be called.
+    in_words: bool,
 }
 
 impl Conversation {
@@ -130,6 +139,7 @@ impl Conversation {
 
     /// The person's question.
     pub fn ask(&mut self, question: &str) {
+        self.in_words = false;
         self.questions.push(self.history.len());
         self.history.push(Arc::new(Message::user(question)));
     }
@@ -207,6 +217,28 @@ impl Conversation {
         }
     }
 
+    /// As [`Self::answer`], for the last time: `now` is said after the
+    /// answers, and the next reply can only be words.
+    pub fn answer_last(
+        &mut self,
+        answers: impl IntoIterator<Item = (Call, Result<String, String>)>,
+        now: &str,
+    ) {
+        let mut answers: Vec<_> = answers.into_iter().collect();
+        if let Some((_, Ok(text) | Err(text))) = answers.last_mut() {
+            text.push_str("\n\n");
+            text.push_str(now);
+        }
+        self.answer(answers);
+        self.in_words = true;
+    }
+
+    /// Says `words` to the model under the same question: its last reply
+    /// was no answer.
+    pub fn remind(&mut self, words: &str) {
+        self.history.push(Arc::new(Message::user(words)));
+    }
+
     /// How many messages it holds: the person's, the model's and the tools'.
     #[must_use]
     pub fn len(&self) -> usize {
@@ -230,6 +262,12 @@ impl Conversation {
         if turn.tools.is_empty() {
             return request;
         }
+        // The tools are still named: providers want those of the calls so far.
+        let request = if self.in_words {
+            request.tool_choice(ToolChoice::None)
+        } else {
+            request
+        };
         // Each step sends what the one before did and a little more: kept
         // by the provider, it costs a fraction. One that can't isn't asked.
         request
@@ -289,12 +327,18 @@ impl Gateway {
         heard: &mut impl FnMut(Heard<'_>),
     ) -> Result<CompletionResponse, Error> {
         let mut streamed = self.model.stream(request)?;
+        let mut sieve = Sieve::default();
         // An error ends the stream; `finish` then returns it.
         while let Some(Ok(item)) =
             std::future::poll_fn(|cx| Pin::new(&mut streamed).poll_next(cx)).await
         {
             match item {
-                Item::Event(StreamEvent::Text { text, .. }) => heard(Heard::Said(&text)),
+                Item::Event(StreamEvent::Text { text, .. }) => {
+                    let said = sieve.pass(&text);
+                    if !said.is_empty() {
+                        heard(Heard::Said(said));
+                    }
+                }
                 Item::Event(StreamEvent::Reasoning { text, .. }) => heard(Heard::Thought(&text)),
                 _ => {}
             }
@@ -320,7 +364,7 @@ impl Gateway {
             conversation.history.push(Arc::new(message));
         }
         Ok(Stepped {
-            text: response.text(),
+            text: without_calls(response.text()),
             calls,
             cut: response.finish_reason() == Some(FinishReason::Length),
             spend: self.priced(Spend::from(&response.usage)),
@@ -476,6 +520,43 @@ mod tests {
         );
         assert_eq!(request.tools.len(), 1);
         assert_eq!(request.max_tokens, Some(100));
+    }
+
+    #[test]
+    fn after_the_last_look_only_words_are_asked_for() {
+        let mut conversation = Conversation::new();
+        conversation.ask("How many VIPs?");
+        let tools = [Tool::new("find_tables", "Tables", &[("words", "any")]).unwrap()];
+        let turn = Turn {
+            preamble: "",
+            tools: &tools,
+            max_tokens: 100,
+        };
+        let choice = |conversation: &Conversation| {
+            let request = conversation.request(turn, Thinking::None);
+            assert_eq!(request.tools.len(), 1, "providers want the tools named");
+            request.tool_choice
+        };
+        conversation.answer([(call("a", json!({})), Ok("none".to_owned()))]);
+        assert_eq!(choice(&conversation), None);
+        conversation.answer_last(
+            [(call("b", json!({})), Err("none".to_owned()))],
+            "Answer now.",
+        );
+        assert_eq!(choice(&conversation), Some(ToolChoice::None));
+        let last = conversation.history.last().unwrap();
+        assert!(format!("{last:?}").contains("Answer now."));
+        // The next question looks again.
+        conversation.ask("And orders?");
+        assert_eq!(choice(&conversation), None);
+    }
+
+    #[test]
+    fn a_call_repeats_one_with_the_same_words_only() {
+        let looked = call("find_tables", json!({ "words": "vip" }));
+        assert!(looked.repeats(&call("find_tables", json!({ "words": "vip" }))));
+        assert!(!looked.repeats(&call("find_tables", json!({ "words": "tier" }))));
+        assert!(!looked.repeats(&call("facts", json!({ "words": "vip" }))));
     }
 
     #[test]

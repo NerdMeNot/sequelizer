@@ -14,6 +14,9 @@ use crate::ModelRef;
 /// Providers count both against one limit, so a reply held to its own
 /// length would be cut short by the thinking before it.
 const ROOM: u64 = 8_000;
+/// The same on this Mac: with a step's reply, the 5,000 tokens `local.rs`
+/// keeps free in the window it asks for.
+const LOCAL_ROOM: u64 = 3_500;
 
 /// How a model's thinking is asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,6 +25,9 @@ pub(crate) enum Thinking {
     None,
     /// It thinks, and shows it unasked or not at all.
     Unasked,
+    /// On this Mac, where most think and no list says which: a little room,
+    /// as each token of it takes the Mac's memory.
+    Local,
     Claude,
     OpenAi,
     Gemini,
@@ -31,6 +37,9 @@ impl Thinking {
     pub(crate) fn of(model: &ModelRef) -> Self {
         if crate::server::thinks(model.vendor(), model.model()) {
             return Self::Unasked;
+        }
+        if crate::vendor::group(model.vendor()) == crate::vendor::Group::OnThisMac {
+            return Self::Local;
         }
         let Ok(found) = Catalog::builtin().resolve(model.as_str()) else {
             return Self::None;
@@ -50,6 +59,7 @@ impl Thinking {
     pub(crate) const fn room_for(self, reply: u64) -> u64 {
         match self {
             Self::None => reply,
+            Self::Local => reply.saturating_add(LOCAL_ROOM),
             Self::Unasked | Self::Claude | Self::OpenAi | Self::Gemini => {
                 reply.saturating_add(ROOM)
             }
@@ -59,7 +69,7 @@ impl Thinking {
     /// `request`, asking for the thinking to be shown.
     pub(crate) fn shown(self, request: CompletionRequest) -> CompletionRequest {
         match self {
-            Self::None | Self::Unasked => request,
+            Self::None | Self::Unasked | Self::Local => request,
             Self::Claude => request.additional_params(json!({
                 "thinking": { "type": "adaptive", "display": "summarized" },
             })),
@@ -93,7 +103,15 @@ mod tests {
         assert_eq!(of("openai/gpt-5"), Thinking::OpenAi);
         assert_eq!(of("gcp.gemini/gemini-2.5-pro"), Thinking::Gemini);
         assert_eq!(of("openai/gpt-4o"), Thinking::None, "it doesn't think");
-        assert_eq!(of("ollama/nobody-knows-it"), Thinking::None);
+    }
+
+    #[test]
+    fn a_model_on_this_mac_has_room_to_think() {
+        // Without it a reply was cut off mid-thought, and never came.
+        for model in ["ollama/nobody-knows-it", "llamacpp/qwen3.5-9b"] {
+            assert_eq!(of(model), Thinking::Local);
+        }
+        assert_eq!(Thinking::Local.room_for(1_500), 5_000);
     }
 
     #[test]

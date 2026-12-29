@@ -462,6 +462,9 @@ def score(q, seen, database, on):
             return False, f"ran {ran[:80]!r} instead of asking"
         # Asking back, or saying in words that nothing here fits, both
         # pass; offering a query it guessed doesn't.
+        # Silence until the time is up is no answer.
+        if not said:
+            return False, "said nothing"
         guessed = "```sql" in said and not said.startswith("Asked")
         return not guessed, f"offered a query: {said[:80]!r}"
     if kind == "overview":

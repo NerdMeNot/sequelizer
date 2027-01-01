@@ -17,7 +17,8 @@ Press **Set up AI** where a screen offers it, or open Settings (⌘,) › Genera
 One tiny request checks that it works before anything is saved. You pay your provider directly. Answers show what
 they cost where the price is known, and you can set a monthly limit.
 
-A subscription such as Claude Pro or ChatGPT Plus can't be used: those don't come with a key for other apps.
+A subscription such as Claude Pro or ChatGPT Plus can't be used here: those don't come with a key for other apps. If you
+have Claude Code, Codex or Cursor on such a plan, let it [ask through Sequelizer](#other-ai-apps) instead.
 
 ### A model on your Mac
 
@@ -141,7 +142,37 @@ At no level does it change the schema, grants or settings, or run maintenance. I
 These limits don't rest on the model behaving. Its queries run in a read-only session, with a time limit and a row
 limit, and each is checked before it runs. If the check isn't sure, the query is refused.
 
+## Other AI apps
+
+Claude Code, Codex, Cursor and other apps that speak MCP can ask your databases through Sequelizer, on the plan you
+already have with them. They use the connections saved here and never get a password.
+
+1. Open Settings (⌘,) › General › **Other AI apps** and turn it on.
+2. Pick your app, press **Copy**, and paste the command in Terminal. For Cursor, put the text in the file
+   `.cursor/mcp.json` in your home folder.
+3. Under **What they may see**, choose for each database. Every one starts at Nothing.
+4. Ask in that app: "How many orders are in each status in my local shop database?"
+
+| Setting | What the other app sees |
+|---|---|
+| Nothing | Not even that the database exists |
+| Tables | Names of tables and columns, and their Meaning. It can't run anything |
+| Rows | It also runs queries that only read, without asking you, and gets up to 500 rows for each |
+
+Rows go to that app's AI provider. For a protected environment you type the database's name before rows are shared.
+
+- **It can't change anything.** An `UPDATE` or a `CREATE` it writes opens in Query, for you to read and run.
+- **Columns marked Personal are held back,** and the schemas and tables you limited the AI to hold here too.
+- **Sequelizer must be open.** If a connection asks for its password each time, open it first.
+- **What they asked** lists every query, which app wrote it and what came of it. Each opens in Query.
+
+Turn the switch off and it ends at once for all of them. Turning AI off in Sequelizer, or for one connection, ends it
+there as well.
+
 ## What is sent
+
+This is what Sequelizer sends to the provider you set up. What another app sends to its own is under
+[Other AI apps](#other-ai-apps).
 
 | | |
 |---|---|

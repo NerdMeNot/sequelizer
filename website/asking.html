@@ -28,7 +28,7 @@
 <div class="lead"><p>Ask in your own words. You decide how far it may go.</p></div>
 </section></div>
 <main>
-<section class="white"><div class="w read"><aside><h2>On this page</h2><ul><li><a href="#setting-it-up">Setting it up</a></li><li><a href="#asking">Asking</a></li><li><a href="#how-far-it-may-go">How far it may go</a></li><li><a href="#what-is-sent">What is sent</a></li></ul></aside>
+<section class="white"><div class="w read"><aside><h2>On this page</h2><ul><li><a href="#setting-it-up">Setting it up</a></li><li><a href="#asking">Asking</a></li><li><a href="#how-far-it-may-go">How far it may go</a></li><li><a href="#other-ai-apps">Other AI apps</a></li><li><a href="#what-is-sent">What is sent</a></li></ul></aside>
 <article class="prose">
 <p>Sequelizer works without AI. Until you set one up nothing is sent to any model, and turning it off removes it from every screen.</p>
 <h2 id="setting-it-up">Setting it up</h2>
@@ -36,7 +36,7 @@
 <ul><li><b>With a key of yours:</b> Anthropic, OpenAI, Google Gemini, Azure OpenAI, Mistral, OpenRouter and others.</li><li><b>Your company’s cloud:</b> Amazon Bedrock, Google Vertex AI or Azure OpenAI. See below.</li><li><b>On your Mac:</b> Ollama, LM Studio or llama.cpp. No key, and nothing leaves your Mac. See below.</li><li><b>Another server:</b> LiteLLM, or anything that speaks OpenAI’s API.</li></ul>
 <img src="img/win-provider.webp" width="2880" height="1802" loading="lazy" alt="Settings, with the providers to choose from">
 <p>One tiny request checks that it works before anything is saved. You pay your provider directly. Answers show what they cost where the price is known, and you can set a monthly limit.</p>
-<p>A subscription such as Claude Pro or ChatGPT Plus can’t be used: those don’t come with a key for other apps.</p>
+<p>A subscription such as Claude Pro or ChatGPT Plus can’t be used here: those don’t come with a key for other apps. If you have Claude Code, Codex or Cursor on such a plan, let it <a href="#other-ai-apps">ask through Sequelizer</a> instead.</p>
 <h3 id="a-model-on-your-mac">A model on your Mac</h3>
 <p>If Ollama or LM Studio is running, Sequelizer finds it and lists its models: press one and it is set up.</p>
 <p>If you have neither, Ollama is the shorter way:</p>
@@ -75,7 +75,15 @@
 <p>You can also limit it to certain schemas or tables. It isn’t told about the others, and a query that reaches one is refused.</p>
 <p>At no level does it change the schema, grants or settings, or run maintenance. It can write that SQL for you to run.</p>
 <p>These limits don’t rest on the model behaving. Its queries run in a read-only session, with a time limit and a row limit, and each is checked before it runs. If the check isn’t sure, the query is refused.</p>
+<h2 id="other-ai-apps">Other AI apps</h2>
+<p>Claude Code, Codex, Cursor and other apps that speak MCP can ask your databases through Sequelizer, on the plan you already have with them. They use the connections saved here and never get a password.</p>
+<ol><li>Open Settings (<span class="combo"><kbd>⌘</kbd><kbd>,</kbd></span>) › General › <b>Other AI apps</b> and turn it on.</li><li>Pick your app, press <b>Copy</b>, and paste the command in Terminal. For Cursor, put the text in the file <code>.cursor/mcp.json</code> in your home folder.</li><li>Under <b>What they may see</b>, choose for each database. Every one starts at Nothing.</li><li>Ask in that app: “How many orders are in each status in my local shop database?”</li></ol>
+<div class="wide"><table><thead><tr><th>Setting</th><th>What the other app sees</th></tr></thead><tbody><tr><th scope="row">Nothing</th><td>Not even that the database exists</td></tr><tr><th scope="row">Tables</th><td>Names of tables and columns, and their Meaning. It can’t run anything</td></tr><tr><th scope="row">Rows</th><td>It also runs queries that only read, without asking you, and gets up to 500 rows for each</td></tr></tbody></table></div>
+<p>Rows go to that app’s AI provider. For a protected environment you type the database’s name before rows are shared.</p>
+<ul><li><b>It can’t change anything.</b> An <code>UPDATE</code> or a <code>CREATE</code> it writes opens in Query, for you to read and run.</li><li><b>Columns marked Personal are held back,</b> and the schemas and tables you limited the AI to hold here too.</li><li><b>Sequelizer must be open.</b> If a connection asks for its password each time, open it first.</li><li><b>What they asked</b> lists every query, which app wrote it and what came of it. Each opens in Query.</li></ul>
+<p>Turn the switch off and it ends at once for all of them. Turning AI off in Sequelizer, or for one connection, ends it there as well.</p>
 <h2 id="what-is-sent">What is sent</h2>
+<p>This is what Sequelizer sends to the provider you set up. What another app sends to its own is under <a href="#other-ai-apps">Other AI apps</a>.</p>
 <div class="wide"><table><tbody><tr><th scope="row">Always, once you ask</th><td>Your question, the names and types of the tables involved, and what is known of them</td></tr><tr><th scope="row">Unless you turn it off</th><td>The SQL you are working on, and up to three saved queries or questions named like what you ask</td></tr><tr><th scope="row">Only if you allow it</th><td>Rows and common values from the tables. Protected environments start without</td></tr><tr><th scope="row">Never</th><td>Passwords and keys</td></tr></tbody></table></div>
 <p>Mark a column <b>Personal</b> on its table’s Meaning tab, and its values are left out or sent as <code>&lt;redacted&gt;</code>, as you choose. A query that would work one into something else is refused.</p>
 <p>Every statement the AI runs is recorded on this Mac, with who approved it.</p>

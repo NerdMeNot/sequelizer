@@ -86,8 +86,13 @@ If your provider has a model that costs much less than the one you chose, turn o
 - **If you doubt an answer:** press **Ask Sonnet** beside it. Both answers are kept.
 - **To change who answers:** press the model's name under the question box. You can have both in turn, or always one.
 
-Two tries can be wrong in the same way, so this catches most mistakes and not all of them. For the fewest mistakes,
-keep it off.
+In our tests with Claude Haiku 5.5 and Sonnet 5.5, a question cost less than half as much as with Sonnet alone. There is
+a price for that:
+
+- **It is slower.** An answer usually took 9 to 15 seconds, where Sonnet alone took 7 to 10.
+- **Moving up costs more.** About one question in five went on to Sonnet. Those took about 25 seconds on our hardest
+  questions, and cost more than asking Sonnet directly.
+- **It can still be wrong.** Two tries can make the same mistake. For the fewest mistakes, keep it off.
 
 ### Charts
 

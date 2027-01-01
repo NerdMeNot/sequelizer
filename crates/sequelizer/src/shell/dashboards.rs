@@ -364,15 +364,17 @@ impl Dashboards {
     // ---- What the window tells it ----
 
     /// The window is on this database: its dashboards are read, unless
-    /// they are these already.
+    /// they are these already. `elsewhere`, the connection goes to another
+    /// server than it did: what was read there goes.
     pub(super) fn set_place(
         &mut self,
         place: (Box<str>, Box<str>),
         connection: Option<i64>,
+        elsewhere: bool,
         cx: &Context<Self>,
     ) {
         self.connection = connection;
-        if self.place.as_ref() == Some(&place) {
+        if !elsewhere && self.place.as_ref() == Some(&place) {
             return;
         }
         self.place = Some(place);

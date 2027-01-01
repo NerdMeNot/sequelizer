@@ -113,8 +113,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         if self.section() == section {
-            self.list_open = !self.list_open;
-            cx.notify();
+            self.toggle_list(cx);
             return;
         }
         let last_seen = self.tabs_of(section).max_by_key(|(_, tab)| tab.seen);
@@ -146,7 +145,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.query_list = list;
-        self.list_open = true;
+        self.show_list(true, cx);
         if self.section() != Section::Query {
             self.show_section(Section::Query, window, cx);
         }

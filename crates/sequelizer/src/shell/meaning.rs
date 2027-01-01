@@ -400,6 +400,7 @@ impl Meaning {
                     match read {
                         Some(Ok(known)) => {
                             meaning.known = Some(known);
+                            meaning.failed = None;
                             if std::mem::take(&mut meaning.review_next) && meaning.waits(cx) > 0 {
                                 meaning.open_review(cx);
                             }
@@ -444,6 +445,7 @@ impl Meaning {
         cx: &mut Context<Self>,
     ) {
         let asked_for = std::mem::take(&mut self.checking);
+        self.comparing = false;
         let (Some(found), Some(catalog)) = (found, self.catalog.as_ref().map(Arc::clone)) else {
             if asked_for {
                 self.failed = Some("Its statistics couldn't be read just now.".into());

@@ -232,10 +232,14 @@ impl CompareView {
             if query && !side.named && saved.id != self.here && saved.environment.is_protected() {
                 Self::guard(id, &saved.database, cx)
             } else {
+                // A window that went to another database has nothing of this one.
                 let held = windows::connection_of(saved.id, cx);
+                let there = held
+                    .as_ref()
+                    .is_some_and(|held| *held.database() == *saved.database);
                 // A query never reads through the window's session; it reads
                 // with the same secrets in one of its own.
-                let (held, like) = if query {
+                let (held, like) = if query || !there {
                     (None, held.map(|c| Credentials::like(&c.spare())))
                 } else {
                     (held, None)
@@ -1086,6 +1090,12 @@ impl super::Shell {
         let Some(here) = &self.saved else {
             return;
         };
+        // On another database than its own, its other environments have
+        // nothing that matches what is open here.
+        let elsewhere = self.link.connection().is_some() && self.on_its_own().is_none();
+        if elsewhere {
+            return;
+        }
         let siblings = &self.siblings;
         let at = siblings.iter().position(|s| s.id == here.id);
         let later = at.and_then(|at| siblings.iter().skip(at + 1).find(|s| !s.replica));

@@ -310,11 +310,17 @@ impl Shell {
         // in order, so this is the session as this statement left it.
         if let Some(connection) = self.link.connection() {
             let asking = connection.transaction();
+            let asked = connection.spare();
             cx.spawn(async move |shell, cx| {
                 // A connection gone says so on its next statement.
                 if let Ok(state) = asking.await {
                     shell
-                        .update(cx, |shell, cx| shell.transaction_is(state, cx))
+                        .update(cx, |shell, cx| {
+                            // On another connection since, its state is that one's.
+                            if shell.link.connection().is_some_and(|c| asked.is_of(c)) {
+                                shell.transaction_is(state, cx);
+                            }
+                        })
                         .ok();
                 }
             })

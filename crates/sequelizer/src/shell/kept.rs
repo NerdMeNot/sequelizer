@@ -58,6 +58,9 @@ pub(super) struct Saving {
     pub menu: bool,
     /// The tab, by its number, that closes once it is kept.
     then_close: Option<u32>,
+    /// The tab being written to its file, and whether it was saved again
+    /// meanwhile: the second write waits for what the first leaves there.
+    writing: Option<(u32, bool)>,
 }
 
 /// A file's text as the editor holds it, and how the file writes it.
@@ -251,6 +254,10 @@ impl Shell {
         match tab.kept.as_ref().map(|kept| (&kept.home, kept.mark)) {
             Some((Home::File(_), _)) if anew => self.save_to_file(number, window, cx),
             Some((Home::File(path), held)) => {
+                if let Some((_, again)) = self.saving.writing.as_mut().filter(|w| w.0 == number) {
+                    *again = true;
+                    return;
+                }
                 let path = path.clone(); // the writing keeps its own
                 self.write_file(number, path, Some(held), window, cx);
             }
@@ -334,7 +341,7 @@ impl Shell {
     /// Writes tab `number` to `path`, off this thread. `held`: what was
     /// there when it was last seen, or `None` to replace whatever is.
     fn write_file(
-        &self,
+        &mut self,
         number: u32,
         path: PathBuf,
         held: Option<i64>,
@@ -345,6 +352,7 @@ impl Shell {
             return;
         };
         let text: Box<str> = tab.editor.read(cx).text().into(); // written elsewhere
+        self.saving.writing = Some((number, false));
         let writing = cx.background_spawn(async move {
             let wrote = write(&path, &text, held);
             (wrote, mark(&text), path)
@@ -352,13 +360,19 @@ impl Shell {
         cx.spawn_in(window, async move |shell, cx| {
             let (wrote, mark, path) = writing.await;
             shell
-                .update_in(cx, |shell, window, cx| match wrote {
-                    Ok(Wrote::Done) => {
-                        let name = called(&path).into();
-                        shell.is_kept(number, Home::File(path), mark, name, window, cx);
+                .update_in(cx, |shell, window, cx| {
+                    let written = shell.saving.writing.take_if(|w| w.0 == number);
+                    match wrote {
+                        Ok(Wrote::Done) => {
+                            let name = called(&path).into();
+                            shell.is_kept(number, Home::File(path), mark, name, window, cx);
+                            if written.is_some_and(|(_, again)| again) {
+                                shell.save(number, false, window, cx);
+                            }
+                        }
+                        Ok(Wrote::ChangedThere) => Self::ask_over(number, path, window, cx),
+                        Err(why) => shell.not_kept(&called(&path), &why, window, cx),
                     }
-                    Ok(Wrote::ChangedThere) => Self::ask_over(number, path, window, cx),
-                    Err(why) => shell.not_kept(&called(&path), &why, window, cx),
                 })
                 // The window closed meanwhile: it was written all the same.
                 .ok();

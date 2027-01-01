@@ -66,6 +66,23 @@ fn a_tab_is_kept_in_a_file(cx: &mut TestAppContext) {
     assert!(mine.contains("-- mine") && disk(&path) == mine);
     assert!(!cx.did_prompt_for_new_path());
 
+    // Saved again before the first is written: both are this window's own,
+    // and nothing else is said to have changed it.
+    shell.update_in(cx, |s, window, cx| {
+        let editor = Entity::clone(&s.active_tab().unwrap().editor);
+        for more in ["-- one\n", "-- two\n"] {
+            let text = format!("{}{more}", editor.read(cx).text());
+            editor.update(cx, |editor, cx| editor.replace_all(&text, cx));
+            s.save_tab(false, window, cx);
+        }
+    });
+    until(cx, "both to be written", |cx| {
+        let now = text(&shell, cx);
+        now.contains("-- two") && disk(&path) == now
+    });
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt() && !is_changed(&shell, cx));
+
     // Undone by hand to what is kept, it isn't changed.
     cx.simulate_input("x");
     assert!(is_changed(&shell, cx));

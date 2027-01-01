@@ -178,6 +178,17 @@ impl Optimise {
             .map(|(_, outcome)| outcome)
     }
 
+    /// The connection a change would be tried over.
+    #[cfg(all(test, feature = "server-tests"))]
+    pub(in crate::shell) fn tries_on(
+        &self,
+        cx: &Context<Self>,
+    ) -> Option<Task<Result<Connection, SharedString>>> {
+        let place = self.place.as_ref()?;
+        let opening = connect(&ground(place, &self.siblings)?, place, cx);
+        Some(cx.spawn(async move |_, _| opening.await))
+    }
+
     /// Tries the index `key` asks for.
     pub(super) fn try_it(&mut self, key: &str, cx: &mut Context<Self>) {
         if self.trying.is_some() {

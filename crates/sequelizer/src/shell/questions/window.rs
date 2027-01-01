@@ -95,24 +95,32 @@ impl Shell {
         let scope = self.link.scope();
         let key = self.knowledge_key(scope.connection, scope.database);
         let id = self.saved.as_ref().map(|saved| saved.id);
-        let first = self.link.connection().is_some_and(|connection| {
+        let reader = &self.questions.reader;
+        // Whether it is the first connection, or goes elsewhere than the
+        // one before, under whatever name.
+        let (first, elsewhere) = if let Some(connection) = self.link.connection() {
             // A handle on the connection's queue, and the reader's own copy
-            // of where it goes.
+            // of what it is saved as.
             let (like, saved) = (crate::db::Connection::clone(connection), self.saved.clone());
-            self.questions.reader.update(cx, |reader, _| {
-                let first = reader.window().is_none();
+            reader.update(cx, |reader, _| {
+                let before = reader.window();
+                let first = before.is_none();
+                let elsewhere = before.is_some_and(|before| !before.goes_where(connection));
                 reader.set_like(like, saved);
-                first
+                (first, elsewhere)
             })
-        });
+        } else {
+            reader.update(cx, |reader, _| reader.let_go());
+            (false, false)
+        };
         let place = key.clone(); // each section keeps its own
         events::place(self.window_id, key.clone(), cx);
         self.dashboards
             .view
-            .update(cx, |view, cx| view.set_place(place, id, cx));
+            .update(cx, |view, cx| view.set_place(place, id, elsewhere, cx));
         self.questions
             .view
-            .update(cx, |view, cx| view.set_place(key, id, cx));
+            .update(cx, |view, cx| view.set_place(key, id, elsewhere, cx));
         if first {
             // What was opened without a connection is read now.
             self.questions.view.update(cx, Questions::connected);

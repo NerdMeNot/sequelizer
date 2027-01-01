@@ -78,12 +78,17 @@ impl Shell {
             return;
         };
         let asking = connection.origins(&unknown);
+        let asked = connection.spare();
         cx.spawn(async move |shell, cx| {
             // Refused (a transaction that failed, a connection lost): the
             // rows stay as they are, and the next run asks again.
             let Ok(found) = asking.await else { return };
             shell
                 .update(cx, |shell, cx| {
+                    // Another database's numbers name other columns.
+                    if !shell.link.connection().is_some_and(|c| asked.is_of(c)) {
+                        return;
+                    }
                     let gone = unknown.into_iter().map(|origin| (origin, None));
                     shell.origins.extend(gone);
                     let named = found.into_iter();

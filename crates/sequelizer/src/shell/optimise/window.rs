@@ -136,9 +136,7 @@ impl Shell {
         let Some(place) = self.place_here() else {
             return;
         };
-        let Some(target) = self.target_here(&place.connection) else {
-            return;
-        };
+        let target = place.connection.target();
         // As Health names its readings, which are read here too.
         let server = format!(
             "{}@{}:{}/{}",

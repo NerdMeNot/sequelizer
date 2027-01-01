@@ -616,6 +616,12 @@ impl Shell {
         self.saved.as_ref().filter(|s| *s.database == *database)
     }
 
+    /// The saved connection, while the window is connected to its own
+    /// database: what is kept of it is compared with no other's tables.
+    pub(super) fn on_its_own(&self) -> Option<&SavedConnection> {
+        self.own_database(self.link.connection()?.database())
+    }
+
     /// Where knowledge about `database` is kept: its database's, when it
     /// is this saved connection's own; else this connection's.
     pub(super) fn knowledge_key(&self, label: &str, database: &str) -> (Box<str>, Box<str>) {

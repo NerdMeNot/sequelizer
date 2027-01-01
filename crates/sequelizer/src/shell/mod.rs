@@ -1428,12 +1428,16 @@ impl Shell {
             )
     }
 
-    /// Shows one of the active tab's results, or its plan.
     /// Hides or shows the list beside the rail, whichever section is in
     /// front.
     fn toggle_list(&mut self, cx: &mut Context<Self>) {
-        self.list_open = !self.list_open;
-        let open = self.list_open;
+        self.show_list(!self.list_open, cx);
+    }
+
+    /// The list beside the rail is shown or hidden in every section alike:
+    /// the one place that says so, as each draws its own.
+    fn show_list(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.list_open = open;
         let (questions, dashboards) = (&self.questions.view, &self.dashboards.view);
         questions.update(cx, |view, cx| view.set_list(open, cx));
         dashboards.update(cx, |view, cx| view.set_list(open, cx));
@@ -1446,6 +1450,7 @@ impl Shell {
         cx.notify();
     }
 
+    /// Shows one of the active tab's results, or its plan.
     fn show_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
         if let Some(tab) = self.tabs.get_mut(self.active) {
             tab.panel = panel;

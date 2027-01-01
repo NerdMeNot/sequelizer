@@ -130,7 +130,7 @@ impl Shell {
     /// Asks the store whether the window's connection looks like another
     /// saved database, from the catalog just read.
     pub(super) fn look_for_group(&self, catalog: &Arc<Catalog>, cx: &Context<Self>) {
-        let (Some(saved), Some(local)) = (self.saved.as_ref(), cx.try_global::<Local>()) else {
+        let (Some(saved), Some(local)) = (self.on_its_own(), cx.try_global::<Local>()) else {
             return;
         };
         let id = saved.id;
@@ -141,8 +141,11 @@ impl Shell {
             if let Some(Ok(Some(found))) = asking.await {
                 shell
                     .update(cx, |shell, cx| {
-                        shell.group_suggestion = Some(found);
-                        cx.notify();
+                        // On another database since, it says nothing.
+                        if shell.on_its_own().is_some() {
+                            shell.group_suggestion = Some(found);
+                            cx.notify();
+                        }
                     })
                     .ok();
             }

@@ -65,7 +65,7 @@ use sequelizer_store::{
 use crate::ai::{self, Answers, Key, MonthLimit};
 use crate::ai_reader::AiReader;
 use crate::ai_switch;
-use crate::db::{Connection, Credentials, Target};
+use crate::db::{Connection, Target};
 use crate::field::{FieldEvent, TextField};
 use crate::io::Io;
 use crate::local::Local;
@@ -189,6 +189,11 @@ pub struct Place {
 }
 
 impl Place {
+    /// Whether `other` is the same database on the same server.
+    fn is_about(&self, other: &Self) -> bool {
+        self.knowledge == other.knowledge && self.connection.goes_where(&other.connection)
+    }
+
     /// The kind of environment the rules follow. Unknown counts as
     /// protected: the strictest defaults.
     fn protection(&self) -> Protection {
@@ -705,15 +710,25 @@ impl Assistant {
         rules.model.is_none().then(|| Unset::new(rules.keyless))
     }
 
-    /// The window's connection, when it opens or changes database: what
-    /// was asked about the old one no longer applies.
+    /// The window's connection, when it opens, comes back or changes
+    /// database: what was asked about another no longer applies.
     pub fn set_place(&mut self, place: Place, cx: &mut Context<Self>) {
-        let first = self.place.replace(place).is_none();
-        self.catalog = Arc::default();
-        self.tables = Tables::Reading;
-        // A conversation read before the window connected stays, and what
-        // was asked in it goes once the tables are read.
-        if !first {
+        let before = self.place.replace(place);
+        let same = match (&before, &self.place) {
+            (Some(before), Some(now)) => before.is_about(now),
+            // A conversation read before the window connected stays, and
+            // what was asked in it goes once the tables are read.
+            _ => true,
+        };
+        if same && before.is_some() {
+            // Back after it was lost: the AI's own session went with it,
+            // and the tables known stand until they are read again.
+            self.reader = None;
+        } else {
+            self.catalog = Arc::default();
+            self.tables = Tables::Reading;
+        }
+        if !same {
             self.forget(cx);
         }
         self.dev_reopen(cx);
@@ -1029,6 +1044,8 @@ impl Assistant {
         }
         self.reading_again = None;
         self.opening = None;
+        // One still being read would come over what is here next.
+        self.opening_task = None;
         self.faster = None;
         // A description goes on without the conversation.
         self.end_describing(false, cx);
@@ -2681,27 +2698,15 @@ async fn open_reader(this: &WeakEntity<Assistant>, cx: &mut AsyncApp) -> Result<
                 return None;
             }
             let place = assistant.place.as_ref()?;
-            Some(match &place.saved {
-                // Like the window's own session: no Keychain read.
-                Some(saved) => Ok((
-                    windows::prepared(windows::target_of(saved), cx),
-                    Credentials::like(&place.connection.spare()),
-                )),
-                None => match super::dev_target() {
-                    Some((target, password)) => Ok((
-                        windows::prepared(target, cx),
-                        Credentials::password(password),
-                    )),
-                    None => Err("No connection to read through.".to_owned()),
-                },
-            })
+            // To where the window is, with the secrets it signed in with.
+            let (target, credentials) = place.connection.another();
+            Some((windows::prepared(target, cx), credentials))
         })
         .ok()
         .flatten();
-    let Some(needed) = needed else {
+    let Some((target, credentials)) = needed else {
         return Ok(());
     };
-    let (target, credentials) = needed?;
     let target: Target = target.await;
     let opening = cx.update(|cx| AiReader::open(cx.global::<Io>(), target, credentials));
     let reader = opening

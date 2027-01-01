@@ -5,7 +5,7 @@
 
 use std::rc::{Rc, Weak};
 
-use gpui::{AppContext as _, AsyncApp, Context, SharedString, WeakEntity};
+use gpui::{AppContext as _, AsyncApp, Context, SharedString, Task, WeakEntity};
 use sequelizer_engine::question::Blank;
 use sequelizer_engine::result::{Page, ResultColumn};
 use sequelizer_store::SavedConnection;
@@ -13,7 +13,7 @@ use tokio::sync::oneshot;
 
 use super::sheet::{Value, value_said};
 use super::today;
-use crate::db::{Connection, Credentials};
+use crate::db::Connection;
 use crate::io::Io;
 use crate::windows;
 
@@ -33,8 +33,12 @@ type Opened = Result<Connection, SharedString>;
 enum State {
     #[default]
     Closed,
-    /// Being opened, and who waits for it.
-    Opening(Vec<oneshot::Sender<Opened>>),
+    /// Being opened, and who waits for it. Going on to another connection
+    /// drops the opening, so a late one never stands in for the next.
+    Opening {
+        waiting: Vec<oneshot::Sender<Opened>>,
+        _task: Task<()>,
+    },
     Open(Box<Connection>),
 }
 
@@ -55,16 +59,29 @@ pub(in crate::shell) struct Reader {
 pub(in crate::shell) const OFFLINE: &str = "It is read once you\u{2019}re connected.";
 
 impl Reader {
-    /// The window is on another connection: the session is opened afresh
-    /// when next asked for.
+    /// The window is on this connection: on another than before, the
+    /// session is opened afresh when next asked for. Only renamed, what is
+    /// being read goes on.
     pub(in crate::shell) fn set_like(
         &mut self,
         connection: Connection,
         saved: Option<SavedConnection>,
     ) {
+        let same = self.window().is_some_and(|own| own.is(&connection));
         self.like = Some((connection, saved));
+        if same {
+            return;
+        }
         self.state = State::Closed;
         // Another environment may call them otherwise.
+        self.names.clear();
+    }
+
+    /// The window is on no connection for now: nothing is read through the
+    /// one it left.
+    pub(in crate::shell) fn let_go(&mut self) {
+        self.like = None;
+        self.state = State::Closed;
         self.names.clear();
     }
 
@@ -132,20 +149,22 @@ impl Reader {
         if self.going.len() != 1 || !matches!(self.state, State::Open(_)) {
             return;
         }
-        let State::Open(session) = std::mem::replace(&mut self.state, State::Opening(Vec::new()))
-        else {
+        let State::Open(session) = std::mem::take(&mut self.state) else {
             return;
         };
         let stopped = session.cancel(cx.global::<Io>());
-        cx.spawn(async move |reader, cx| {
+        let stopping = cx.spawn(async move |reader, cx| {
             // One that couldn't be stopped ends by itself.
             stopped.await.ok();
             reader
                 .update(cx, |reader, _| reader.opened(&Ok(*session)))
                 // The window closed meanwhile.
                 .ok();
-        })
-        .detach();
+        });
+        self.state = State::Opening {
+            waiting: Vec::new(),
+            _task: stopping,
+        };
     }
 
     /// The session is open, or couldn't be: whoever waits for it is told.
@@ -153,11 +172,7 @@ impl Reader {
         let state = opened.as_ref().map_or(State::Closed, |connection| {
             State::Open(Box::new(Connection::clone(connection)))
         });
-        if !matches!(self.state, State::Opening(_)) {
-            // On another connection since.
-            return;
-        }
-        if let State::Opening(waiting) = std::mem::replace(&mut self.state, state) {
+        if let State::Opening { waiting, .. } = std::mem::replace(&mut self.state, state) {
             for one in waiting {
                 // Whoever asked may have looked away.
                 one.send(opened.clone()).ok();
@@ -184,29 +199,19 @@ impl Reader {
         match &mut self.state {
             // A handle on the session's queue.
             State::Open(connection) => return Ok(Connection::clone(connection)),
-            State::Opening(waiting) => {
+            State::Opening { waiting, .. } => {
                 waiting.push(send);
                 return Err(Waiting(receive));
             }
             State::Closed => {}
         }
-        let target = self
-            .like
-            .as_ref()
-            .and_then(|(connection, saved)| {
-                let target = match saved {
-                    Some(saved) => windows::target_of(saved),
-                    None => crate::shell::dev_target()?.0,
-                };
-                Some((target, Credentials::like(&connection.spare())))
-            })
-            .map(|(target, credentials)| (windows::prepared(target, cx), credentials));
-        let Some((target, credentials)) = target else {
+        let Some((connection, _)) = &self.like else {
             // Nobody waits longer than the sender lives.
             return Err(Waiting(receive));
         };
-        self.state = State::Opening(vec![send]);
-        cx.spawn(async move |reader, cx| {
+        let (target, credentials) = connection.another();
+        let target = windows::prepared(target, cx);
+        let opening = cx.spawn(async move |reader, cx| {
             let target = target.await;
             let opened = cx
                 .update(|cx| Connection::open(cx.global::<Io>(), target, credentials))
@@ -216,8 +221,11 @@ impl Reader {
                 .update(cx, |reader, _| reader.opened(&opened))
                 // The window closed meanwhile.
                 .ok();
-        })
-        .detach();
+        });
+        self.state = State::Opening {
+            waiting: vec![send],
+            _task: opening,
+        };
         Err(Waiting(receive))
     }
 

@@ -500,7 +500,7 @@ impl Shell {
                 self.open_object(schema, name, ObjectKind::Table, true, true, window, cx);
             }
             ArrivedEvent::ShowSchema(name) => {
-                self.list_open = true;
+                self.show_list(true, cx);
                 self.explorer
                     .update(cx, |explorer, cx| explorer.show_schema(name, cx));
                 cx.notify();

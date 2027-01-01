@@ -434,12 +434,7 @@ impl Shell {
         lost.attempt = attempt;
         lost.trying = true;
         cx.notify();
-        let connection = self.link.connection()?;
-        let credentials = Credentials::like(&connection.spare());
-        let target = Target {
-            database: connection.database().into(),
-            ..self.where_connected()?
-        };
+        let (target, credentials) = self.link.connection()?.another();
         Some((windows::prepared(target, cx), credentials))
     }
 
@@ -510,6 +505,7 @@ impl Shell {
             target: Target { database, ..target },
         };
         self.moving.offline = true;
+        self.place_questions(cx);
         cx.notify();
     }
 

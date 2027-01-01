@@ -32,8 +32,13 @@ pub(super) fn ground(place: &Place, siblings: &[SavedConnection]) -> Option<Grou
             here: true,
         });
     }
-    let here = place.saved.as_ref().map(|saved| saved.id);
-    let at = siblings.iter().position(|s| Some(s.id) == here)?;
+    // The others are of the connection's own database: on another one of
+    // its server, none of them is the same.
+    let own = place.saved.as_ref();
+    let here = own
+        .filter(|saved| saved.database == place.database)
+        .map(|saved| saved.id)?;
+    let at = siblings.iter().position(|s| s.id == here)?;
     let (_, nearest) = siblings
         .iter()
         .enumerate()
@@ -53,27 +58,21 @@ pub(super) fn connect(
     place: &Place,
     cx: &App,
 ) -> impl Future<Output = Result<Connection, SharedString>> + use<> {
-    let held = if ground.here {
-        Some(place.connection.spare())
-    } else {
-        let saved = ground.saved.as_ref();
-        saved
-            .and_then(|saved| windows::connection_of(saved.id, cx))
-            .map(|connection| connection.spare())
+    let (target, credentials) = match ground.saved.as_deref().filter(|_| !ground.here) {
+        // Where the window is, which its saved connection may not say.
+        None => place.connection.another(),
+        Some(saved) => {
+            let held = windows::connection_of(saved.id, cx);
+            let credentials = held.map_or_else(
+                || Credentials::of(saved),
+                |connection| Credentials::like(&connection.spare()),
+            );
+            (windows::target_of(saved), credentials)
+        }
     };
-    let target = match &ground.saved {
-        Some(saved) => Some((windows::target_of(saved), Credentials::of(saved))),
-        None => crate::shell::dev_target()
-            .map(|(target, password)| (target, Credentials::password(password))),
-    };
-    let opening = target.map(|(target, credentials)| {
-        let credentials = held.map_or(credentials, |spare| Credentials::like(&spare));
-        (windows::prepared(target, cx), credentials)
-    });
+    let target = windows::prepared(target, cx);
     let cx = cx.to_async();
     async move {
-        let (target, credentials) =
-            opening.ok_or_else(|| SharedString::from("There is nowhere to connect to."))?;
         let target = target.await;
         cx.update(|cx| Connection::open(cx.global::<Io>(), target, credentials))
             .await

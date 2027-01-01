@@ -318,19 +318,15 @@ impl Shell {
                     shell.dev_ask(cx);
                     // ⌘P, if open, can find columns now.
                     shell.finder.update(cx, Finder::refresh);
-                    shell.source = Source {
+                    let source = Source {
                         dialect,
                         catalog,
                         search_path: vec![dialect.home_schema().into()],
                     };
+                    shell.complete_from(source, cx);
                     shell.call_early_ones(cx);
-                    shell.questions_source(cx);
                     shell.read_uses(cx);
                     for tab in &shell.tabs {
-                        // Each editor holds the source; the catalog is shared.
-                        let source = shell.source.clone();
-                        tab.editor
-                            .update(cx, |editor, cx| editor.set_source(source, cx));
                         // `SEQUELIZER_DEV_SUGGEST=<text>` types it into a
                         // blank query, its completion list open.
                         if let Ok(text) = crate::switches::var("SEQUELIZER_DEV_SUGGEST")
@@ -353,27 +349,22 @@ impl Shell {
         .detach();
     }
 
-    /// Where the window's connection goes: its server and login, on the
-    /// database it is on now.
-    pub(super) fn target_here(&self, connection: &Connection) -> Option<Target> {
-        let target = match &self.saved {
-            Some(saved) => windows::target_of(saved),
-            None => match dev_target() {
-                Some((target, _)) => target,
-                // A copy, given the database below.
-                None => self.unsaved_target.clone()?,
-            },
-        };
-        Some(Target {
-            database: connection.database().into(),
-            ..target
-        })
-    }
-
     /// Opens `table` once the window is connected: now, if it is.
     pub fn open_when_connected(&mut self, what: Pending, cx: &mut Context<Self>) {
         self.pending = Some(what);
         cx.notify();
+    }
+
+    /// Every editor, and the sections, complete from `source`.
+    fn complete_from(&mut self, source: Source, cx: &mut Context<Self>) {
+        self.source = source;
+        self.questions_source(cx);
+        for tab in &self.tabs {
+            // Each editor holds the source; the catalog is shared.
+            let source = self.source.clone();
+            tab.editor
+                .update(cx, |editor, cx| editor.set_source(source, cx));
+        }
     }
 
     /// What was asked for before the connection opened, opened at the
@@ -497,11 +488,16 @@ impl Shell {
             .link
             .connection()
             .filter(|_| login == Login::AsOpen)
-            .map(|c| Credentials::like(&c.spare()));
-        let (target, credentials, label, id) = if let Some(saved) = &self.saved {
+            .map(Connection::another);
+        let id = self.saved.as_ref().map(|saved| saved.id);
+        let (target, credentials, label, id) = if let Some((target, credentials)) = like {
+            // The new link's own copy of the name.
+            let label = self.link.scope().connection.into();
+            (target, credentials, label, id)
+        } else if let Some(saved) = &self.saved {
             (
                 windows::target_of(saved),
-                like.unwrap_or_else(|| Credentials::of(saved)),
+                Credentials::of(saved),
                 // The new link's own copy of the name.
                 saved.name.clone(),
                 Some(saved.id),
@@ -543,6 +539,17 @@ impl Shell {
                     shell.txn.ended();
                     shell.link = Self::connect(target, credentials, label, id, cx);
                     shell.explorer.update(cx, Explorer::clear);
+                    // What was read of the database left says nothing of
+                    // this one, whether or not its own can be read.
+                    shell.group_suggestion = None;
+                    shell.misfit = None;
+                    shell.origins.clear();
+                    shell.place_questions(cx);
+                    let none_yet = Source {
+                        catalog: Arc::default(),
+                        ..shell.source.clone()
+                    };
+                    shell.complete_from(none_yet, cx);
                     cx.notify();
                 })
                 .ok();

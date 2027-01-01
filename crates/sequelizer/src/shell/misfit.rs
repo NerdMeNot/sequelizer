@@ -30,7 +30,7 @@ impl Shell {
     /// Asks the store whether this window's database is really the one it
     /// was added to, from the catalog just read.
     pub(super) fn look_for_misfit(&self, catalog: &Arc<Catalog>, cx: &Context<Self>) {
-        let (Some(saved), Some(local)) = (self.saved.as_ref(), cx.try_global::<Local>()) else {
+        let (Some(saved), Some(local)) = (self.on_its_own(), cx.try_global::<Local>()) else {
             return;
         };
         let id = saved.id;
@@ -42,8 +42,11 @@ impl Shell {
             if let Some(Ok(found)) = asking.await {
                 shell
                     .update(cx, |shell, cx| {
-                        shell.misfit = found;
-                        cx.notify();
+                        // On another database since, it says nothing.
+                        if shell.on_its_own().is_some() {
+                            shell.misfit = found;
+                            cx.notify();
+                        }
                     })
                     .ok();
             }

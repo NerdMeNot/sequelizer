@@ -182,6 +182,13 @@ pub struct Spare {
 }
 
 impl Spare {
+    /// Whether it is `connection`'s: what was asked of one let go since
+    /// says nothing of the next.
+    pub fn is_of(&self, connection: &Connection) -> bool {
+        let own = self.secrets.upgrade();
+        own.is_some_and(|own| own.same_channel(&connection.secrets))
+    }
+
     /// The secret the connection signed in with, if it had one.
     async fn secret(&self, which: Secret) -> Result<Option<Box<str>>, Error> {
         let secrets = self.secrets.upgrade().ok_or_else(gone)?;
@@ -1219,10 +1226,9 @@ pub struct Connection {
     requests: mpsc::Sender<Request>,
     /// The secrets it signed in with, for others like it.
     secrets: mpsc::Sender<AskedSecret>,
-    /// Which database it is connected to, for history and the status bar.
-    database: Box<str>,
-    /// The login it signed in as, for the toolbar.
-    user: Box<str>,
+    /// Where it goes: what everything else opened for the window follows,
+    /// whatever its saved connection says by now.
+    target: Arc<Target>,
     canceller: Stop,
     capabilities: Capabilities,
     /// A server others use too is behind it: a lake's catalog may be a file.
@@ -1499,6 +1505,27 @@ impl Target {
     /// program reads it itself, or its driver waits for each answer.
     pub(crate) const fn has_a_thread(&self) -> bool {
         self.file.is_some() || self.lake.is_some() || self.server.is_mysql()
+    }
+
+    /// As it is kept to connect there again: a file made now isn't made a
+    /// second time, and what is read just before connecting is read then.
+    fn again_there(self) -> Self {
+        Self {
+            helpers: None,
+            trusted_hosts: Box::default(),
+            file: self.file.map(|file| FileTarget {
+                make: false,
+                ..file
+            }),
+            tls_files: match self.tls_files.saved {
+                Some(saved) => TlsCopies {
+                    saved: Some(saved),
+                    ..TlsCopies::default()
+                },
+                None => self.tls_files,
+            },
+            ..self
+        }
     }
 
     /// Where it is, in words: its server, or the file it is, or a lake is
@@ -1849,16 +1876,15 @@ impl Connection {
                 let picked = target.engine();
                 let mut read = read_saying(&target, credentials, &mut say).await?;
                 let accepted = std::mem::take(&mut read.remember);
-                // The lake's thread has the target; the window keeps the
-                // names it shows.
-                let (database, user) = (target.database.clone(), target.user.clone());
+                // The lake's thread has the target; the window keeps where
+                // it goes, to open others there.
+                let kept_target = target.clone().again_there();
                 let (opened, ended, kept) = inside::open(target, read, queue, say).await?;
                 remember_all(accepted).await?;
                 return Ok(Self {
                     requests,
                     secrets: kept.answered(),
-                    database,
-                    user,
+                    target: Arc::new(kept_target),
                     canceller: Stop::Inside(
                         opened.canceller,
                         opened.engine.unwrap_or(picked),
@@ -1875,8 +1901,7 @@ impl Connection {
             let connection = Self {
                 requests,
                 secrets: kept.answered(),
-                database: target.database,
-                user: target.user,
+                target: Arc::new(target.again_there()),
                 canceller: Stop::Pg(Box::new(server.canceller())),
                 capabilities: server.capabilities(),
                 served: true,
@@ -1903,7 +1928,41 @@ impl Connection {
     }
 
     pub fn database(&self) -> &str {
-        &self.database
+        &self.target.database
+    }
+
+    /// Where it goes.
+    pub fn target(&self) -> &Target {
+        &self.target
+    }
+
+    /// Where it goes, and its secrets: for another connection to the very
+    /// place it is on. Given to `windows::prepared` before opening.
+    pub fn another(&self) -> (Target, Credentials) {
+        // The new connection's own copy.
+        (
+            Target::clone(&self.target),
+            Credentials::like(&self.spare()),
+        )
+    }
+
+    /// Whether `other` goes to the same database on the same server, by
+    /// whichever login or way.
+    pub fn goes_where(&self, other: &Self) -> bool {
+        fn place(target: &Target) -> impl PartialEq + '_ {
+            (
+                (target.server, &target.host, target.port),
+                &target.database,
+                &target.lake,
+                target.file.as_ref().map(|file| &file.path),
+            )
+        }
+        place(&self.target) == place(&other.target)
+    }
+
+    /// Whether `other` is a handle on this very connection.
+    pub fn is(&self, other: &Self) -> bool {
+        self.requests.same_channel(&other.requests)
     }
 
     /// Whether the connection's socket has ended.
@@ -1933,7 +1992,7 @@ impl Connection {
     }
 
     pub fn user(&self) -> &str {
-        &self.user
+        &self.target.user
     }
 
     /// What the server can do: screens read this, never the engine.

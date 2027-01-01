@@ -25,6 +25,7 @@ mod optimise;
 mod questions;
 mod reader;
 mod reshape;
+mod switching;
 mod why;
 mod words;
 
@@ -226,8 +227,7 @@ fn a_question_waits_for_the_tables_and_a_failure_says_where_to_fix_it(cx: &mut T
     let assistant = shell.read_with(cx, |s, _| Entity::clone(&s.assistant));
     // As when the window moves to another database: the tables are read again.
     assistant.update(cx, |assistant, cx| {
-        let place = assistant.place().cloned().unwrap();
-        assistant.set_place(place, cx);
+        assistant.unread_tables();
         assert!(assistant.ask("How many orders are there?", cx));
     });
     assistant.read_with(cx, |assistant, _| {
@@ -255,8 +255,7 @@ fn a_question_waits_for_the_tables_and_a_failure_says_where_to_fix_it(cx: &mut T
     });
 
     assistant.update(cx, |assistant, cx| {
-        let place = assistant.place().cloned().unwrap();
-        assistant.set_place(place, cx);
+        assistant.unread_tables();
         assistant.ask("Which table is biggest?", cx);
         assistant.unqueue(cx);
         assistant.set_catalog(std::sync::Arc::default(), cx);
@@ -265,8 +264,8 @@ fn a_question_waits_for_the_tables_and_a_failure_says_where_to_fix_it(cx: &mut T
     assistant.read_with(cx, |assistant, _| {
         assert_eq!(
             assistant.asked_count(),
-            0,
-            "a question taken back isn't asked"
+            1,
+            "a question taken back isn't asked, and the one before stays"
         );
     });
 }
@@ -348,6 +347,8 @@ fn a_drafted_write_is_planned_named_on_production_and_held_to_its_trial(cx: &mut
         let mut place = a.place().cloned().unwrap();
         place.environment = Environment::starting("development");
         a.set_place(place, cx);
+        // The same database, so what was said stays: a conversation anew.
+        a.forget(cx);
     });
     let moving = "UPDATE public.sqz_app_drafted SET status = 'shipped' WHERE status = 'paid'";
     let shown = answer(moving);

@@ -857,7 +857,7 @@ impl Shell {
                 self.open_object(schema, name, ObjectKind::Table, true, true, window, cx);
             }
             ChangedEvent::OpenSchema(schema) => {
-                self.list_open = true;
+                self.show_list(true, cx);
                 self.explorer
                     .update(cx, |explorer, cx| explorer.show_schema(schema, cx));
                 cx.notify();

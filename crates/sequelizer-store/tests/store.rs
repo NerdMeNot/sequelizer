@@ -817,62 +817,6 @@ fn saved_sql_is_kept_by_name_per_database_newest_first() {
 }
 
 #[test]
-fn readings_are_kept_hourly_and_measure_growth_from_the_earliest_of_the_week() {
-    use sequelizer_engine::overview::{Reading, TableReading};
-    use std::time::{Duration, SystemTime};
-    let mut store = Store::open_in_memory().unwrap();
-    let now = SystemTime::now();
-    let hour = Duration::from_hours(1);
-    let reading = |at: SystemTime, bytes: u64| Reading {
-        at,
-        bytes,
-        next_xid: Some(bytes / 10),
-        tables: vec![TableReading {
-            schema: "public".into(),
-            name: "orders".into(),
-            bytes: bytes / 2,
-            inserted: Some(bytes / 100),
-        }],
-    };
-    assert_eq!(store.baseline(PROD, now).unwrap(), None);
-    // Ten days of readings, two an hour apart each day.
-    for day in (0..10).rev() {
-        let at = now - hour * 24 * day;
-        assert!(
-            store
-                .keep_reading(PROD, &reading(at, 1_000 + u64::from(day)))
-                .unwrap()
-        );
-        // Less than an hour after another: not kept.
-        let soon = at + Duration::from_mins(20);
-        assert!(!store.keep_reading(PROD, &reading(soon, 5)).unwrap());
-    }
-    let baseline = store.baseline(PROD, now).unwrap().unwrap();
-    // The earliest within eight days: 8 days ago (1,008 bytes).
-    assert_eq!(baseline.bytes, 1_008);
-    assert_eq!(baseline.next_xid, Some(100));
-    assert_eq!(baseline.tables.len(), 1);
-    assert_eq!(baseline.tables[0].inserted, Some(10));
-    // Other databases are their own.
-    assert_eq!(store.baseline(DEV, now).unwrap(), None);
-    // Readings older than five weeks are forgotten as new ones come.
-    store
-        .keep_reading(PROD, &reading(now - hour * 24 * 40, 1))
-        .unwrap();
-    store
-        .keep_reading(PROD, &reading(now + hour * 2, 2))
-        .unwrap();
-    assert_eq!(
-        store
-            .baseline(PROD, now - hour * 24 * 38)
-            .unwrap()
-            .map(|r| r.bytes),
-        Some(1_009),
-        "the 40-day-old one is gone"
-    );
-}
-
-#[test]
 fn structure_changes_are_kept_between_catalog_reads() {
     use std::time::SystemTime;
     let mut store = Store::open_in_memory().unwrap();
@@ -1998,56 +1942,6 @@ fn a_lone_databases_knowledge_goes_with_it_when_it_joins_another() {
     assert_eq!(store.questions(now).unwrap().len(), 1);
     assert_eq!(store.dashboards(now).unwrap().len(), 1);
     assert_eq!(store.events(now).unwrap().len(), 1);
-}
-
-#[test]
-fn each_environment_has_the_table_its_last_catalog_had() {
-    let mut store = Store::open_in_memory().unwrap();
-    let prod = store
-        .save_connection(None, &settings("prod-orders"))
-        .unwrap();
-    let orders = store.connections().unwrap()[0].group.id;
-    let staging = store
-        .save_connection(
-            None,
-            &ConnectionSettings {
-                environment: 3,
-                joining: Joining::Group(orders),
-                ..settings("staging-orders")
-            },
-        )
-        .unwrap();
-    store
-        .save_connection(
-            None,
-            &ConnectionSettings {
-                joining: Joining::Group(orders),
-                replica: true,
-                ..settings("prod-orders-ro")
-            },
-        )
-        .unwrap();
-    store
-        .save_catalog(
-            Scope {
-                connection: "staging-orders",
-                database: "orders",
-            },
-            "v1",
-            &catalog(),
-        )
-        .unwrap();
-    let name = Name::new("public", "orders");
-    let found = store.tables_elsewhere(orders, prod, &name).unwrap();
-    // Not itself, not the replica: staging alone.
-    assert_eq!(found.len(), 1);
-    assert_eq!(found[0].connection, staging);
-    assert!(found[0].read && found[0].ahead);
-    assert_eq!(found[0].table.as_ref().unwrap().columns.len(), 3);
-    let missing = store
-        .tables_elsewhere(orders, prod, &Name::new("public", "nope"))
-        .unwrap();
-    assert!(missing[0].read && missing[0].table.is_none());
 }
 
 #[test]

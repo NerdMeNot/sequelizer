@@ -5,7 +5,7 @@ use sequelizer_engine::sessions::{Activity, Session, State};
 use tokio_postgres::Row;
 use tokio_postgres::types::Type;
 
-use crate::overview::seconds;
+use crate::glance::seconds;
 use crate::table::unsigned;
 use crate::{Error, Result, Server};
 

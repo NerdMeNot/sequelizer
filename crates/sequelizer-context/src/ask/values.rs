@@ -1,17 +1,12 @@
 //! A column's values, kept on this Mac so a question's words can be matched
 //! to them without sending them anywhere: "clothing" is
 //! `product_categories.name = 'Clothing'`. A person switches a column on;
-//! only text columns with few values are kept, and only as many as
-//! [`MAX_VALUES`], each cut to [`MAX_CHARS`].
+//! only text columns with few values are kept, each cut to [`MAX_CHARS`].
 
 use std::collections::HashMap;
 
 use super::text::{close, normal};
 use crate::Name;
-
-/// The most values kept for one column: past it, a question's words are
-/// looked up in the database once instead.
-pub const MAX_VALUES: usize = 1_000;
 
 /// The longest value kept, in characters.
 pub const MAX_CHARS: usize = 120;

@@ -5850,12 +5850,11 @@ async fn explains_without_running_and_runs_only_to_roll_back() {
         .unwrap();
 }
 
-/// The overview reads what a database holds without failing on what the
-/// login may not see, the statement statistics' state, or the person's
-/// transaction; a profile reads only `pg_stats`.
+/// A database at first sight is read without failing on what the login may
+/// not see, a lock or the person's transaction; a profile reads only
+/// `pg_stats`.
 #[tokio::test]
-async fn the_overview_and_a_profile_read_statistics_only() {
-    use sequelizer_engine::overview::{Busy, Standby};
+async fn first_sight_and_a_profile_read_statistics_only() {
     let admin = admin().await;
     // One at a time: a database is never made or dropped in a transaction.
     for sql in [
@@ -5889,61 +5888,10 @@ async fn the_overview_and_a_profile_read_statistics_only() {
     )
     .await
     .unwrap();
-    // Installed, but not loaded at server start: unreadable, not a failure.
-    let installed = db
-        .batch_execute("CREATE EXTENSION IF NOT EXISTS pg_stat_statements")
-        .await
-        .is_ok();
-
     let mut server = Server::connect(&options_for("sqz_overview")).await.unwrap();
-    let overview = server.overview().await.unwrap();
-    assert_eq!(&*overview.database, "sqz_overview");
-    assert_eq!(&*overview.user, "postgres");
-    assert!(overview.bytes > 0);
-    assert_eq!(overview.tables, 2, "a partitioned table counts once");
-    assert_eq!(overview.schemas, 1);
-    assert_eq!(&*overview.by_schema[0].name, "shop");
-    let names: Vec<&str> = overview.largest.iter().map(|t| &*t.name).collect();
-    assert!(
-        names.contains(&"orders") && names.contains(&"events"),
-        "{names:?}"
-    );
-    assert!(
-        !names.contains(&"events_2025"),
-        "partitions are their table's"
-    );
-    let events = overview
-        .largest
-        .iter()
-        .find(|t| &*t.name == "events")
-        .unwrap();
-    assert!(events.bytes > 0);
-    assert_eq!(events.rows, Some(400));
-    assert!(overview.sessions.total >= 1 && overview.sessions.max >= overview.sessions.total);
-    assert!(overview.sessions.idle_in_transaction.is_some());
-    assert!(overview.blocking.is_some());
-    assert!(overview.oldest_xid.is_some_and(|x| x.freeze_max_age > 0));
-    assert!(overview.next_xid.is_some());
-    assert!(
-        overview
-            .cache
-            .as_ref()
-            .is_some_and(|c| !c.buffers.is_empty())
-    );
-    assert_eq!(overview.standby, Standby::Alone);
-    if installed {
-        assert!(
-            matches!(overview.busy, Busy::Unreadable(_) | Busy::Measured { .. }),
-            "{:?}",
-            overview.busy
-        );
-    } else {
-        assert_eq!(overview.busy, Busy::NotInstalled);
-    }
-
     first_sight(&server, &db).await;
     reads_inside_a_transaction(&mut server).await;
-    sees_who_blocks(&server).await;
+    sees_that_one_waits(&server).await;
     profiles_read_statistics(&server).await;
 
     a_limited_login_sees_less().await;
@@ -6151,7 +6099,7 @@ async fn reads_inside_a_transaction(server: &mut Server) {
         .run("CREATE TABLE shop.mine (id int)", 10)
         .await
         .unwrap();
-    server.overview().await.unwrap();
+    server.arrival().await.unwrap();
     server.profile("shop", "orders").await.unwrap();
     server
         .run("INSERT INTO shop.mine VALUES (1)", 10)
@@ -6171,9 +6119,6 @@ async fn a_limited_login_sees_less() {
     )
     .await
     .unwrap();
-    let overview = limited.overview().await.unwrap();
-    assert_eq!(overview.sessions.idle_in_transaction, None);
-    assert_eq!(overview.blocking, None);
     let profile = limited.profile("shop", "orders").await.unwrap();
     let names: Vec<&str> = profile.columns.iter().map(|c| &*c.name).collect();
     assert_eq!(names, ["status"]);
@@ -6196,10 +6141,10 @@ async fn a_limited_login_sees_less() {
     );
 }
 
-/// A session others wait on shows in the overview, which never waits on
-/// the lock itself.
+/// That a session waits is seen, and a database at first sight never waits
+/// on the lock itself.
 #[cfg(test)]
-async fn sees_who_blocks(server: &Server) {
+async fn sees_that_one_waits(server: &Server) {
     // A session others wait on.
     let calm = server.trouble(Duration::ZERO).await.unwrap();
     assert_eq!((calm.waiting, calm.waited), (0, 0));
@@ -6237,30 +6182,14 @@ async fn sees_who_blocks(server: &Server) {
     // Not for long enough to be worth saying.
     let brief = limited.trouble(Duration::from_mins(10)).await.unwrap();
     assert_eq!(brief.waiting, 0);
-    let mut seen = None;
-    for _ in 0..50 {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        // Never waits behind the lock: the locked table's size is the
-        // catalog's estimate meanwhile.
-        let overview = tokio::time::timeout(Duration::from_secs(5), server.overview())
-            .await
-            .expect("the overview doesn't wait on a locked table")
-            .unwrap();
-        let orders = overview
-            .largest
-            .iter()
-            .find(|t| &*t.name == "orders")
-            .unwrap();
-        assert!(orders.locked);
-        assert!(orders.bytes > 0);
-        if let Some(blocker) = overview.blocking.unwrap_or_default().into_iter().next() {
-            seen = Some(blocker);
-            break;
-        }
-    }
-    let blocker = seen.expect("the waiting session is seen");
-    assert_eq!(blocker.waiting, 1);
-    assert_eq!(&*blocker.state, "idle in transaction");
+    // Never waits behind the lock: the locked table's size is the catalog's
+    // estimate meanwhile.
+    let arrival = tokio::time::timeout(Duration::from_secs(5), server.arrival())
+        .await
+        .expect("first sight doesn't wait on a locked table")
+        .unwrap();
+    let orders = arrival.listed.iter().find(|t| &*t.name == "orders");
+    assert!(orders.unwrap().bytes > 0);
     holder.batch_execute("ROLLBACK").await.unwrap();
     waiting.await.unwrap();
 }

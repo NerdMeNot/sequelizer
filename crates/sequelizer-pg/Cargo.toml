@@ -17,7 +17,6 @@ sequelizer-context.workspace = true
 sequelizer-engine.workspace = true
 sequelizer-net.workspace = true
 tokio-postgres.workspace = true
-postgres-protocol.workspace = true
 futures-core.workspace = true
 futures-sink.workspace = true
 rustls.workspace = true

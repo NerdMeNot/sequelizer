@@ -4,9 +4,9 @@
 //! each connection.
 
 use rusqlite::{Transaction, params};
-use sequelizer_context::{Catalog, Likeness, Name, Table, likeness};
+use sequelizer_context::{Catalog, Likeness, likeness};
 
-use crate::{Environment, Error, Result, SavedConnection, Scope, Store};
+use crate::{Error, Result, SavedConnection, Scope, Store};
 
 /// A database, as the person named it: "orders".
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,22 +30,6 @@ pub struct Suggestion {
 #[must_use]
 pub fn database_key(group: i64) -> String {
     format!("database:{group}")
-}
-
-/// A table as another environment of its database has it, from the
-/// catalog last cached there: never read from its server here.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Elsewhere {
-    pub connection: i64,
-    pub environment: Environment,
-    /// `None` when that environment has no such table.
-    pub table: Option<Table>,
-    /// Whether a catalog was cached there at all; without one, nothing is
-    /// known of it yet.
-    pub read: bool,
-    /// Earlier in the pipeline than the one asking: a change there is on
-    /// its way.
-    pub ahead: bool,
 }
 
 /// Which database a connection being saved belongs to.
@@ -221,42 +205,6 @@ impl Store {
                 .iter()
                 .any(|(g, .., env, replica)| *g == group && *env == environment && !replica),
         }))
-    }
-
-    /// Table `name` on each other environment of database `group` (not
-    /// `except`, the one asking, and not replicas, which copy another),
-    /// in pipeline order.
-    pub fn tables_elsewhere(&self, group: i64, except: i64, name: &Name) -> Result<Vec<Elsewhere>> {
-        let order = self.environments()?;
-        let at = |id: i64| order.iter().position(|e| e.id == id).unwrap_or(usize::MAX);
-        let members: Vec<_> = self
-            .connections()?
-            .into_iter()
-            .filter(|c| c.group.id == group && !c.replica)
-            .collect();
-        let mine = members
-            .iter()
-            .find(|c| c.id == except)
-            .map_or(usize::MAX, |c| at(c.environment.id));
-        let mut found = members
-            .into_iter()
-            .filter(|c| c.id != except)
-            .map(|c| {
-                let cached = self.load_catalog(Scope {
-                    connection: &c.name,
-                    database: &c.database,
-                })?;
-                Ok(Elsewhere {
-                    connection: c.id,
-                    read: cached.is_some(),
-                    table: cached.and_then(|(_, catalog)| catalog.get(name).cloned()),
-                    ahead: at(c.environment.id) < mine,
-                    environment: c.environment,
-                })
-            })
-            .collect::<Result<Vec<_>>>()?;
-        found.sort_by_key(|e| at(e.environment.id));
-        Ok(found)
     }
 
     /// Never asks again whether `connection` belongs in database `group`.

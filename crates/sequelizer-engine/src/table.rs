@@ -436,15 +436,6 @@ impl TableDetails {
             grants: self.grants.len(),
         }
     }
-
-    /// The foreign key `column` is the first column of, for the
-    /// Structure tab.
-    #[must_use]
-    pub fn reference_from(&self, column: &str) -> Option<&Reference> {
-        self.points_to
-            .iter()
-            .find(|r| r.columns.first().is_some_and(|c| **c == *column))
-    }
 }
 
 /// How many of each the table has, for the tabs' labels.

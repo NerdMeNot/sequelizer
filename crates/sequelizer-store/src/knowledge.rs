@@ -264,28 +264,6 @@ impl Store {
             .optional()?)
     }
 
-    /// Every change waiting for a person on a table's text (not the
-    /// database's or a schema's), in name order.
-    pub fn all_proposals(&self, scope: Scope<'_>) -> Result<Vec<(Name, Proposal)>> {
-        let mut statement = self.db.prepare(
-            "SELECT schema, tbl, base, text, why, at FROM knowledge_proposal
-             WHERE connection = ?1 AND database = ?2 AND tbl <> ''
-             ORDER BY schema, tbl",
-        )?;
-        let rows = statement.query_map(params![scope.connection, scope.database], |r| {
-            Ok((
-                Name::new(&r.get::<_, String>(0)?, &r.get::<_, String>(1)?),
-                Proposal {
-                    base: r.get(2)?,
-                    text: r.get::<_, String>(3)?.into(),
-                    why: r.get::<_, String>(4)?.into(),
-                    at: time(r.get(5)?),
-                },
-            ))
-        })?;
-        rows.map(|row| row.map_err(Into::into)).collect()
-    }
-
     /// Lets go of the change waiting on `table`'s text, undone in full.
     pub fn drop_knowledge_proposal(&self, scope: Scope<'_>, table: Option<&Name>) -> Result<bool> {
         let (schema, tbl) = keys(table);

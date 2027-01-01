@@ -89,17 +89,6 @@ pub fn naming(text: &str, columns: &[Box<str>]) -> Vec<usize> {
         .collect()
 }
 
-/// The columns of `table` that `text` never names.
-#[must_use]
-pub fn unmentioned<'a>(text: &str, table: &'a Table) -> Vec<&'a str> {
-    table
-        .columns
-        .iter()
-        .map(|column| &*column.name)
-        .filter(|name| !text.lines().any(|line| names(line, name)))
-        .collect()
-}
-
 /// One line of a [`Diff`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Line<'a> {
@@ -496,19 +485,6 @@ mod tests {
     fn only_lines_naming_a_gone_column_as_a_word_are_found() {
         let text = "## Columns\n- reason: what the agent typed\n- reason_note: later\n- amount (not the reason)";
         assert_eq!(naming(text, &[Box::from("reason")]), [1, 3]);
-    }
-
-    #[test]
-    fn columns_the_text_never_names_are_listed() {
-        let table = refunds(&[
-            ("id", "bigint"),
-            ("amount_cents", "bigint"),
-            ("meta", "jsonb"),
-        ]);
-        assert_eq!(
-            unmentioned("- amount_cents: in cents\n- id is the key", &table),
-            ["meta"]
-        );
     }
 
     #[test]

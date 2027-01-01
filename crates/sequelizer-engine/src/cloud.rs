@@ -32,22 +32,6 @@ impl Cloud {
             _ => &[],
         }
     }
-
-    /// Whose database is at `host`, where its name says so.
-    #[must_use]
-    pub fn of_host(host: &str) -> Option<Self> {
-        let host = host.to_ascii_lowercase();
-        let ends = |ends: &[&str]| ends.iter().any(|end| host.ends_with(end));
-        if ends(&[".rds.amazonaws.com", ".rds.amazonaws.com.cn"]) {
-            Some(Self::Aws)
-        } else if ends(&[".postgres.database.azure.com", ".mysql.database.azure.com"]) {
-            Some(Self::Azure)
-        } else if ends(&[".sql.goog"]) {
-            Some(Self::Google)
-        } else {
-            None
-        }
-    }
 }
 
 /// Who it signs in as there.
@@ -158,15 +142,9 @@ mod tests {
     }
 
     #[test]
-    fn an_address_says_whose_it_is_and_in_which_region() {
+    fn an_address_says_in_which_region_it_is() {
         let amazon = "shop.abc123.eu-west-1.rds.amazonaws.com";
-        assert_eq!(Cloud::of_host(amazon), Some(Cloud::Aws));
         assert_eq!(region_of(amazon), Some("eu-west-1"));
-        assert_eq!(
-            Cloud::of_host("Shop.Postgres.Database.Azure.com"),
-            Some(Cloud::Azure)
-        );
-        assert_eq!(Cloud::of_host("10.0.0.4"), None);
         assert_eq!(region_of("db.example.eu"), None);
         assert_eq!(region_of("shop.rds.amazonaws.com"), None);
     }

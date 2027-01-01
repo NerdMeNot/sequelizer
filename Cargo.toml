@@ -52,9 +52,6 @@ rusqlite = { version = "0.43.0", default-features = false, features = ["bundled"
 
 # PostgreSQL wire driver. `runtime` is its tokio TCP and timeouts; nothing else.
 tokio-postgres = { version = "0.7.19", default-features = false, features = ["runtime"] }
-# Already built by tokio-postgres. Used for its SCRAM-SHA-256 hashing, so the AI login's
-# password is never sent to the server, or kept anywhere, as plain text.
-postgres-protocol = { version = "0.6.13", default-features = false }
 # Already built by tokio-postgres. Only its `Sink` trait, to stream an import's rows
 # with COPY; the trait needs none of its features.
 futures-core = { version = "0.3.34", default-features = false }

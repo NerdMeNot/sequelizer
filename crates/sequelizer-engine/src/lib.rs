@@ -55,7 +55,6 @@ pub mod lake;
 pub mod monitor;
 mod object;
 pub mod optimise;
-pub mod overview;
 pub mod pasted;
 pub mod plan;
 pub mod profile;
@@ -180,20 +179,6 @@ impl Engine {
             Self::Turso => "libsql",
             Self::MySql => "mysql",
             Self::MariaDb => "mariadb",
-        }
-    }
-
-    /// The short name in tight places, before a version: "PG 16.4".
-    #[must_use]
-    pub const fn short_name(self) -> &'static str {
-        match self {
-            Self::Postgres => "PG",
-            Self::DuckLake => "DuckLake",
-            Self::DuckDb => "DuckDB",
-            Self::Sqlite => "SQLite",
-            Self::Turso => "Turso",
-            Self::MySql => "MySQL",
-            Self::MariaDb => "MariaDB",
         }
     }
 

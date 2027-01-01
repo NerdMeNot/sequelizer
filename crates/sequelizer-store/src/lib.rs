@@ -33,14 +33,13 @@ mod shift;
 mod threads;
 mod uses;
 mod values;
-mod verified;
 
 pub use ai::{AiProvider, AiSpend, AiUse, Check, JobSpend, KeyFrom};
 pub use connection_ai::ConnectionAi;
 pub use dashboards::{Dashboard, KeptView};
 pub use environment::{Environment, EnvironmentProblem};
 pub use events::Event;
-pub use group::{Elsewhere, Group, Joining, Suggestion, database_key};
+pub use group::{Group, Joining, Suggestion, database_key};
 pub use knowledge::{KNOWLEDGE_VERSIONS, Knowledge, Proposal, Write, Written};
 pub use misfit::{Misfit, Side};
 pub use open_tabs::{KeptQuery, KeptTab, LeftOff};
@@ -53,7 +52,6 @@ pub use threads::{
 };
 pub use uses::{Kept, KeptAs};
 pub use values::{KeptColumn, ValueWord};
-pub use verified::Verified;
 
 use std::borrow::Cow;
 use std::path::Path;
@@ -63,7 +61,6 @@ use rusqlite::{Connection, OptionalExtension, params};
 use sequelizer_context::{Catalog, Shift};
 use sequelizer_engine::cloud::CloudLogin;
 use sequelizer_engine::lake::LakePlace;
-use sequelizer_engine::overview::{Reading, TableReading};
 use sequelizer_engine::storage::StoreKeys;
 use sequelizer_engine::way::Way;
 use sequelizer_engine::{
@@ -1221,105 +1218,6 @@ impl Store {
         Ok(())
     }
 
-    /// Keeps `reading` unless one was kept less than an hour before it,
-    /// and forgets readings older than five weeks. Returns whether it was
-    /// kept.
-    pub fn keep_reading(&mut self, scope: Scope<'_>, reading: &Reading) -> Result<bool> {
-        let at = seconds(reading.at);
-        let tx = self.db.transaction()?;
-        let recent: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM reading WHERE connection = ?1 AND database = ?2
-                            AND at > ?3 - 3600)",
-            params![scope.connection, scope.database, at],
-            |r| r.get(0),
-        )?;
-        if recent {
-            return Ok(false);
-        }
-        let id: i64 = tx.query_row(
-            "INSERT INTO reading (connection, database, at, bytes, next_xid)
-             VALUES (?1, ?2, ?3, ?4, ?5) RETURNING id",
-            params![
-                scope.connection,
-                scope.database,
-                at,
-                stored(reading.bytes),
-                reading.next_xid.map(stored)
-            ],
-            |r| r.get(0),
-        )?;
-        {
-            let mut insert = tx.prepare(
-                "INSERT INTO reading_table (reading, schema, name, bytes, inserted)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-            )?;
-            for table in &reading.tables {
-                insert.execute(params![
-                    id,
-                    &*table.schema,
-                    &*table.name,
-                    stored(table.bytes),
-                    table.inserted.map(stored)
-                ])?;
-            }
-        }
-        tx.execute(
-            "DELETE FROM reading WHERE connection = ?1 AND database = ?2 AND at < ?3",
-            params![
-                scope.connection,
-                scope.database,
-                at - seconds_of(KEEP_READINGS)
-            ],
-        )?;
-        tx.commit()?;
-        Ok(true)
-    }
-
-    /// The earliest reading of the last eight days before `now`, to
-    /// measure a week's growth against.
-    pub fn baseline(&self, scope: Scope<'_>, now: SystemTime) -> Result<Option<Reading>> {
-        let since = seconds(now) - seconds_of(BASELINE_WITHIN);
-        let found = self
-            .db
-            .query_row(
-                "SELECT id, at, bytes, next_xid FROM reading
-                 WHERE connection = ?1 AND database = ?2 AND at >= ?3
-                 ORDER BY at LIMIT 1",
-                params![scope.connection, scope.database, since],
-                |r| {
-                    Ok((
-                        r.get::<_, i64>(0)?,
-                        r.get::<_, i64>(1)?,
-                        r.get::<_, i64>(2)?,
-                        r.get::<_, Option<i64>>(3)?,
-                    ))
-                },
-            )
-            .optional()?;
-        let Some((id, at, bytes, next_xid)) = found else {
-            return Ok(None);
-        };
-        let mut statement = self.db.prepare(
-            "SELECT schema, name, bytes, inserted FROM reading_table WHERE reading = ?1",
-        )?;
-        let tables = statement
-            .query_map([id], |r| {
-                Ok(TableReading {
-                    schema: r.get::<_, String>(0)?.into_boxed_str(),
-                    name: r.get::<_, String>(1)?.into_boxed_str(),
-                    bytes: unsigned(r.get(2)?),
-                    inserted: r.get::<_, Option<i64>>(3)?.map(unsigned),
-                })
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(Some(Reading {
-            at: time(at),
-            bytes: unsigned(bytes),
-            next_xid: next_xid.map(unsigned),
-            tables,
-        }))
-    }
-
     /// Compares `catalog` with the one cached for `scope`, keeps what
     /// changed (one thing each) as of `at`, unseen, and caches `catalog`
     /// with its `fingerprint` when it differs. The first catalog read is
@@ -1504,10 +1402,6 @@ const KEEP_STATEMENTS: u32 = 10_000;
 const KEEP_SQL: u32 = 64 << 20;
 /// A statement of more bytes than this has history's size looked at.
 const LONG_STATEMENT: usize = 1 << 20;
-/// Readings older than this are forgotten.
-const KEEP_READINGS: Duration = Duration::from_hours(35 * 24);
-/// Growth is measured against the earliest reading this recent.
-const BASELINE_WITHIN: Duration = Duration::from_hours(8 * 24);
 
 /// What is kept under a connection's name goes with it as it is renamed:
 /// its history, saved SQL, conversations, pins and what was read of its
@@ -1568,10 +1462,6 @@ fn seconds(at: SystemTime) -> i64 {
         .ok()
         .and_then(|d| i64::try_from(d.as_secs()).ok())
         .unwrap_or(0)
-}
-
-fn seconds_of(span: Duration) -> i64 {
-    i64::try_from(span.as_secs()).unwrap_or(i64::MAX)
 }
 
 fn time(seconds: i64) -> SystemTime {

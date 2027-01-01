@@ -318,21 +318,6 @@ impl Facts {
             .filter(|name| self.column(name).is_none_or(super::ColumnFacts::is_empty))
             .collect()
     }
-
-    /// The columns its facts name that `table` doesn't have.
-    #[must_use]
-    pub fn gone_columns(&self, table: &Table) -> Vec<Box<str>> {
-        let mut gone: Vec<Box<str>> = check(self, table)
-            .into_iter()
-            .filter_map(|f| match f.problem {
-                Problem::ColumnGone(name) => Some(name),
-                _ => None,
-            })
-            .collect();
-        gone.sort();
-        gone.dedup();
-        gone
-    }
 }
 
 #[cfg(test)]
@@ -463,10 +448,6 @@ mod tests {
             found
                 .iter()
                 .all(|f| f.problem == Problem::ColumnGone("reason".into()))
-        );
-        assert_eq!(
-            written().gone_columns(&refunds()),
-            vec![Box::from("reason")]
         );
         let (fitted, dropped) = written().fitted(&refunds());
         assert_eq!(dropped, 2);

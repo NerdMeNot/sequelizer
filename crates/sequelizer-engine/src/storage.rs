@@ -195,13 +195,6 @@ pub struct StoreOptions {
 }
 
 impl StoreKeys {
-    /// What it is signed in to with lasts an hour or so, and is asked for
-    /// again.
-    #[must_use]
-    pub const fn runs_out(&self) -> bool {
-        matches!(self.way, SignIn::Profile | SignIn::AzureLogin)
-    }
-
     /// Whose store it is and who signs in, in a few words.
     #[must_use]
     pub fn described(&self) -> String {

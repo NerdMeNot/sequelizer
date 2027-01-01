@@ -256,17 +256,6 @@ impl Store {
             .execute("DELETE FROM question WHERE id = ?1", [id])?;
         Ok(gone > 0)
     }
-
-    /// Renames a folder: every question in it moves; one of that name
-    /// already is joined.
-    pub fn rename_question_folder(&self, scope: Scope<'_>, from: &str, to: &str) -> Result<()> {
-        self.db.execute(
-            "UPDATE question SET folder = ?4
-             WHERE connection = ?1 AND database = ?2 AND folder = ?3",
-            params![scope.connection, scope.database, from, to.trim()],
-        )?;
-        Ok(())
-    }
 }
 
 fn named(name: &str) -> Result<&str> {
@@ -502,12 +491,9 @@ mod tests {
         store.star_question(id, true).unwrap();
         store.look_question(id, &Look::of(Chart::Line)).unwrap();
         store.note_question_ran(id).unwrap();
-        store
-            .rename_question_folder(SHOP, "Money", "Finance")
-            .unwrap();
         let kept = store.questions(SHOP).unwrap();
         assert_eq!(&*kept[0].name, "Refunds");
-        assert_eq!(&*kept[0].folder, "Finance");
+        assert_eq!(&*kept[0].folder, "Money");
         assert!(kept[0].starred && kept[0].ran_at.is_some());
         assert_eq!(kept[0].look, Look::of(Chart::Line));
         assert!(store.tell_question(id, "  ", "", "").is_err());

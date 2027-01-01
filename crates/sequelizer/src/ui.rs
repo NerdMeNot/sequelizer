@@ -435,6 +435,41 @@ pub fn menu_row(
         .children(keys.map(|keys| div().small().text_color(rgb(palette.muted)).child(keys)))
 }
 
+/// One of a few things to pick in a popover, the one in use ticked, with
+/// what tells it from the others at the right.
+pub fn pick_row(
+    id: impl Into<ElementId>,
+    name: impl Into<SharedString>,
+    about: impl Into<SharedString>,
+    on: bool,
+    palette: &Palette,
+) -> Stateful<Div> {
+    let hover = palette.hover;
+    div()
+        .id(id)
+        .h(px(30.))
+        .flex_none()
+        .px(px(S2))
+        .flex()
+        .items_center()
+        .gap(px(S2))
+        .rounded(px(RADIUS))
+        .cursor_pointer()
+        .when(on, |d| d.bg(rgb(palette.chip)))
+        .hover(move |s| s.bg(rgb(hover)))
+        .child(div().size(px(ICON_SMALL)).flex_none().when(on, |d| {
+            d.child(icon(Icon::Check, ICON_SMALL, palette.accent))
+        }))
+        .child(div().flex_1().min_w_0().truncate().child(name.into()))
+        .child(
+            div()
+                .caption()
+                .tabular()
+                .text_color(rgb(palette.muted))
+                .child(about.into()),
+        )
+}
+
 /// A line between groups of a menu's rows.
 pub fn menu_rule(palette: &Palette) -> Div {
     div().h(px(1.)).my(px(S1)).bg(rgb(palette.line))

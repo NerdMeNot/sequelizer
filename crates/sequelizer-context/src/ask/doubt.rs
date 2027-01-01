@@ -151,7 +151,7 @@ fn gap(points: &[(Box<str>, f64)]) -> Option<String> {
 
 /// The day a time starts with, `2026-11` being its first; `None` for a
 /// time of day other than midnight.
-fn day(when: &str) -> Option<Day> {
+pub(super) fn day(when: &str) -> Option<Day> {
     let mut parts = when.get(..10).unwrap_or(when).splitn(3, '-');
     let year = parts.next()?.parse().ok()?;
     let month = parts.next()?.parse().ok()?;

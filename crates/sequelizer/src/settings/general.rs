@@ -15,8 +15,8 @@ use sequelizer_store::{AiProvider, KeyFrom};
 
 use super::access::{Conn, environment_cell};
 use super::{
-    Nearby, Page, Saved, Settings, catalog_model, cell, known, month, note, row, sheet, title,
-    trouble_box, usd,
+    Editing, Nearby, Page, Saved, Settings, catalog_model, cell, known, month, note, row, sheet,
+    title, trouble_box, usd,
 };
 use crate::ai_switch;
 use crate::assets::Icon;
@@ -55,15 +55,21 @@ fn key_said(provider: &AiProvider, vendor: &str) -> &'static str {
 }
 
 /// A row that says one thing and what goes with it, and ends in a button.
-fn said_row(
-    which: Icon,
+pub(super) fn said_row(
+    which: impl Into<Option<Icon>>,
     name: impl Into<SharedString>,
     about: impl Into<SharedString>,
     then: impl IntoElement,
     palette: &Palette,
 ) -> Div {
     row(palette)
-        .child(icon(which, ICON, palette.muted))
+        .child(
+            // One that belongs to the row over it has no mark of its own.
+            div()
+                .size(px(ICON))
+                .flex_none()
+                .children(which.into().map(|which| icon(which, ICON, palette.muted))),
+        )
         .child(div().flex_none().medium().child(name.into()))
         .child(
             div()
@@ -189,6 +195,7 @@ impl Settings {
             .chain(found)
             .chain(std::iter::once(more))
             .chain(model)
+            .chain(self.tier_rows(saved, palette, cx))
             .chain((!nobody).then(|| self.limit_row(saved, palette, cx).into_any_element()))
             .collect()
     }
@@ -198,13 +205,17 @@ impl Settings {
         let (_, this_month, next_month) = month(SystemTime::now());
         let spent = usd(saved.spend.total_usd());
         let said = match saved.limit {
+            Some(limit) if saved.tier.is_some() && self.editing != Some(Editing::Limit) => format!(
+                "{spent} of {} since 1 {this_month}. Both models count",
+                usd(limit)
+            ),
             Some(limit) => format!(
                 "{spent} of {} since 1 {this_month}. At the limit AI pauses until 1 {next_month}",
                 usd(limit)
             ),
             None => format!("{spent} since 1 {this_month}, no limit"),
         };
-        if self.editing_limit {
+        if self.editing == Some(Editing::Limit) {
             let save = Button::new("limit-save", "Save")
                 .render(palette)
                 .on_click(cx.listener(|settings, _, _, cx| settings.save_limit(cx)));
@@ -234,7 +245,7 @@ impl Settings {
                     field.set_text(&now, cx);
                     field.focus_handle(cx).focus(window, cx);
                 });
-                settings.editing_limit = true;
+                settings.editing = Some(Editing::Limit);
                 cx.notify();
             }));
         said_row(Icon::Gauge, "Monthly limit", said, edit, palette)

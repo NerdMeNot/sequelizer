@@ -19,6 +19,7 @@ use rig_core::serde_json::{self, Value, json};
 use rig_core::wire::Secret;
 
 use crate::gateway::Reach;
+use crate::server::Prices;
 use crate::thinking::Thinking;
 use crate::trouble::Cause;
 use crate::{Credential, Error, Gateway, ModelInfo, ModelRef, models};
@@ -97,7 +98,7 @@ const SPREADS: [&str; 9] = [
 ];
 
 /// A Bedrock model's prefix, if it has one, and its maker's name for it.
-fn spread(id: &str) -> (&str, &str) {
+pub(crate) fn spread(id: &str) -> (&str, &str) {
     SPREADS
         .iter()
         .find_map(|prefix| Some((*prefix, id.strip_prefix(prefix)?)))
@@ -226,7 +227,7 @@ fn through(through: Vertex, known: &ModelRef) -> Result<Gateway, Error> {
     Ok(Gateway {
         model,
         thinking: Thinking::of(known),
-        prices: None,
+        prices: Prices::of_kin(known.vendor(), known.model()),
         reach: Reach::Hosted,
     })
 }

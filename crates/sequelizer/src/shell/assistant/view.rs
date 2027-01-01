@@ -77,10 +77,13 @@ impl Assistant {
             .tooltip(tip(promise(self.rules.as_ref()), None))
     }
 
-    /// The model that answers; a press changes it.
+    /// The model that answers, or the two in turn; a press changes it.
     pub(super) fn model_button(&self, palette: &Palette) -> gpui::Stateful<Div> {
-        let model = self.rules.as_ref().and_then(|rules| rules.model.as_deref());
-        Button::new("converse-model", super::controls::model_name(model))
+        let said = self.who_answers().unwrap_or_else(|| {
+            let model = self.rules.as_ref().and_then(|rules| rules.model.as_deref());
+            super::controls::model_name(model)
+        });
+        Button::new("converse-model", said)
             .kind(Kind::Quiet)
             .small()
             .menu()
@@ -406,8 +409,13 @@ fn again_of(
     let gave_up = turn.ask.as_ref().is_some_and(|asking| asking.why.is_some());
     let failed = matches!(turn.state, State::Failed { .. }) || gave_up;
     let edits = may && !gave_up;
-    (newest && (may || turn.again.count() > 1) && !matches!(turn.state, State::Working(_)))
-        .then(|| super::again::again_controls(this, turn, palette, ((may, edits), may && !failed)))
+    (newest && (may || turn.again.count() > 1) && !matches!(turn.state, State::Working(_))).then(
+        || {
+            let stronger = assistant.stronger_button(this, turn, palette);
+            let does = ((may, edits), may && !failed);
+            super::again::again_controls(this, turn, stronger, palette, does)
+        },
+    )
 }
 
 /// The person's question, on the right; outlined while it is asked another
@@ -480,7 +488,7 @@ fn steps_view(
 ) -> Div {
     let steps = turn.trace.len();
     let (said, working) = match (&turn.state, turn.took) {
-        (State::Working(doing), _) => (Line::Now(doing, secs), true),
+        (State::Working(doing), _) => (Line::Now((*doing).into(), secs), true),
         (State::Stopped(_), _) => (Line::Worked("Stopped".to_owned()), false),
         (_, took) => (
             Line::Worked(super::steps::worked_for(took.unwrap_or(0), steps)),
@@ -511,7 +519,9 @@ fn steps_view(
                 opened(palette)
                     .child(trace_view(turn, dialect, palette))
                     .children(super::thinking::now(&turn.thinking, palette).filter(|_| working))
-                    .when(!working, |d| d.child(in_all(index, &receipt, palette))),
+                    .when(!working, |d| {
+                        d.child(in_all(index, &receipt, None, palette))
+                    }),
             ))
         })
 }

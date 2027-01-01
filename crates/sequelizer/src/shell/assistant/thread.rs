@@ -114,6 +114,7 @@ impl Turn {
             kept.answer.into()
         };
         Self {
+            by: super::By::Usual,
             id,
             question: kept.question,
             trace: kept.steps.into_iter().map(trace_of).collect(),
@@ -366,6 +367,7 @@ mod tests {
     #[test]
     fn a_kept_turn_reads_back_as_it_was_drawn() {
         let turn = Turn {
+            by: super::super::By::Usual,
             id: 1,
             question: "How many orders?".into(),
             trace: vec![

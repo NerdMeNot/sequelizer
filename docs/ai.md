@@ -72,6 +72,23 @@ the model is shown it and keeps its conditions, so "active" means what it means 
 One quiet line over the answer says what it is doing, and how long it took. Press it to see each step, what the model
 thought on the way, and what it cost.
 
+### A cheaper model first
+
+If your provider has a model that costs much less than the one you chose, turn on **Cheaper model first** in
+**Settings › General**. The cheaper one then answers, and yours takes over when that one isn't sure.
+
+- **How it knows:** where reads run without asking, the cheaper model answers twice, side by side, and Sequelizer
+  compares the rows. If they differ, if the server keeps refusing its queries, or if the query turns out not to answer
+  your question, your model starts again from the beginning. Where each query waits for **Run** it is asked once, so
+  fewer mistakes are caught.
+- **What you see:** "Haiku wasn't sure. Asking Sonnet…" while it happens. The steps say why, and what each model cost.
+  Your model then answers the rest of that conversation.
+- **If you doubt an answer:** press **Ask Sonnet** beside it. Both answers are kept.
+- **To change who answers:** press the model's name under the question box. You can have both in turn, or always one.
+
+Two tries can be wrong in the same way, so this catches most mistakes and not all of them. For the fewest mistakes,
+keep it off.
+
 ### Charts
 
 The answer is drawn as the chart that suits it: bars, lines, stacked columns, a heatmap, a scatter and the rest that

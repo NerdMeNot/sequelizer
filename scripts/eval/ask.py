@@ -377,7 +377,7 @@ def has(db, table, column):
     return any(row[1] == column for row in db.execute(f"PRAGMA table_info({table})"))
 
 
-def ask(q, base, model, timeout, app, unasked, saved, on, database):
+def ask(q, base, model, first, timeout, app, unasked, saved, on, database):
     """Asks one question of a fresh app; what it ran and said."""
     scratch = Path(tempfile.mkdtemp(prefix="sqz-eval-"))
     store = scratch / "store.db"
@@ -396,6 +396,11 @@ def ask(q, base, model, timeout, app, unasked, saved, on, database):
     (before,) = db.execute("SELECT coalesce(max(id), 0) FROM audit").fetchone()
     if model:
         db.execute("UPDATE setting SET value = ? WHERE key = 'ai.job.answers'", (model,))
+    # Only what is asked for, whatever the store it is a copy of has.
+    db.execute("DELETE FROM setting WHERE key IN ('ai.tier.answers', 'ai.first.answers')")
+    if first:
+        db.executemany("INSERT INTO setting (key, value) VALUES (?, ?)",
+                       [("ai.tier.answers", "first"), ("ai.first.answers", first)])
     if saved and unasked:
         # Only in the copy: nobody is here to press Allow. A connection with
         # no row of its own is as a personal environment starts.
@@ -448,6 +453,8 @@ def ask(q, base, model, timeout, app, unasked, saved, on, database):
     proc = subprocess.Popen([str(app)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     seen = {"ran": None, "said": None, "overview": 0, "why": 0, "failed": None, "chart": None}
     ran_at = None
+    # Another model may yet take it over from the start.
+    patience = 90 if first else 20
     try:
         while time.time() - started < timeout:
             time.sleep(1)
@@ -474,7 +481,7 @@ def ask(q, base, model, timeout, app, unasked, saved, on, database):
                 elif outcome.startswith("refused or failed") and not sql.startswith("EXPLAIN"):
                     seen["failed"] = outcome
             said = seen["said"] or ""
-            if ran_at and (not said.lstrip().startswith("```") or time.time() - ran_at > 20):
+            if ran_at and (not said.lstrip().startswith("```") or time.time() - ran_at > patience):
                 break
             if said and not seen["ran"] and ("```sql" not in said or q["kind"] in ("asks", "says")
                                              or "couldn't" in said):
@@ -487,6 +494,8 @@ def ask(q, base, model, timeout, app, unasked, saved, on, database):
     cost = db.execute("SELECT coalesce(sum(cost_usd), 0), coalesce(sum(tokens_in), 0), "
                       f"coalesce(sum({'tokens_cached' if kept else '0'}), 0), "
                       "coalesce(sum(tokens_out), 0), count(*) FROM ai_use").fetchone()
+    models = {name for (name,) in db.execute("SELECT DISTINCT model FROM ai_use")}
+    seen["moved"] = bool(first) and models > {first}
     db.close()
     shutil.rmtree(scratch, ignore_errors=True)
     return seen, time.time() - started, cost
@@ -538,6 +547,7 @@ def main():
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--only", default="", help="question numbers, e.g. 1,5,7")
     parser.add_argument("--model", help="vendor/model for the answers job, e.g. anthropic/claude-sonnet-5-5")
+    parser.add_argument("--first", help="vendor/model that answers first, --model taking over where it isn't sure")
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--unasked", action="store_true",
                         help="its reads run without asking, so it may try queries of its own")
@@ -584,9 +594,10 @@ def main():
     work = [(q, run) for q in asked for run in range(args.runs)]
     results = {q["n"]: [] for q in asked}
     spent, told, cached, written, requests = 0.0, 0, 0, 0, 0
+    moved = {True: 0, False: 0}  # those that moved up, by whether they came out right
     charts = {True: 0, False: 0}
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        futures = {pool.submit(ask, q, args.store, args.model, args.timeout, args.app, args.unasked,
+        futures = {pool.submit(ask, q, args.store, args.model, args.first, args.timeout, args.app, args.unasked,
                                args.flights, on, database): q
                    for q, _ in work}
         for future in concurrent.futures.as_completed(futures):
@@ -596,6 +607,7 @@ def main():
             seen, took, (cost, tokens_in, kept, tokens_out, steps) = future.result()
             ok, why = score(q, seen, database, on)
             drawn = ""
+            moved[ok] += seen["moved"]
             if q["charts"] and seen["ran"]:
                 suits = seen["chart"] in q["charts"]
                 charts[suits] += 1
@@ -604,7 +616,7 @@ def main():
                 with open(args.log, "a") as log:
                     log.write(f"## {q['n']} {'pass' if ok else 'FAIL ' + why}\n{q['question']}\n"
                               f"{took:.0f} s, {cost * 100:.2f} cents, {steps} requests, {tokens_in} in "
-                              f"({kept} cached), {tokens_out} out{drawn}\n{seen['ran']}\n-- {seen['said']}\n\n")
+                              f"({kept} cached), {tokens_out} out{' moved up' if seen['moved'] else ''}{drawn}\n{seen['ran']}\n-- {seen['said']}\n\n")
             spent, told, cached = spent + cost, told + tokens_in, cached + kept
             written, requests = written + tokens_out, requests + steps
             if spent >= args.most:
@@ -635,11 +647,12 @@ def main():
              "cached_share": round(cached / max(told, 1), 3), "out": written,
              "median_s": round(statistics.median(seconds), 1),
              "p90_s": round(seconds[int(0.9 * (len(seconds) - 1))], 1),
-             "charts_right": charts[True], "charts_wrong": charts[False]}
+             "charts_right": charts[True], "charts_wrong": charts[False],
+             "moved_right": moved[True], "moved_wrong": moved[False]}
     print(", ".join(f"{name} {amount}" for name, amount in total.items()))
     if args.sum:
         with open(args.sum, "a") as file:
-            file.write(json.dumps({"log": args.log, "model": args.model, **total}) + "\n")
+            file.write(json.dumps({"log": args.log, "model": args.model, "first": args.first, **total}) + "\n")
     return 0 if failing == 0 and flaky == 0 else 1
 
 

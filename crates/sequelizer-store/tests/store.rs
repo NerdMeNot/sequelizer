@@ -950,7 +950,12 @@ fn forgetting_a_provider_clears_the_jobs_that_used_it_only() {
         .set_ai_job_model("memory", "anthropic/claude-haiku-5-5")
         .unwrap();
 
+    store.set_ai_first_model("answers", "open_ai/mini").unwrap();
+    store.set_ai_first_model("review", "openxai/mini").unwrap();
+
     assert!(store.forget_ai_provider("open_ai").unwrap());
+    assert_eq!(store.ai_first_model("answers").unwrap(), None);
+    assert!(store.ai_first_model("review").unwrap().is_some());
     assert!(!store.forget_ai_provider("open_ai").unwrap());
     assert_eq!(store.ai_providers().unwrap().len(), 0);
     assert_eq!(store.ai_job_model("answers").unwrap(), None);
@@ -962,6 +967,20 @@ fn forgetting_a_provider_clears_the_jobs_that_used_it_only() {
         store.ai_job_model("memory").unwrap().as_deref(),
         Some("anthropic/claude-haiku-5-5")
     );
+}
+
+#[test]
+fn a_cheaper_model_goes_first_only_once_turned_on() {
+    use sequelizer_store::Tier;
+    let store = Store::open_in_memory().unwrap();
+    assert_eq!(store.ai_tier("answers").unwrap(), None);
+    for tier in [Tier::First, Tier::Stronger, Tier::Cheaper] {
+        store.set_ai_tier("answers", Some(tier)).unwrap();
+        assert_eq!(store.ai_tier("answers").unwrap(), Some(tier));
+    }
+    assert_eq!(store.ai_tier("review").unwrap(), None);
+    store.set_ai_tier("answers", None).unwrap();
+    assert_eq!(store.ai_tier("answers").unwrap(), None);
 }
 
 #[test]

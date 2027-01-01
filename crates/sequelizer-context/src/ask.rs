@@ -19,6 +19,7 @@
 //! [`glance`] reads a question while it is typed, by lookups alone.
 //! No IO: the app does the sending, the planning and the running.
 
+pub mod agree;
 pub mod bounds;
 pub mod carried;
 pub mod doubt;
@@ -36,6 +37,7 @@ pub mod told;
 pub mod understand;
 pub mod write;
 
+pub use agree::same_rows;
 pub use carried::{Carried, about_query};
 pub use doubt::{
     LAST_LOOK, LOOK_RULES, TRY_RULES, WORDS_CHECK, again_request, doubt_request, doubts,

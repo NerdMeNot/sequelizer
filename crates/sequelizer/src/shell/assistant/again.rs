@@ -90,6 +90,7 @@ impl Assistant {
         turn.again.kept_as = old.again.kept_as;
         turn.about.clone_from(&old.about); // a cheap reference
         turn.aside = old.aside;
+        turn.by = self.by;
         turn.own = match words {
             Some(words) => self.typed(words),
             None => old.own.clone(), // a cheap reference
@@ -223,11 +224,13 @@ impl Assistant {
     }
 }
 
-/// Beside the newest answer: its versions (‹ 2 of 3 ›), Retry, and Edit to
+/// Beside the newest answer: its versions (‹ 2 of 3 ›), asking the
+/// `stronger` of two models where the other gave it, Retry, and Edit to
 /// ask it another way. A failed answer says Try again in its own words.
 pub(super) fn again_controls(
     this: &WeakEntity<Assistant>,
     turn: &Turn,
+    stronger: Option<impl IntoElement>,
     palette: &Palette,
     ((may, edits), retry): ((bool, bool), bool),
 ) -> Div {
@@ -261,6 +264,7 @@ pub(super) fn again_controls(
                 may,
             ))
         })
+        .children(stronger)
         .when(retry, |d| d.child(retry_button(this, turn.id, palette)))
         .when(edits, |d| d.child(edit_button(this, turn.id, palette)))
 }

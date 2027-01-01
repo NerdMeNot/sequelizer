@@ -15,7 +15,7 @@ use gpui::{
 };
 use sequelizer_ai::{ANSWERS, Group, Lists, lists};
 use sequelizer_engine::{AiAccess, AiPrivacy, Personal, Protection, Running, SAMPLE_ROWS, Surface};
-use sequelizer_store::{Actor, AiProvider, Audit, ConnectionAi, Scope};
+use sequelizer_store::{Actor, AiProvider, Audit, ConnectionAi, Scope, Tier};
 
 use super::Place;
 use crate::ai;
@@ -24,12 +24,14 @@ use crate::field::{FieldEvent, TextField};
 use crate::io::Io;
 use crate::local::Local;
 use crate::settings::{month, price, usd};
-use crate::theme::size::{ICON_SMALL, RADIUS, S1, S2, S3};
+use crate::theme::size::{S1, S2, S3};
 use crate::theme::ty::Type as _;
 use crate::theme::{self, Palette};
-use crate::ui::{Button, Kind, icon, icon_button, menu_panel, segmented};
+use crate::ui::{Button, Kind, icon_button, menu_panel, menu_row, menu_rule, pick_row, segmented};
 
 const PANEL: f32 = 440.;
+/// The menu of which of two models answers.
+const TIER: f32 = 320.;
 /// The tallest the list of models grows before it scrolls.
 const MODELS: f32 = 280.;
 
@@ -40,6 +42,8 @@ pub enum ControlsEvent {
     Access(AiAccess),
     /// Put away: typing goes back to the question box.
     Closed,
+    /// Which model answers was picked, for what is asked next.
+    Picked,
 }
 
 /// A change to what the AI may do or be sent on this connection.
@@ -54,6 +58,11 @@ enum Shown {
     Nothing,
     /// The panel over the question box.
     Panel,
+    /// Which of two models answers, or both in turn. The stronger already
+    /// answers the rest of this conversation, if it does.
+    Tier {
+        stronger: bool,
+    },
     /// The models to pick from, in its place.
     Models,
     /// Turning AI off for this connection, waiting to be meant.
@@ -69,6 +78,8 @@ struct Kept {
     ai: ConnectionAi,
     /// The model that answers, `vendor/model`.
     model: Option<Box<str>>,
+    /// The cheaper one beside it, where that is on.
+    tiered: Option<ai::Tiered>,
     providers: Vec<AiProvider>,
     limit: Option<f64>,
     spent: f64,
@@ -157,6 +168,17 @@ impl Controls {
         }
     }
 
+    /// Opens the menu of which of two models answers, or puts it away.
+    pub fn tier(&mut self, place: Option<&Place>, stronger: bool, cx: &mut Context<Self>) {
+        if matches!(self.shown, Shown::Nothing) {
+            self.open(place, cx);
+            self.shown = Shown::Tier { stronger };
+            cx.notify();
+        } else {
+            self.close(cx);
+        }
+    }
+
     /// Opens the list of models for `place`.
     pub fn models(&mut self, place: Option<&Place>, window: &mut Window, cx: &mut Context<Self>) {
         self.open(place, cx);
@@ -192,6 +214,10 @@ impl Controls {
     ) {
         if what == "models" {
             self.models(place, window, cx);
+            return;
+        }
+        if what == "tier" {
+            self.tier(place, false, cx);
             return;
         }
         self.toggle(place, cx);
@@ -254,12 +280,14 @@ impl Controls {
                 let all = store.connections().ok()?;
                 Some(all.iter().find(|c| c.id == id)?.ai_access)
             });
+            let model = store.ai_job_model(ANSWERS).ok().flatten();
             Kept {
                 access: access.unwrap_or_else(|| AiAccess::default_for(protection)),
                 ai: saved
                     .and_then(|id| store.connection_ai(id, protection).ok())
                     .unwrap_or_else(|| ConnectionAi::default_for(protection)),
-                model: store.ai_job_model(ANSWERS).ok().flatten(),
+                tiered: model.as_deref().and_then(|model| ai::tiered(store, model)),
+                model,
                 providers: store.ai_providers().unwrap_or_default(),
                 limit: store.ai_limit_usd().ok().flatten(),
                 spent: store
@@ -488,9 +516,19 @@ impl Controls {
         self.shown = Shown::Panel;
         let saving = cx
             .global::<Local>()
-            .ask(move |store| store.set_ai_job_model(ANSWERS, &model));
+            .ask(move |store| ai::choose(store, &model));
         Self::keeping(saving, cx);
+        cx.emit(ControlsEvent::Picked);
         cx.notify();
+    }
+
+    fn choose_tier(&mut self, tier: Tier, cx: &mut Context<Self>) {
+        let saving = cx
+            .global::<Local>()
+            .ask(move |store| store.set_ai_tier(ANSWERS, Some(tier)));
+        Self::keeping(saving, cx);
+        cx.emit(ControlsEvent::Picked);
+        self.close(cx);
     }
 
     // ---- Drawing ----
@@ -567,7 +605,7 @@ impl Controls {
             .child(div().pb(px(S2)).semibold().child(title))
             .child(line(
                 "Model",
-                "For every connection".to_owned(),
+                model_means(kept.tiered.as_ref()),
                 model,
                 palette,
             ))
@@ -706,42 +744,67 @@ impl Controls {
         palette: &Palette,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let hover = palette.hover;
         let Choice {
             reference,
             name,
             price,
             ..
         } = choice;
-        div()
-            .id(("controls-choice", at))
+        pick_row(("controls-choice", at), name, price, on, palette)
             .debug_selector(move || format!("controls-choice-{at}"))
-            .h(px(30.))
-            .flex_none()
-            .px(px(S2))
-            .flex()
-            .items_center()
-            .gap(px(S2))
-            .rounded(px(RADIUS))
-            .cursor_pointer()
-            .when(on, |d| d.bg(rgb(palette.chip)))
-            .hover(move |s| s.bg(rgb(hover)))
-            .child(div().size(px(ICON_SMALL)).flex_none().when(on, |d| {
-                d.child(icon(Icon::Check, ICON_SMALL, palette.accent))
-            }))
-            .child(div().flex_1().min_w_0().truncate().child(name))
-            .child(
-                div()
-                    .caption()
-                    .tabular()
-                    .text_color(rgb(palette.muted))
-                    .child(price),
-            )
             .on_click(cx.listener(move |view, _, _, cx| {
                 // The click may come again: it keeps its own.
                 view.choose(reference.clone(), cx);
             }))
             .into_any_element()
+    }
+
+    /// Both models in turn or one of them always, each with what it is
+    /// picked for.
+    fn tiers(kept: &Kept, stronger: bool, palette: &Palette, cx: &Context<Self>) -> Option<Div> {
+        let ai::Tiered { tier, names, .. } = kept.tiered.as_ref()?;
+        let row = |to: Tier, name: SharedString, about: &'static str| {
+            let id = match to {
+                Tier::First => "tier-first",
+                Tier::Stronger => "tier-stronger",
+                Tier::Cheaper => "tier-cheaper",
+            };
+            pick_row(id, name, about, *tier == to && !stronger, palette)
+                .debug_selector(move || id.to_owned())
+                .on_click(cx.listener(move |view, _, _, cx| view.choose_tier(to, cx)))
+        };
+        let (first, then) = (&names.first, &names.then);
+        let menu = div()
+            .flex()
+            .flex_col()
+            .when(stronger, |d| {
+                d.child(
+                    div()
+                        .px(px(S2))
+                        .py(px(S1))
+                        .caption()
+                        .text_color(rgb(palette.muted))
+                        .child(format!("{then} answers the rest of this conversation")),
+                )
+            })
+            .child(row(Tier::First, super::tier::both(names), "lowest cost"))
+            .child(row(
+                Tier::Stronger,
+                format!("Always {then}").into(),
+                "fewest mistakes",
+            ))
+            .child(row(
+                Tier::Cheaper,
+                format!("Always {first}").into(),
+                "never moves up",
+            ))
+            .child(menu_rule(palette))
+            .child(
+                menu_row("tier-other", "Another model\u{2026}", None, true, palette)
+                    .debug_selector(|| "tier-other".to_owned())
+                    .on_click(cx.listener(|view, _, window, cx| view.show_models(window, cx))),
+            );
+        Some(menu)
     }
 
     fn model_list(&self, kept: &Kept, palette: &Palette, cx: &Context<Self>) -> Div {
@@ -883,7 +946,9 @@ impl Controls {
 impl Render for Controls {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = theme::palette(cx);
-        if matches!(self.shown, Shown::Panel) && !self.focus.contains_focused(window, cx) {
+        if matches!(self.shown, Shown::Panel | Shown::Tier { .. })
+            && !self.focus.contains_focused(window, cx)
+        {
             self.focus.focus(window, cx);
         }
         let root = div()
@@ -900,6 +965,17 @@ impl Render for Controls {
             // Drawn once it is read, a moment later: never half of it.
             (Shown::Nothing, _) | (_, None) => {
                 return root.into_any_element();
+            }
+            (Shown::Tier { stronger }, Some(kept)) => {
+                let Some(menu) = Self::tiers(kept, *stronger, palette, cx) else {
+                    return root.into_any_element();
+                };
+                let menu = menu_panel(palette)
+                    .occlude()
+                    .w(px(TIER))
+                    .on_mouse_down_out(cx.listener(|view, _, _, cx| view.close(cx)))
+                    .child(menu);
+                return root.child(menu).into_any_element();
             }
             (Shown::Panel, Some(kept)) => self.panel(kept, palette, cx),
             (Shown::Models, Some(kept)) => self.model_list(kept, palette, cx),
@@ -941,6 +1017,22 @@ fn line(
                 .child(div().caption().text_color(rgb(palette.muted)).child(means)),
         )
         .child(div().flex_none().child(control))
+}
+
+/// When the model picked answers.
+fn model_means(tiered: Option<&ai::Tiered>) -> String {
+    match tiered {
+        Some(ai::Tiered { tier, names, .. }) if *tier == Tier::First => {
+            format!(
+                "Where {} isn\u{2019}t sure, for every connection",
+                names.first
+            )
+        }
+        Some(ai::Tiered { tier, names, .. }) if *tier == Tier::Cheaper => {
+            format!("Not asked: {} always answers", names.first)
+        }
+        _ => "For every connection".to_owned(),
+    }
 }
 
 /// Something that isn't chosen here, said where its choice would be.

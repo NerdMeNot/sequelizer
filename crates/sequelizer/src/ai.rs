@@ -9,13 +9,13 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
 
-use gpui::App;
+use gpui::{App, SharedString};
 use sequelizer_ai::{ANSWERS, Group, Lists, LocalModel, lists};
 use sequelizer_ai::{
     Cause, Checked, Conversation, Credential, Effort, Gateway, ModelRef, Route, Spend, Stepped,
     Tool, Trouble, Turn,
 };
-use sequelizer_store::{AiProvider, Check, KeyFrom, Store};
+use sequelizer_store::{AiProvider, Check, KeyFrom, Store, Tier};
 use std::time::SystemTime;
 
 use crate::io::Io;
@@ -113,6 +113,87 @@ fn answers_of(
         Some(p) if p.key_from == KeyFrom::Keychain && lacks(vendor) => Answers::NoKey(vendor),
         Some(provider) => Answers::By(model, provider),
     })
+}
+
+/// A cheaper model beside the one that answers, in Converse: which of the
+/// two a question goes to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tiered {
+    pub tier: Tier,
+    /// The cheaper, `vendor/model`.
+    pub first: Box<str>,
+    pub names: Names,
+}
+
+/// What the two are called side by side: Haiku, and Sonnet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Names {
+    pub first: SharedString,
+    pub then: SharedString,
+}
+
+impl Names {
+    /// Of two models, each `vendor/model`.
+    pub fn of(first: &str, then: &str) -> Self {
+        let (first, then) = sequelizer_ai::short_names(&called(first), &called(then));
+        Self {
+            first: SharedString::from(String::from(first)),
+            then: SharedString::from(String::from(then)),
+        }
+    }
+}
+
+/// `vendor/model` as people say it, or the model's own id where no list
+/// has a name for it.
+pub fn called(reference: &str) -> SharedString {
+    crate::settings::catalog_model(reference).map_or_else(
+        || {
+            let id = reference.split_once('/').map_or(reference, |(_, id)| id);
+            SharedString::from(id.to_owned())
+        },
+        |model| SharedString::from(model.display_name()),
+    )
+}
+
+/// The model that can answer before `model` does: the one `picked`, where
+/// it still costs less and is the same provider's, else the newest that
+/// does. `None` where none is cheap enough.
+pub fn first_for(picked: Option<&str>, model: &str) -> Option<Box<str>> {
+    let (vendor, id) = model.split_once('/')?;
+    let fits = |picked: &&str| {
+        picked
+            .split_once('/')
+            .filter(|(theirs, _)| *theirs == vendor)
+            .and_then(|(_, first)| sequelizer_ai::times_less(vendor, first, id))
+            .is_some_and(|times| times > 1.)
+    };
+    picked.filter(fits).map(Box::from).or_else(|| {
+        let newest = sequelizer_ai::cheaper(vendor, id).into_iter().next()?;
+        Some(format!("{vendor}/{}", newest.id()).into())
+    })
+}
+
+/// The cheaper model beside `model`, where the person turned that on.
+pub fn tiered(store: &Store, model: &str) -> Option<Tiered> {
+    // Unreadable is as if off: the model they chose answers.
+    let tier = store.ai_tier(ANSWERS).ok().flatten()?;
+    let picked = store.ai_first_model(ANSWERS).ok().flatten();
+    let first = first_for(picked.as_deref(), model)?;
+    Some(Tiered {
+        tier,
+        names: Names::of(&first, model),
+        first,
+    })
+}
+
+/// Chooses `model` to answer. Where the cheaper one always did, it no
+/// longer does: the one just picked is the one they mean.
+pub fn choose(store: &Store, model: &str) -> Result<(), sequelizer_store::Error> {
+    store.set_ai_job_model(ANSWERS, model)?;
+    if store.ai_tier(ANSWERS)? == Some(Tier::Cheaper) {
+        store.set_ai_tier(ANSWERS, Some(Tier::Stronger))?;
+    }
+    Ok(())
 }
 
 /// Those of `providers` whose key isn't here.
@@ -754,9 +835,12 @@ pub fn key_in_environment(vendor: &str) -> Option<&'static str> {
 mod tests {
     use std::sync::mpsc;
 
-    use sequelizer_store::{Check, Store};
+    use sequelizer_store::{Check, Store, Tier};
 
-    use super::{Answers, Cause, Key, KeyFrom, answers_of, check_keeping, check_model_for};
+    use super::{
+        ANSWERS, Answers, Cause, Key, KeyFrom, answers_of, check_keeping, check_model_for, choose,
+        first_for, tiered,
+    };
     use crate::io::Io;
 
     /// A provider whose key was lost (kept in the Keychain once, or
@@ -786,6 +870,42 @@ mod tests {
             .unwrap();
         store.set_ai_job_model("answers", "ollama/none").unwrap();
         assert!(matches!(of(true), Answers::By(..)));
+    }
+
+    #[test]
+    fn a_cheaper_model_goes_first_only_where_there_is_one() {
+        let sonnet = "anthropic/claude-sonnet-5-5";
+        let haiku = Some("anthropic/claude-haiku-5-5");
+        assert_eq!(first_for(None, sonnet).as_deref(), haiku);
+        // Picked for a model since left behind, or one that costs more.
+        assert_eq!(
+            first_for(Some("openai/gpt-5-mini"), sonnet).as_deref(),
+            haiku
+        );
+        assert_eq!(
+            first_for(Some("anthropic/claude-opus-5-5"), sonnet).as_deref(),
+            haiku
+        );
+        let older = Some("anthropic/claude-haiku-4-5");
+        assert_eq!(first_for(older, sonnet).as_deref(), older);
+        assert_eq!(first_for(None, "anthropic/claude-haiku-5-5"), None);
+        assert_eq!(first_for(None, "ollama/qwen"), None);
+    }
+
+    #[test]
+    fn picking_a_model_to_answer_ends_always_the_cheaper() {
+        let store = Store::open_in_memory().unwrap();
+        let sonnet = "anthropic/claude-sonnet-5-5";
+        choose(&store, sonnet).unwrap();
+        assert_eq!(tiered(&store, sonnet), None, "off until turned on");
+        store.set_ai_tier(ANSWERS, Some(Tier::First)).unwrap();
+        choose(&store, sonnet).unwrap();
+        let on = tiered(&store, sonnet).unwrap();
+        assert_eq!(on.tier, Tier::First, "stays as it was");
+        assert_eq!((&*on.names.first, &*on.names.then), ("Haiku", "Sonnet"));
+        store.set_ai_tier(ANSWERS, Some(Tier::Cheaper)).unwrap();
+        choose(&store, sonnet).unwrap();
+        assert_eq!(tiered(&store, sonnet).unwrap().tier, Tier::Stronger);
     }
 
     /// A typed key is kept only once its check passes: a check that

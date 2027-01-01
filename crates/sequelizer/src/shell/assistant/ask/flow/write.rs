@@ -18,6 +18,7 @@ use sequelizer_engine::Running;
 use sequelizer_engine::chart::Look;
 use sequelizer_sql::{repeats, without_home};
 
+use super::tier;
 use super::{
     asking, check, found, millis, nothing, one_step, read_for, ready, record, rows_said, sent_now,
     set_phase,
@@ -53,6 +54,8 @@ struct Written {
     look: Option<Look>,
     /// They ask why the stretch that starts then is another than before.
     asks_why: Option<Day>,
+    /// How many answers before it couldn't be used.
+    refused: usize,
 }
 
 /// What came of a question.
@@ -66,6 +69,52 @@ enum Came {
     Elsewhere,
     /// It names a value no row has.
     Nothing(ask::Reading, Nothing),
+}
+
+/// How a try at a question ended, for holding two against each other.
+pub(super) enum Try {
+    /// The query, its values filled in.
+    Query(Box<str>),
+    /// A query, after this many or more before it couldn't be used.
+    Refused,
+    Asks,
+    Words,
+    Elsewhere,
+    Nothing,
+    GaveUp,
+    /// The provider failed, or the month's limit was reached.
+    Stopped,
+}
+
+/// So many answers that couldn't be used, and the one that could is
+/// seldom right.
+const REFUSED: usize = 2;
+
+impl Try {
+    fn of(came: &Result<Came, Ended>) -> Self {
+        match came {
+            Ok(Came::Query(written)) if written.refused >= REFUSED => Self::Refused,
+            // Its own copy: the two queries are held against each other
+            // once the one shown has run.
+            Ok(Came::Query(written)) => Self::Query(written.sql.clone()),
+            Ok(Came::Asks(_)) => Self::Asks,
+            Ok(Came::Words(_)) => Self::Words,
+            Ok(Came::Elsewhere) => Self::Elsewhere,
+            Ok(Came::Nothing(..)) => Self::Nothing,
+            Err(Ended::GaveUp(_)) => Self::GaveUp,
+            Err(Ended::Stopped(_)) => Self::Stopped,
+        }
+    }
+}
+
+/// Tries the question once more out of sight, to compare.
+pub(super) async fn try_it(
+    this: &WeakEntity<Assistant>,
+    session: &Session,
+    sent: &Sent,
+    cx: &mut AsyncApp,
+) -> Try {
+    Try::of(&work(this, session, sent, cx).await)
 }
 
 /// Why no query came of it.
@@ -136,7 +185,7 @@ pub(super) fn tools_of(asked: &Asked) -> Arc<[Tool]> {
 }
 
 /// What the model is sent, and what its answer is read against.
-struct Sent {
+pub(super) struct Sent {
     request: String,
     /// The values it may use by name.
     known: Vec<Known>,
@@ -214,10 +263,22 @@ pub(super) async fn write(
         })
         .ok()
         .flatten();
-    let Some(sent) = sent else {
+    let Some(sent) = sent.map(Arc::new) else {
         return Some(State::Stopped("Closed".into()));
     };
-    match work(this, session, &sent, cx).await {
+    tier::start(this, session, &sent, cx).await;
+    let came = work(this, session, &sent, cx).await;
+    let unsure = if session.higher.is_some() {
+        tier::unlike(this, session, &Try::of(&came), cx).await
+    } else {
+        None
+    };
+    if let Some(why) = unsure
+        && let Some(stronger) = tier::raise(this, session, why, cx).await
+    {
+        return Box::pin(write(this, &stronger, first, cx)).await;
+    }
+    match came {
         Ok(Came::Query(written)) => accept(this, *written, cx),
         Ok(Came::Asks(reading)) => {
             this.update(cx, |assistant, cx| {
@@ -260,6 +321,9 @@ pub(super) async fn write(
             return Some(state);
         }
         Err(Ended::GaveUp(tried)) => gave_up(this, tried, cx),
+    }
+    if let Some(why) = unsure {
+        tier::unsure(this, session, why, cx);
     }
     Some(State::Done)
 }
@@ -582,6 +646,7 @@ async fn draft(
                 title,
                 look,
                 asks_why,
+                refused: so_far.tries,
             })))
         }
         Err(error) => {

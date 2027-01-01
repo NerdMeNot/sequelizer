@@ -49,7 +49,8 @@ enum Request {
 
 /// A handle to the AI's connection. Dropping it ends the task and closes
 /// the connection.
-#[derive(Debug)]
+/// A clone is another handle on the same session.
+#[derive(Debug, Clone)]
 pub struct AiReader {
     requests: mpsc::Sender<Request>,
 }
@@ -133,8 +134,9 @@ impl AiReader {
         request: Request,
         answer: oneshot::Receiver<Result<T, Error>>,
     ) -> impl Future<Output = Result<T, Error>> + use<T> {
-        // A full queue means a request is already waiting: the assistant
-        // asks one thing at a time, so this does not happen in practice.
+        // A full queue means two requests are already waiting: the assistant
+        // and its other try each ask one thing at a time, so this does not
+        // happen in practice.
         let sent = self.requests.try_send(request).is_ok();
         async move {
             if !sent {

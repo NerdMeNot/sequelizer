@@ -79,7 +79,7 @@ fn ring(ink: u32) -> Div {
 /// for 4 s", or while it works what it does now, its words shining, and
 /// for how long. It is as tall either way, so nothing moves as it ends.
 pub(super) enum Line {
-    Now(&'static str, Option<u64>),
+    Now(SharedString, Option<u64>),
     Worked(String),
 }
 
@@ -149,14 +149,17 @@ pub(super) fn opened(palette: &Palette) -> Div {
 
 /// Under the steps once they are all there: what they cost in all, and the
 /// way to hand them to someone who can look into them.
-pub(super) fn in_all(index: usize, receipt: &str, palette: &Palette) -> Div {
+pub(super) fn in_all(index: usize, receipt: &str, first: Option<&str>, palette: &Palette) -> Div {
     let strong = palette.work_text;
     div()
         .flex()
         .justify_between()
         .gap(px(S3))
         .child(div().when(!receipt.is_empty(), |d| {
-            d.child(format!("{receipt} in all"))
+            d.child(first.map_or_else(
+                || format!("{receipt} in all"),
+                |first| format!("{receipt} in all: {first}"),
+            ))
         }))
         .child(
             div()

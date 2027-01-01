@@ -13,6 +13,7 @@ mod environments;
 mod general;
 mod nearby;
 mod provider;
+mod tier;
 
 pub use general::ON_OFF;
 
@@ -25,7 +26,7 @@ use gpui::{
 use sequelizer_ai::{
     ANSWERS, Cause, Group, Lists, LocalModel, ModelInfo, ProviderInfo, Trouble, lists,
 };
-use sequelizer_store::{AiProvider, AiSpend, KeyFrom};
+use sequelizer_store::{AiProvider, AiSpend, KeyFrom, Tier};
 
 use crate::ai;
 use crate::ai_switch;
@@ -95,6 +96,9 @@ struct Saved {
     keyless: Vec<Box<str>>,
     /// The model that answers, `vendor/model`.
     model: Option<Box<str>>,
+    /// Whether a cheaper one goes first, and the one picked for it.
+    tier: Option<Tier>,
+    first: Option<Box<str>>,
     limit: Option<f64>,
     spend: AiSpend,
     connections: Vec<access::Conn>,
@@ -102,6 +106,14 @@ struct Saved {
     environments: Vec<sequelizer_store::Environment>,
     /// Saved connections in each environment, by its id.
     environment_use: Vec<(i64, u32)>,
+}
+
+/// What of who answers is changed in place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Editing {
+    Limit,
+    /// Which model goes first: those that may are listed.
+    First,
 }
 
 /// The check in flight, or the last one's failure.
@@ -145,7 +157,8 @@ pub struct Settings {
     serving: Vec<Task<()>>,
     filter: Entity<TextField>,
     limit: Entity<TextField>,
-    editing_limit: bool,
+    /// What of who answers is being changed in place.
+    editing: Option<Editing>,
     /// Why the typed limit wasn't kept.
     limit_error: Option<&'static str>,
     /// What of a provider is being typed that is usually left alone.
@@ -377,7 +390,7 @@ impl Settings {
             serving: Vec::new(),
             filter,
             limit,
-            editing_limit: false,
+            editing: None,
             limit_error: None,
             changing: None,
             checking: Checking::Idle,
@@ -418,7 +431,7 @@ impl Settings {
         self.checking = Checking::Idle;
         self.changing = None;
         self.copied = false;
-        self.editing_limit = false;
+        self.editing = None;
         self.show_older = false;
         self.model.update(cx, |field, cx| field.set_text("", cx));
         self.key.update(cx, |field, cx| field.set_text("", cx));
@@ -531,6 +544,8 @@ impl Settings {
                 keyless: ai::without_keys(&providers),
                 providers,
                 model: store.ai_job_model(ANSWERS)?,
+                tier: store.ai_tier(ANSWERS)?,
+                first: store.ai_first_model(ANSWERS)?,
                 limit: store.ai_limit_usd()?,
                 spend: store.ai_spend_since(since)?,
                 connections: store
@@ -561,6 +576,8 @@ impl Settings {
                     providers: Vec::new(),
                     keyless: Vec::new(),
                     model: None,
+                    tier: None,
+                    first: None,
                     limit: None,
                     spend: AiSpend::default(),
                     connections: Vec::new(),
@@ -637,7 +654,7 @@ impl Settings {
     fn choose(model: String, window: &Window, cx: &Context<Self>) {
         let choosing = cx
             .global::<Local>()
-            .ask(move |store| store.set_ai_job_model(ANSWERS, &model));
+            .ask(move |store| ai::choose(store, &model));
         cx.spawn_in(window, async move |settings, cx| {
             choosing.await;
             settings
@@ -646,6 +663,35 @@ impl Settings {
                     Self::reload(cx);
                     // Who answers may differ now, in every window.
                     cx.defer(crate::windows::saved_changed);
+                })
+                .ok();
+        })
+        .detach();
+    }
+
+    /// Turns the cheaper model going first on or off.
+    fn turn_tier(tier: Option<Tier>, cx: &Context<Self>) {
+        Self::keep_answering(move |store| store.set_ai_tier(ANSWERS, tier), cx);
+    }
+
+    /// Keeps something about who answers, then shows how it is now, here
+    /// and in every window.
+    fn keep_answering(
+        keep: impl FnOnce(&mut sequelizer_store::Store) -> sequelizer_store::Result<()> + Send + 'static,
+        cx: &Context<Self>,
+    ) {
+        let keeping = cx.global::<Local>().ask(keep);
+        cx.spawn(async move |settings, cx| {
+            let kept = keeping.await;
+            settings
+                .update(cx, |settings, cx| {
+                    settings.editing = None;
+                    if let Some(Err(error)) = kept {
+                        settings.checking = Checking::Failed(Trouble::new(error.to_string(), ""));
+                    }
+                    Self::reload(cx);
+                    cx.defer(crate::windows::saved_changed);
+                    cx.notify();
                 })
                 .ok();
         })
@@ -661,7 +707,7 @@ impl Settings {
                 return;
             }
         };
-        self.editing_limit = false;
+        self.editing = None;
         self.limit_error = None;
         let saving = cx.global::<Local>().ask(move |store| match limit {
             Some(limit) => store.set_ai_limit_usd(limit),
@@ -1555,6 +1601,59 @@ mod tests {
         cx.simulate_mouse_move(to, left, none);
         cx.simulate_mouse_up(to, left, none);
         until(cx, "it first", |cx| of(cx).0 == 0);
+    }
+
+    /// The cheaper model goes first once that is turned on, one is picked
+    /// of those there are, and nothing is offered where there is none.
+    #[gpui::test]
+    fn a_cheaper_model_is_put_first_and_picked(cx: &mut gpui::TestAppContext) {
+        let (settings, cx) = opened(Page::General, cx);
+        let keep = |model: &'static str, cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                // The reload below is asked for after it, of the same store.
+                drop(cx.global::<Local>().ask(move |store| {
+                    let check = sequelizer_store::Check {
+                        at: at(1_796_738_520),
+                        model: "none".into(),
+                        reply: "ok".into(),
+                        elapsed: Duration::from_millis(1),
+                        cost_usd: None,
+                    };
+                    store
+                        .keep_ai_provider("anthropic", KeyFrom::None, None, &check)
+                        .unwrap();
+                    store.set_ai_job_model(ANSWERS, model).unwrap();
+                }));
+            });
+            settings.update(cx, |_, cx| Settings::reload(cx));
+            until(cx, "the model", |cx| {
+                settings.read_with(cx, |s, _| {
+                    s.saved.as_ref().and_then(|saved| saved.model.as_deref()) == Some(model)
+                })
+            });
+        };
+        let kept = |cx: &gpui::VisualTestContext| {
+            settings.read_with(cx, |settings, _| {
+                let saved = settings.saved.as_ref().unwrap();
+                (saved.tier, saved.first.as_deref().map(str::to_owned))
+            })
+        };
+        keep("anthropic/claude-haiku-5-5", cx);
+        assert!(cx.debug_bounds("ai-tier-0").is_none(), "none is cheaper");
+        keep("anthropic/claude-sonnet-5-5", cx);
+        press("ai-tier-0", cx);
+        until(cx, "it on", |cx| kept(cx).0 == Some(Tier::First));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("pick-first").is_none(), "only the one");
+        keep("anthropic/claude-opus-5-5", cx);
+        press("pick-first", cx);
+        cx.run_until_parked();
+        press("first-model-1", cx);
+        until(cx, "the other", |cx| {
+            kept(cx).1.as_deref() == Some("anthropic/claude-haiku-4-5")
+        });
+        press("ai-tier-1", cx);
+        until(cx, "it off", |cx| kept(cx).0.is_none());
     }
 
     /// Licences is searched, and a name is pressed for its notice.

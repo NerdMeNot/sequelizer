@@ -105,7 +105,7 @@ pub(in crate::shell::assistant) fn asking_view(
         .child(steps(
             this,
             (index, asking),
-            (thought, assistant.elapsed()),
+            (thought, assistant.elapsed(), assistant.with_stronger(index)),
             again,
             palette,
         ))
@@ -537,12 +537,16 @@ fn assumed(
 fn steps(
     this: &WeakEntity<Assistant>,
     (index, asking): (usize, &Asking),
-    (thought, secs): (&str, Option<u64>),
+    (thought, secs, with): (&str, Option<u64>, Option<&SharedString>),
     again: Option<Div>,
     palette: &Palette,
 ) -> Div {
     let now = super::waiting(asking.phase);
-    let said = now.map_or_else(|| Line::Worked(asking.worked()), |now| Line::Now(now, secs));
+    let said = match (now, with) {
+        (Some(now), _) => Line::Now(asking.handed().unwrap_or_else(|| now.into()), secs),
+        (None, Some(with)) => Line::Worked(format!("{}, with {with}", asking.worked())),
+        (None, None) => Line::Worked(asking.worked()),
+    };
     let taken = |step: &Step| {
         div()
             .flex()
@@ -553,6 +557,9 @@ fn steps(
                     .flex()
                     .gap(px(S3))
                     .when(step.refused, |d| d.text_color(rgb(palette.warning)))
+                    .when(step.handed, |d| {
+                        d.medium().text_color(rgb(palette.work_text))
+                    })
                     .child(div().flex_1().min_w_0().child(step.what.to_string()))
                     .child(div().flex_none().child(thinking::took(step.ms, step.spend))),
             )
@@ -560,6 +567,7 @@ fn steps(
     };
     let this = WeakEntity::clone(this);
     let receipt = thinking::receipt(asking.spend());
+    let first = asking.by_each();
     div()
         .flex()
         .flex_col()
@@ -591,7 +599,9 @@ fn steps(
                 opened(palette)
                     .children(asking.trail.iter().map(taken))
                     .children(thinking::now(thought, palette).filter(|_| now.is_some()))
-                    .when(now.is_none(), |d| d.child(in_all(index, &receipt, palette))),
+                    .when(now.is_none(), |d| {
+                        d.child(in_all(index, &receipt, first.as_deref(), palette))
+                    }),
             ))
         })
 }

@@ -17,6 +17,7 @@ use sequelizer_store::{Actor, Audit, Scope};
 
 use super::{Asking, Grounds, Looked, Phase, Ran, Session, Step, environment_of, taken_as};
 use crate::ai;
+use crate::ai_reader::gone as reader_gone;
 use crate::charts::events;
 use crate::local::Local;
 use crate::shell::assistant::exchanges;
@@ -33,8 +34,10 @@ mod compare;
 mod nothing;
 mod profile;
 mod saved;
+mod tier;
 mod write;
 
+pub(in crate::shell::assistant) use tier::Beside;
 pub(super) use write::go_on;
 
 /// The most rows read for the person to see: the card shows the first
@@ -102,6 +105,11 @@ fn session_of(
             turn: assistant.turns.last()?.id,
             question: assistant.about(question).into(),
             gateway: Arc::clone(gateway),
+            // The person's own SQL is run as it is. The turn's own copy.
+            higher: asked.higher.clone().filter(|_| {
+                let newest = assistant.turns.last();
+                newest.is_some_and(|turn| turn.own.is_none())
+            }),
             vendor: asked.vendor,
             model: asked.model.clone(),
             catalog: Arc::clone(&assistant.catalog),
@@ -151,6 +159,16 @@ pub(super) async fn run(
             answered(this, session, (rows, ms), (by_you, !by_you), cx).await
         }
         Err(why) if ask::too_slow(&why) => slow(this, session, by == Actor::Person, cx).await,
+        // The plan held and the rows didn't: the query is at fault.
+        Err(why)
+            if by == Actor::Ai && session.higher.is_some() && why != reader_gone().to_string() =>
+        {
+            if let Some(state) = tier::hand_on(this, session, tier::Why::Refused, cx).await {
+                return state;
+            }
+            failed(this, &format!("It didn't run: {why}"), cx);
+            State::Done
+        }
         Err(why) => {
             failed(this, &format!("It didn't run: {why}"), cx);
             State::Done
@@ -184,6 +202,8 @@ async fn slow(
     match better {
         write::PutRight::Waits => State::Done,
         write::PutRight::Ran(rows, ms) => {
+            // It asks for less now: there is nothing to compare it with.
+            this.update(cx, Assistant::end_beside).ok(); // or the window closed
             answered(this, session, (rows, ms), (by_you, false), cx).await
         }
         write::PutRight::Stands => {
@@ -230,7 +250,17 @@ async fn answered(
     let settled = why
         .as_ref()
         .is_some_and(|why| !matches!(why.why, ask::nothing::Why::Apart(_)));
-    let better = if again && !settled {
+    let unsure = if by_you {
+        None
+    } else {
+        tier::doubts(this, session, (&ran, settled), cx).await
+    };
+    if let Some(why) = unsure
+        && let Some(state) = tier::hand_on(this, session, why, cx).await
+    {
+        return state;
+    }
+    let better = if again && !settled && unsure.is_none() {
         write::look_again(this, session, &ran, cx).await
     } else {
         None
@@ -247,6 +277,11 @@ async fn answered(
     let Some(wrong) = said(this, session, ran, checks, cx).await else {
         return State::Done;
     };
+    if session.higher.is_some()
+        && let Some(state) = tier::hand_on(this, session, tier::Why::Wrong, cx).await
+    {
+        return state;
+    }
     let said_so = format!("Looked again: {wrong}");
     let right = write::put_right(this, session, said_so, cx, |request, before| {
         ask::wrong_request(request, before, &wrong)

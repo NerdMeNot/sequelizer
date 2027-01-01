@@ -51,6 +51,13 @@ impl Exchanges {
         self.0.iter().filter(move |exchange| exchange.turn == turn)
     }
 
+    /// Takes in those of another try at the same turn.
+    pub(super) fn join(&mut self, others: Self) {
+        for exchange in others.0 {
+            self.keep(exchange);
+        }
+    }
+
     pub(super) fn clear(&mut self) {
         self.0.clear();
     }

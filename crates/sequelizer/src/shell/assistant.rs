@@ -38,6 +38,7 @@ mod steps;
 mod table_card;
 mod thinking;
 mod thread;
+mod tier;
 pub(in crate::shell) mod unset;
 pub(super) mod view;
 pub(in crate::shell) mod writes;
@@ -214,6 +215,8 @@ pub(super) struct Rules {
     connection: Option<i64>,
     /// `vendor/model`, or `None` when no model is set up for answers.
     model: Option<Box<str>>,
+    /// A cheaper one beside it, where the person turned that on.
+    tiered: Option<ai::Tiered>,
     /// The provider chosen, where its key isn't here: then no model.
     keyless: Option<&'static str>,
     key: KeyFrom,
@@ -385,6 +388,15 @@ enum Tables {
     Unread(Box<str>),
 }
 
+/// Which of two models answers, where there are two.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum By {
+    /// As picked in Settings: the cheaper first, or one of them.
+    Usual,
+    /// The stronger, which took over.
+    Stronger,
+}
+
 /// One question and its answer.
 #[derive(Debug, Clone)]
 pub(super) struct Turn {
@@ -397,6 +409,9 @@ pub(super) struct Turn {
     state: State,
     spend: Spend,
     model: Box<str>,
+    /// The stronger of two models answers it, as the cheaper wasn't sure
+    /// of it or of one before it, or as the person asked.
+    by: By,
     /// The drafted writes in the answer that the person acted on, by the
     /// answer part they are.
     writes: Vec<(usize, writes::WriteStage)>,
@@ -527,6 +542,7 @@ impl Turn {
             state: State::Working("Reading the settings…"),
             spend: Spend::default(),
             model: Box::default(),
+            by: By::Usual,
             writes: Vec::new(),
             earlier: false,
             streaming: String::new(),
@@ -631,6 +647,10 @@ pub struct Assistant {
     session: Option<ask::Session>,
     /// Writing, checking or running it.
     asking_task: Option<Task<()>>,
+    /// The cheaper model's other try at the newest question.
+    beside: Option<ask::Beside>,
+    /// The conversation goes on with the stronger of two models.
+    by: By,
     /// What the model was sent and said of late, for a report.
     exchanges: exchanges::Exchanges,
     /// The field for what a word that matched nothing means.
@@ -698,6 +718,8 @@ impl Assistant {
             glimpses: Vec::new(),
             session: None,
             asking_task: None,
+            beside: None,
+            by: By::Usual,
             exchanges: exchanges::Exchanges::default(),
             meaning: None,
             quiet: None,
@@ -911,6 +933,7 @@ impl Assistant {
         // put back the connection's own (on a busy machine, it did).
         self.loading = None;
         self.rules = Some(Rules {
+            tiered: None,
             connection: None,
             model: None,
             keyless: None,
@@ -975,6 +998,7 @@ impl Assistant {
         if self.end_describing(true, cx) {
             return;
         }
+        self.end_beside(cx);
         if self.asking_task.take().is_some() {
             self.started = None;
             if let Some(asking) = self.asking_mut() {
@@ -1080,6 +1104,8 @@ impl Assistant {
             self.stop(cx);
         }
         self.asking_task = None;
+        self.beside = None;
+        self.by = By::Usual;
         self.started = None;
         self.session = None;
         self.meaning = None;
@@ -1384,6 +1410,7 @@ impl Assistant {
         self.asked += 1;
         self.turns.push(Turn {
             aside,
+            by: self.by,
             // SQL is about itself.
             about: queued.about.filter(|_| own.is_none()),
             own,
@@ -1796,6 +1823,7 @@ fn read_rules(
             Ok(Answers::Nobody) | Err(_) => (None, None, None),
         };
         let budget = ai::month_limit(store);
+        let tiered = model.as_deref().and_then(|model| ai::tiered(store, model));
         let (access, ai) = match saved {
             // As it is kept now: it may have changed since the window opened.
             Some((id, access)) => (
@@ -1819,6 +1847,7 @@ fn read_rules(
         Some(Rules {
             connection,
             model,
+            tiered,
             keyless,
             key: provider.as_ref().map_or(KeyFrom::None, |p| p.key_from),
             address: provider.and_then(|p| p.address),
@@ -1877,6 +1906,8 @@ async fn withheld(
 
 /// Everything one answer needs from the view, taken once at its start.
 struct Asked {
+    /// The model that takes over where this one isn't sure.
+    higher: Option<Box<str>>,
     preamble: Arc<str>,
     tools: Arc<[Tool]>,
     reads: Option<Reads>,
@@ -1968,22 +1999,8 @@ async fn answer(
         return;
     };
     set_state(this, cx, State::Working("Thinking…"));
-    let connecting = cx.update(|cx| {
-        ai::connect(
-            cx.global::<Io>(),
-            &asked.model,
-            Key::from_kept(asked.key),
-            asked.address.clone(),
-        )
-    });
-    let gateway = match connecting.await {
-        Ok(gateway) => gateway,
-        Err(trouble) => {
-            // Connecting fails on what Settings holds: the key, the model.
-            let settings = settings_for(&trouble, &asked.model).or(Some(Page::General));
-            set_state(this, cx, fail(trouble, settings));
-            return;
-        }
+    let Some(gateway) = connected(this, &asked, cx).await else {
+        return;
     };
     if let Some(ended) = ask::begin(this, &asked, &gateway, question, cx).await {
         // Each phase recorded its own spend as it went.
@@ -2004,6 +2021,17 @@ async fn answer(
         set_state(this, cx, State::Done);
         return;
     }
+    // The stronger model read it, and goes on with it.
+    let (asked, gateway) = match asked.higher_now(this, cx) {
+        Some(model) => {
+            let asked = Asked { model, ..asked };
+            let Some(gateway) = connected(this, &asked, cx).await else {
+                return;
+            };
+            (asked, gateway)
+        }
+        None => (asked, gateway),
+    };
     this.update(cx, |assistant, _| {
         if let Some(conversation) = &mut assistant.conversation {
             conversation.ask(question);
@@ -2029,6 +2057,31 @@ async fn answer(
     .ok();
 }
 
+/// The model of `asked`, connected; a turn that can't reach it ends there.
+async fn connected(
+    this: &WeakEntity<Assistant>,
+    asked: &Asked,
+    cx: &mut AsyncApp,
+) -> Option<Arc<Gateway>> {
+    let connecting = cx.update(|cx| {
+        ai::connect(
+            cx.global::<Io>(),
+            &asked.model,
+            Key::from_kept(asked.key),
+            asked.address.clone(),
+        )
+    });
+    match connecting.await {
+        Ok(gateway) => Some(gateway),
+        Err(trouble) => {
+            // Connecting fails on what Settings holds: the key, the model.
+            let settings = settings_for(&trouble, &asked.model).or(Some(Page::General));
+            set_state(this, cx, fail(trouble, settings));
+            None
+        }
+    }
+}
+
 /// Why there are no rules to ask by, and what to do.
 const NO_RULES: (&str, &str) = (
     "The AI can't be asked here",
@@ -2043,7 +2096,7 @@ fn prepare(
     question: &str,
 ) -> Result<Asked, State> {
     let rules = rules.ok_or_else(|| fail(trouble(NO_RULES.0, NO_RULES.1), None))?;
-    let Some(model) = rules.model.clone() else {
+    let Some((model, higher)) = assistant.answering_by(&rules) else {
         return Err(fail(
             trouble("No model answers questions yet", "Set up AI in Settings."),
             Some(Unset::new(rules.keyless).page()),
@@ -2107,6 +2160,7 @@ fn prepare(
         conversation.keep_last(SENT_QUESTIONS.saturating_sub(1));
     }
     let asked = Asked {
+        higher,
         preamble,
         tools,
         reads,
@@ -2796,6 +2850,7 @@ mod tests {
     #[test]
     fn reads_need_the_access_and_rows() {
         let rules = |access, rows| Rules {
+            tiered: None,
             connection: None,
             model: None,
             keyless: None,

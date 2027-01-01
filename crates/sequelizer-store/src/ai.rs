@@ -39,6 +39,34 @@ impl KeyFrom {
     }
 }
 
+/// Which of two models answers, once the person has a cheaper one beside
+/// the one they chose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tier {
+    /// The cheaper first, and the other where it isn't sure.
+    First,
+    /// The one they chose, always.
+    Stronger,
+    /// The cheaper, always.
+    Cheaper,
+}
+
+impl Tier {
+    const fn key(self) -> &'static str {
+        match self {
+            Self::First => "first",
+            Self::Stronger => "stronger",
+            Self::Cheaper => "cheaper",
+        }
+    }
+
+    fn from_key(key: &str) -> Option<Self> {
+        [Self::First, Self::Stronger, Self::Cheaper]
+            .into_iter()
+            .find(|tier| tier.key() == key)
+    }
+}
+
 /// A provider's last check that passed.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Check {
@@ -194,7 +222,8 @@ impl Store {
         let tx = self.db.transaction()?;
         let removed = tx.execute("DELETE FROM ai_provider WHERE vendor = ?1", [vendor])?;
         tx.execute(
-            "DELETE FROM setting WHERE key LIKE 'ai.job.%' AND value LIKE ?1 ESCAPE '\\'",
+            "DELETE FROM setting WHERE (key LIKE 'ai.job.%' OR key LIKE 'ai.first.%') \
+             AND value LIKE ?1 ESCAPE '\\'",
             [format!(
                 "{}/%",
                 vendor
@@ -215,6 +244,32 @@ impl Store {
     /// Chooses `model` (`vendor/model`) for `job`.
     pub fn set_ai_job_model(&self, job: &str, model: &str) -> Result<()> {
         self.set_setting(&format!("ai.job.{job}"), model)
+    }
+
+    /// Whether a cheaper model is beside `job`'s, and which of the two
+    /// answers: `None` until the person turns it on. One this version
+    /// doesn't know is as if off.
+    pub fn ai_tier(&self, job: &str) -> Result<Option<Tier>> {
+        let kept = self.setting(&format!("ai.tier.{job}"))?;
+        Ok(kept.as_deref().and_then(Tier::from_key))
+    }
+
+    /// Turns it on for `job`, or off with `None`.
+    pub fn set_ai_tier(&self, job: &str, tier: Option<Tier>) -> Result<()> {
+        let key = format!("ai.tier.{job}");
+        match tier {
+            Some(tier) => self.set_setting(&key, tier.key()),
+            None => self.forget_setting(&key),
+        }
+    }
+
+    /// The cheaper model picked for `job`, as `vendor/model`.
+    pub fn ai_first_model(&self, job: &str) -> Result<Option<Box<str>>> {
+        self.setting(&format!("ai.first.{job}"))
+    }
+
+    pub fn set_ai_first_model(&self, job: &str, model: &str) -> Result<()> {
+        self.set_setting(&format!("ai.first.{job}"), model)
     }
 
     /// The monthly limit in USD, if one was set.

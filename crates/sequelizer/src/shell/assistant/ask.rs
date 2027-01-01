@@ -36,7 +36,7 @@ use crate::shell::meaning::waiting;
 use crate::shell::questions::drill::Earlier;
 use crate::shell::why::WhyView;
 
-pub(super) use flow::begin;
+pub(super) use flow::{Beside, begin};
 
 /// Where an answer read in phases has got to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,6 +70,15 @@ pub(super) struct Step {
     pub(super) thought: Box<str>,
     /// The server refused what was tried: `what` says why.
     pub(super) refused: bool,
+    /// The stronger model takes over from here: `what` says why.
+    pub(super) handed: bool,
+}
+
+/// What the cheaper of two models did, before the other took over.
+#[derive(Debug, Clone)]
+pub(super) struct First {
+    pub(super) names: crate::ai::Names,
+    pub(super) spend: Spend,
 }
 
 impl Step {
@@ -80,6 +89,7 @@ impl Step {
             spend: Spend::default(),
             thought: Box::default(),
             refused: false,
+            handed: false,
         }
     }
 
@@ -329,6 +339,8 @@ pub(super) struct Asking {
     /// What the person may want to ask next, as the model has it.
     pub(super) next: Vec<Box<str>>,
     pub(super) trail: Vec<Step>,
+    /// The cheaper model answered before this one, and wasn't sure.
+    pub(super) first: Option<First>,
     pub(super) trail_open: bool,
     /// The face of its card shown whole, where that is cut short.
     pub(super) whole: Option<Face>,
@@ -435,6 +447,7 @@ impl Asking {
             summary: String::new(),
             next: Vec::new(),
             trail: Vec::new(),
+            first: None,
             trail_open: false,
             whole: None,
             face: None,
@@ -542,6 +555,8 @@ pub(super) struct Session {
     pub(super) gateway: Arc<Gateway>,
     pub(super) vendor: &'static str,
     pub(super) model: Box<str>,
+    /// The model that takes over where this one isn't sure.
+    pub(super) higher: Option<Box<str>>,
     pub(super) catalog: Arc<Catalog>,
     pub(super) grounds: Arc<Grounds>,
     pub(super) rules: Rules,
@@ -981,6 +996,19 @@ impl Assistant {
         })
     }
 
+    /// What the newest answer says must be known to read it, for tests.
+    #[cfg(all(test, feature = "server-tests"))]
+    pub(in crate::shell) fn note(&self) -> Option<String> {
+        let asking = self.turns.last()?.ask.as_ref()?;
+        asking.note.as_deref().map(str::to_owned)
+    }
+
+    /// What each model cost of the newest answer, for tests.
+    #[cfg(all(test, feature = "server-tests"))]
+    pub(in crate::shell) fn by_each(&self) -> Option<String> {
+        self.turns.last()?.ask.as_ref()?.by_each()
+    }
+
     /// What was done for the newest answer, a line a step.
     #[cfg(all(test, feature = "server-tests"))]
     pub(in crate::shell) fn trail(&self) -> Vec<String> {
@@ -1066,6 +1094,8 @@ impl Assistant {
             .is_some_and(|session| session.rules.running() == Running::Reads);
         if unasked && self.quiet.is_none() && ready(self) {
             self.start_run(Actor::Ai, cx);
+        } else {
+            self.end_beside(cx);
         }
     }
 

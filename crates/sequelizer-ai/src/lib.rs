@@ -33,6 +33,7 @@ mod providers;
 mod route;
 mod server;
 mod thinking;
+mod tier;
 mod trouble;
 mod vendor;
 mod written;
@@ -51,6 +52,7 @@ pub use server::{
     Lists, address_of, is_open, listed_as, lists, needs_address, served_models, usual_address,
 };
 pub use thinking::Effort;
+pub use tier::{cheaper, price_of, short_names, times_less};
 pub use trouble::{Cause, Trouble};
 pub use vendor::{Group, display_name, group, key_page};
 

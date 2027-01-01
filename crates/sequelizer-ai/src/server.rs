@@ -5,12 +5,12 @@
 //! doesn't say, list prices stand in for the models rig's catalog knows.
 
 use rig_core::DynModel;
-use rig_core::catalog::{Catalog, ModelSpec};
+use rig_core::catalog::{Catalog, ModelSpec, Pricing};
 use rig_core::operation::Completion;
 use rig_core::providers::openai::wire::{Auth, Dialect, OpenAIConfig, Quirks};
 
 use crate::local::LocalModel;
-use crate::{Credential, Error, ModelInfo, Spend, group, vendor::Group};
+use crate::{Credential, Error, ModelInfo, Spend, group, models, vendor::Group};
 
 /// A `LiteLLM` proxy.
 pub(crate) const LITELLM: &str = "litellm";
@@ -260,12 +260,26 @@ pub(crate) struct Prices {
 impl Prices {
     pub(crate) fn of(vendor: &str, id: &str) -> Option<Self> {
         named(vendor)?;
-        let pricing = spec_of(id)?.pricing?;
-        Some(Self {
+        Some(Self::listed(spec_of(id)?.pricing?))
+    }
+
+    /// For a provider's own model too new for the catalog, which rig then
+    /// has no price for: its family's. Without it the month's limit would
+    /// count nothing of it.
+    pub(crate) fn of_kin(vendor: &str, id: &str) -> Option<Self> {
+        if models(vendor).any(|model| model.id() == id && model.price_per_million().is_some()) {
+            return None;
+        }
+        let kin = crate::tier::kin(vendor, id)?;
+        Some(Self::listed(kin.spec().pricing?))
+    }
+
+    fn listed(pricing: Pricing) -> Self {
+        Self {
             input: pricing.input,
             cached: pricing.cache_read.unwrap_or(pricing.input),
             output: pricing.output,
-        })
+        }
     }
 
     /// `spend`, with its cost worked out where the reply had none.
@@ -364,6 +378,18 @@ mod tests {
         assert!(Prices::of(LITELLM, "our-own-model").is_none());
         // rig prices its own.
         assert!(Prices::of("anthropic", model.id()).is_none());
+        assert!(
+            Prices::of_kin("anthropic", model.id()).is_none(),
+            "rig has it"
+        );
+        let new = Prices::of_kin("anthropic", "claude-sonnet-5-99").unwrap();
+        let spend = new.fill(Spend {
+            input_tokens: Some(1_000_000),
+            output_tokens: Some(0),
+            ..Spend::default()
+        });
+        let (input, _) = crate::price_of("anthropic", "claude-sonnet-5-5").unwrap();
+        assert_eq!(spend.cost_usd, Some(input), "as the newest Sonnet listed");
     }
 
     #[test]

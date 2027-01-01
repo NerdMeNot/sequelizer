@@ -34,7 +34,7 @@ mod shift;
 mod threads;
 mod uses;
 
-pub use ai::{AiProvider, AiSpend, AiUse, Check, JobSpend, KeyFrom};
+pub use ai::{AiProvider, AiSpend, AiUse, Check, JobSpend, KeyFrom, Tier};
 pub use connection_ai::ConnectionAi;
 pub use dashboards::{Dashboard, KeptView};
 pub use environment::{Environment, EnvironmentProblem};

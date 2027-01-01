@@ -106,7 +106,7 @@ impl TryFrom<CompletionResponse> for Answer {
 pub struct Gateway {
     pub(crate) model: DynModel<Completion>,
     pub(crate) thinking: Thinking,
-    /// For a server whose replies may not say what they cost.
+    /// Where the replies don't say what they cost and rig can't tell.
     pub(crate) prices: Option<Prices>,
     pub(crate) reach: Reach,
 }
@@ -230,7 +230,7 @@ fn connect_catalog(
     Ok(Gateway {
         model,
         thinking: Thinking::of(reference),
-        prices: None,
+        prices: Prices::of_kin(vendor, id),
         reach: Reach::of(vendor),
     })
 }
@@ -252,7 +252,7 @@ pub(crate) fn connect_bedrock(route: &crate::BedrockRoute) -> Gateway {
         model: builder.build().completion(&*route.model_id).erase(),
         thinking: ModelRef::parse(&format!("{}/{}", crate::BEDROCK, route.model_id))
             .map_or(Thinking::None, |reference| Thinking::of(&reference)),
-        prices: None,
+        prices: Prices::of_kin(crate::BEDROCK, &route.model_id),
         reach: Reach::Hosted,
     }
 }

@@ -26,6 +26,7 @@ mod questions;
 mod reader;
 mod reshape;
 mod switching;
+mod tier;
 mod why;
 mod words;
 
@@ -1805,7 +1806,7 @@ fn shop_window<'a>(
 fn shop_answered<'a>(
     name: &'static str,
     access: sequelizer_engine::AiAccess,
-    reply: fn(&str) -> String,
+    reply: impl Fn(&str) -> String + Send + 'static,
     cx: &'a mut TestAppContext,
 ) -> (
     Entity<Shell>,

@@ -183,6 +183,9 @@ impl ConverseView {
                     .update(cx, |assistant, cx| assistant.rules_changed(cx)),
                 ControlsEvent::Access(access) => cx.emit(ConverseEvent::Access(*access)),
                 ControlsEvent::Closed => view.refocus = true,
+                ControlsEvent::Picked => view
+                    .assistant
+                    .update(cx, |assistant, _| assistant.start_over()),
             }
             cx.notify();
         });
@@ -250,6 +253,21 @@ impl ConverseView {
         let place = self.assistant.read(cx).place.clone();
         self.controls
             .update(cx, |controls, cx| controls.toggle(place.as_ref(), cx));
+    }
+
+    /// Opens which of the two models answers, or all the controls where
+    /// there is the one.
+    fn who_answers(&self, cx: &mut Context<Self>) {
+        let assistant = self.assistant.read(cx);
+        if assistant.who_answers().is_none() {
+            self.control(cx);
+            return;
+        }
+        // The controls' own copy.
+        let (place, stronger) = (assistant.place.clone(), assistant.by == super::By::Stronger);
+        self.controls.update(cx, |controls, cx| {
+            controls.tier(place.as_ref(), stronger, cx);
+        });
     }
 
     /// No table goes with the next question: a conversation was left.
@@ -497,7 +515,7 @@ impl ConverseView {
                 .child(
                     assistant
                         .model_button(palette)
-                        .on_click(cx.listener(|view, _, _, cx| view.control(cx))),
+                        .on_click(cx.listener(|view, _, _, cx| view.who_answers(cx))),
                 )
             })
             .child(self.panel(cx));

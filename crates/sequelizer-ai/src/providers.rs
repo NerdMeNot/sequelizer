@@ -91,6 +91,10 @@ impl<'a> ModelInfo<'a> {
         Self(spec)
     }
 
+    pub(crate) const fn spec(self) -> &'a ModelSpec {
+        self.0
+    }
+
     /// The vendor's model id.
     #[must_use]
     pub fn id(self) -> &'a str {
@@ -121,6 +125,12 @@ impl<'a> ModelInfo<'a> {
         self.0
             .pricing
             .map(|pricing| (pricing.input, pricing.output))
+    }
+
+    /// When it was released, as `2026-09-28`: later dates sort after.
+    #[must_use]
+    pub fn released(self) -> Option<&'a str> {
+        self.0.details.release_date.as_deref()
     }
 
     /// Whether the model can call tools, which the assistant needs to read

@@ -475,7 +475,7 @@ async fn rewrite(job: &Job, rules: Option<Rules>, cx: &AsyncApp) -> Stage {
                 &gateway,
                 (vendor, &model),
                 conversation,
-                (Arc::clone(&preamble), Arc::clone(&tools)),
+                ai::Told::new(Arc::clone(&preamble), Arc::clone(&tools)),
                 None,
             )
         });

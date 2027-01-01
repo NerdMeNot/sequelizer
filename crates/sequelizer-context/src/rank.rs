@@ -253,7 +253,7 @@ fn pack<'c>(chosen: &[&'c Table], tokens: usize, fallback: bool) -> Selection<'c
 
 /// Lower-cased words of the question, without stop words. Allocated once
 /// per question; identifiers are compared without allocating.
-fn words(question: &str) -> Vec<Box<str>> {
+pub(crate) fn words(question: &str) -> Vec<Box<str>> {
     question
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
@@ -328,7 +328,7 @@ fn mentions(text: Option<&str>, word: &str) -> bool {
 }
 
 /// Equal ignoring case and a plural `s`: `orders` matches `order`.
-fn same(identifier: &str, word: &str) -> bool {
+pub(crate) fn same(identifier: &str, word: &str) -> bool {
     stem(identifier).eq_ignore_ascii_case(stem(word))
 }
 

@@ -332,7 +332,7 @@ pub(super) async fn written(
             &gateway,
             (vendor, &model),
             conversation,
-            (preamble.into(), tools),
+            ai::Told::new(preamble, tools),
             None,
             most,
         )

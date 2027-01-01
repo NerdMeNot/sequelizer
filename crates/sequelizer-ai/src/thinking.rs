@@ -4,6 +4,7 @@
 
 use rig_core::catalog::Catalog;
 use rig_core::completion::CompletionRequest;
+use rig_core::completion::options::{Effort as Level, Reasoning};
 use rig_core::providers::gemini::extension::GeminiOptions;
 use rig_core::providers::openai::extension::{OpenAiOptions, ReasoningSummary};
 use rig_core::serde_json::json;
@@ -17,6 +18,18 @@ const ROOM: u64 = 8_000;
 /// The same on this Mac: with a step's reply, the 5,000 tokens `local.rs`
 /// keeps free in the window it asks for.
 const LOCAL_ROOM: u64 = 3_500;
+
+/// How hard a model is asked to think over a step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Effort {
+    /// As its provider has it.
+    #[default]
+    Usual,
+    /// The step is hard: a query is written.
+    High,
+    /// The step is plain: what was found is put in words.
+    Low,
+}
 
 /// How a model's thinking is asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,8 +60,16 @@ impl Thinking {
         if !found.spec.reasoning.supported() {
             return Self::None;
         }
+        // The catalog doesn't say so of every Claude that decides for itself
+        // how much to think, but only those go up to `max`.
+        let adaptive = found.spec.compat.adaptive_thinking
+            || found
+                .spec
+                .reasoning
+                .levels()
+                .is_some_and(|levels| levels.contains(&Level::Max));
         match found.spec.provider.vendor() {
-            "anthropic" if found.spec.compat.adaptive_thinking => Self::Claude,
+            "anthropic" if adaptive => Self::Claude,
             "openai" => Self::OpenAi,
             "gcp.gemini" => Self::Gemini,
             _ => Self::Unasked,
@@ -63,6 +84,17 @@ impl Thinking {
             Self::Unasked | Self::Claude | Self::OpenAi | Self::Gemini => {
                 reply.saturating_add(ROOM)
             }
+        }
+    }
+
+    /// What a step at `effort` asks of the model. Only Claude is asked:
+    /// the golden questions were measured on it alone, where more thinking
+    /// over the query was worth its cost and over the summary wasn't.
+    pub(crate) const fn at(self, effort: Effort) -> Option<Reasoning> {
+        match (self, effort) {
+            (Self::Claude, Effort::High) => Some(Reasoning::Effort(Level::High)),
+            (Self::Claude, Effort::Low) => Some(Reasoning::Effort(Level::Low)),
+            _ => None,
         }
     }
 
@@ -100,6 +132,7 @@ mod tests {
     #[test]
     fn each_provider_is_asked_in_its_own_words() {
         assert_eq!(of("anthropic/claude-sonnet-5-5"), Thinking::Claude);
+        assert_eq!(of("anthropic/claude-haiku-5-5"), Thinking::Claude);
         assert_eq!(of("openai/gpt-5"), Thinking::OpenAi);
         assert_eq!(of("gcp.gemini/gemini-2.5-pro"), Thinking::Gemini);
         assert_eq!(of("openai/gpt-4o"), Thinking::None, "it doesn't think");

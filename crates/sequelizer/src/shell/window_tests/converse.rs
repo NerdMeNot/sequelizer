@@ -380,6 +380,58 @@ fn a_query_is_looked_into_before_it_is_written(cx: &mut TestAppContext) {
     }
 }
 
+/// "Back to the first one" has the first one's query to go back to, and
+/// not only the last; and a question named as a saved query is sent it.
+#[gpui::test]
+fn earlier_queries_and_saved_ones_go_with_a_question(cx: &mut TestAppContext) {
+    const NAME: &str = "sqz_window_converse_earlier";
+    fn reply(asked: &str) -> String {
+        let question = asked.rsplit("The question: ").next().unwrap_or_default();
+        if !asked.contains("careful data analyst") {
+            describes_the_shop(asked)
+        } else if question.contains("big refunds") {
+            "measure: refunds | sales.refunds\n```sql\nSELECT count(*) AS big FROM sales.refunds WHERE amount > 1234\n```"
+                .to_owned()
+        } else {
+            "measure: refunds | sales.refunds\n```sql\nSELECT count(*) AS n FROM sales.refunds\n```"
+                .to_owned()
+        }
+    }
+    let window = shop_answered(NAME, AiAccess::Read, reply, cx);
+    let (shell, sent, cx) = in_converse(window);
+    runs_reads(&shell, NAME, cx);
+    let saving = cx.read(|cx| {
+        cx.global::<Local>().ask(move |store| {
+            let scope = Scope {
+                connection: NAME,
+                database: NAME,
+            };
+            for (name, sql) in [
+                ("Churn", "SELECT 4711 AS churn FROM sales.refunds"),
+                ("Rota", "SELECT 815 AS rota FROM sales.refunds"),
+            ] {
+                store.save_sql(scope, name, sql).unwrap();
+            }
+        })
+    });
+    wait(saving).unwrap();
+    for question in ["How many big refunds?", "How many refunds?", "And refunds?"] {
+        asks(&shell, question, cx);
+        settled(&shell, cx);
+    }
+    assert_eq!(told(&sent, "4711"), 0, "nothing asked for it");
+    asks(&shell, "Back to the first, and our churn?", cx);
+    settled(&shell, cx);
+
+    let sent = sent.lock().unwrap();
+    let last = sent
+        .iter()
+        .rfind(|text| text.contains("careful data analyst"))
+        .unwrap();
+    assert!(last.contains("amount > 1234"), "{last}");
+    assert!(last.contains("4711") && !last.contains("815"), "{last}");
+}
+
 /// Words after a look are often the model's notes to itself: held against
 /// the question once, they become the query they were about.
 #[gpui::test]

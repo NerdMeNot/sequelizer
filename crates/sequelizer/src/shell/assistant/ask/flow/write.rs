@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use gpui::{AsyncApp, WeakEntity};
-use sequelizer_ai::{Call, Tool};
+use sequelizer_ai::{Call, Effort, Tool};
 use sequelizer_context::ask::period::Day;
 use sequelizer_context::ask::reading::How;
 use sequelizer_context::ask::{self, Answer, Known, Outcome, Source, Unfilled};
@@ -22,6 +22,7 @@ use super::{
     asking, check, found, millis, nothing, one_step, read_for, ready, record, rows_said, sent_now,
     set_phase,
 };
+use crate::ai;
 use crate::shell::assistant::ask::{
     Asking, GAVE_UP, Looked, Nothing, Phase, Ran, Session, Step, Tried,
 };
@@ -173,6 +174,7 @@ fn to_send(session: &Session, asking: &Asking, first: bool) -> Sent {
             engine: &session.engine,
             earlier: &before,
             known: &known,
+            saved: &session.saved,
             reading: changed.then_some(&asking.reading),
             settled: &asking.settled,
             without: &asking.without,
@@ -410,7 +412,7 @@ async fn work(
         };
         set_phase(this, phase, doing, cx);
         let started = Instant::now();
-        let told = (rules(&tools), Arc::clone(&tools));
+        let told = ai::Told::new(rules(&tools), Arc::clone(&tools)).with_effort(Effort::High);
         let (back, stepped) = one_step(this, session, told, conversation, Words::Unsaid, cx).await;
         let stepped = match stepped {
             Ok(stepped) => stepped,

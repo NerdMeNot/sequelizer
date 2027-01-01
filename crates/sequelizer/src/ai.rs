@@ -12,8 +12,8 @@ use tokio::sync::mpsc::UnboundedSender;
 use gpui::App;
 use sequelizer_ai::{ANSWERS, Group, Lists, LocalModel, lists};
 use sequelizer_ai::{
-    Cause, Checked, Conversation, Credential, Gateway, ModelRef, Route, Spend, Stepped, Tool,
-    Trouble, Turn,
+    Cause, Checked, Conversation, Credential, Effort, Gateway, ModelRef, Route, Spend, Stepped,
+    Tool, Trouble, Turn,
 };
 use sequelizer_store::{AiProvider, Check, KeyFrom, Store};
 use std::time::SystemTime;
@@ -278,6 +278,28 @@ pub fn connect(
     }
 }
 
+/// What a step is sent with, over its conversation.
+#[derive(Debug, Clone)]
+pub struct Told {
+    pub rules: Arc<str>,
+    pub tools: Arc<[Tool]>,
+    pub effort: Effort,
+}
+
+impl Told {
+    pub fn new(rules: impl Into<Arc<str>>, tools: Arc<[Tool]>) -> Self {
+        Self {
+            rules: rules.into(),
+            tools,
+            effort: Effort::Usual,
+        }
+    }
+
+    pub fn with_effort(self, effort: Effort) -> Self {
+        Self { effort, ..self }
+    }
+}
+
 /// Sends `conversation` once and hands it back with what the model said,
 /// unless the month's limit is reached. What it cost is recorded even where
 /// nobody waits for the answer any more: a step stopped halfway is paid for
@@ -289,7 +311,7 @@ pub fn step(
     gateway: &Arc<Gateway>,
     (vendor, model): (&'static str, &str),
     conversation: Conversation,
-    (preamble, tools): (Arc<str>, Arc<[Tool]>),
+    told: Told,
     heard: Option<UnboundedSender<Heard>>,
 ) -> impl Future<Output = (Option<Conversation>, Result<Stepped, Trouble>)> + use<> {
     step_within(
@@ -297,7 +319,7 @@ pub fn step(
         gateway,
         (vendor, model),
         conversation,
-        (preamble, tools),
+        told,
         heard,
         STEP_TOKENS,
     )
@@ -310,14 +332,14 @@ pub fn step_within(
     gateway: &Arc<Gateway>,
     (vendor, model): (&'static str, &str),
     conversation: Conversation,
-    (preamble, tools): (Arc<str>, Arc<[Tool]>),
+    told: Told,
     heard: Option<UnboundedSender<Heard>>,
     max_tokens: u64,
 ) -> impl Future<Output = (Option<Conversation>, Result<Stepped, Trouble>)> + use<> {
     let gateway = Arc::clone(gateway);
     let model: Box<str> = model.into(); // recorded once the step has ended
     let limit = cx.global::<Local>().ask(month_limit);
-    let (tell, told) = tokio::sync::oneshot::channel();
+    let (tell, ended) = tokio::sync::oneshot::channel();
     cx.spawn(async move |cx| {
         if let Some(over) = limit.await.flatten().filter(|limit| limit.reached(0.)) {
             // Nobody may be waiting any more.
@@ -328,14 +350,7 @@ pub fn step_within(
             return; // stopped before anything was sent
         }
         let sending = cx.update(|cx| {
-            let work = send(
-                gateway,
-                vendor,
-                conversation,
-                (preamble, tools),
-                heard,
-                max_tokens,
-            );
+            let work = send(gateway, vendor, conversation, told, heard, max_tokens);
             cx.global::<Io>().spawn(work)
         });
         let (conversation, stepped) = match sending.await {
@@ -353,7 +368,8 @@ pub fn step_within(
     })
     .detach();
     async move {
-        told.await
+        ended
+            .await
             .unwrap_or_else(|_| (None, Err(trouble("The answer was stopped", ""))))
     }
 }
@@ -375,6 +391,7 @@ fn used(store: &Store, model: &str, spend: Spend) -> Option<()> {
             job: ANSWERS,
             model,
             tokens_in: spend.input_tokens,
+            tokens_cached: spend.cached_tokens,
             tokens_out: spend.output_tokens,
             cost_usd: spend.cost_usd,
         })
@@ -426,15 +443,16 @@ async fn send(
     gateway: Arc<Gateway>,
     vendor: &'static str,
     mut conversation: Conversation,
-    (preamble, tools): (Arc<str>, Arc<[Tool]>),
+    told: Told,
     heard: Option<UnboundedSender<Heard>>,
     max_tokens: u64,
 ) -> (Conversation, Result<Stepped, Trouble>) {
     {
         let turn = Turn {
-            preamble: &preamble,
-            tools: &tools,
+            preamble: &told.rules,
+            tools: &told.tools,
             max_tokens,
+            effort: told.effort,
         };
         let stepping = async {
             match &heard {
@@ -638,11 +656,7 @@ pub fn keep_provider(
         elapsed: checked.elapsed,
         cost_usd: checked.spend.cost_usd,
     };
-    let spend = (
-        checked.spend.input_tokens,
-        checked.spend.output_tokens,
-        checked.spend.cost_usd,
-    );
+    let spend = checked.spend;
     let its_own = answers
         || sequelizer_ai::group(vendor) == Group::OnThisMac
         || lists(vendor) != Lists::Catalog;
@@ -663,9 +677,10 @@ pub fn keep_provider(
             at: check.at,
             job: "check",
             model: &check.model,
-            tokens_in: spend.0,
-            tokens_out: spend.1,
-            cost_usd: spend.2,
+            tokens_in: spend.input_tokens,
+            tokens_cached: spend.cached_tokens,
+            tokens_out: spend.output_tokens,
+            cost_usd: spend.cost_usd,
         })
     });
     async move {

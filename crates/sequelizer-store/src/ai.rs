@@ -71,6 +71,8 @@ pub struct AiUse<'a> {
     /// The model, as `vendor/model`.
     pub model: &'a str,
     pub tokens_in: Option<u64>,
+    /// Those of `tokens_in` the provider had kept, which cost a fraction.
+    pub tokens_cached: Option<u64>,
     pub tokens_out: Option<u64>,
     pub cost_usd: Option<f64>,
 }
@@ -237,13 +239,14 @@ impl Store {
     /// Records one request the AI made.
     pub fn ai_used(&self, used: &AiUse<'_>) -> Result<()> {
         self.db.execute(
-            "INSERT INTO ai_use (at, job, model, tokens_in, tokens_out, cost_usd)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO ai_use (at, job, model, tokens_in, tokens_cached, tokens_out, cost_usd)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 seconds(used.at),
                 used.job,
                 used.model,
                 tokens(used.tokens_in),
+                tokens(used.tokens_cached),
                 tokens(used.tokens_out),
                 used.cost_usd,
             ],
@@ -281,5 +284,36 @@ impl Store {
             })
             .collect::<Result<_>>()?;
         Ok(AiSpend { by_job })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_the_provider_still_had_is_counted_apart() {
+        let store = Store::open_in_memory().unwrap();
+        for cached in [Some(4_000), None] {
+            let used = AiUse {
+                at: SystemTime::now(),
+                job: "answers",
+                model: "anthropic/claude-sonnet-5-5",
+                tokens_in: Some(6_000),
+                tokens_cached: cached,
+                tokens_out: Some(500),
+                cost_usd: None,
+            };
+            store.ai_used(&used).unwrap();
+        }
+        let (told, cached): (i64, i64) = store
+            .db
+            .query_row(
+                "SELECT sum(tokens_in), sum(tokens_cached) FROM ai_use",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((told, cached), (12_000, 4_000));
     }
 }

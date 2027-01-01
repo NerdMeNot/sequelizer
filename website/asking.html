@@ -52,6 +52,7 @@
 <p>In <b>Converse</b> (<span class="combo"><kbd>⌘</kbd><kbd>3</kbd></span>), ask as you would ask a colleague: “Which countries brought in the most last month?”</p>
 <img src="img/win-ask.webp" width="2880" height="1802" loading="lazy" alt="An answer in Converse, its query waiting to be run">
 <ol><li>It says how it read the question, and marks what it guessed. Press a guess to change it. If your data doesn’t record what you asked, it says so, and asks which table or column holds it.</li><li>It shows the query it wrote.</li><li>The query runs, or waits for you to press <b>Run</b>, depending on what you allow.</li><li>Keep the answer as a question, open it in Query, or ask a follow-up.</li></ol>
+<p>Save the queries your team trusts under plain names, such as “Active accounts”. When a question sounds like one, the model is shown it and keeps its conditions, so “active” means what it means to you.</p>
 <p>One quiet line over the answer says what it is doing, and how long it took. Press it to see each step, what the model thought on the way, and what it cost.</p>
 <h3 id="charts">Charts</h3>
 <p>The answer is drawn as the chart that suits it: bars, lines, stacked columns, a heatmap, a scatter and the rest that <a href="questions.html">questions</a> have. Ask for one by name (“as a heatmap”), or press the chart’s name over the answer to draw it another way.</p>
@@ -70,7 +71,7 @@
 <p>At no level does it change the schema, grants or settings, or run maintenance. It can write that SQL for you to run.</p>
 <p>These limits don’t rest on the model behaving. Its queries run in a read-only session, with a time limit and a row limit, and each is checked before it runs. If the check isn’t sure, the query is refused.</p>
 <h2 id="what-is-sent">What is sent</h2>
-<div class="wide"><table><tbody><tr><th scope="row">Always, once you ask</th><td>Your question, the names and types of the tables involved, and what is known of them</td></tr><tr><th scope="row">Unless you turn it off</th><td>The SQL you are working on</td></tr><tr><th scope="row">Only if you allow it</th><td>Rows and common values from the tables. Protected environments start without</td></tr><tr><th scope="row">Never</th><td>Passwords and keys</td></tr></tbody></table></div>
+<div class="wide"><table><tbody><tr><th scope="row">Always, once you ask</th><td>Your question, the names and types of the tables involved, and what is known of them</td></tr><tr><th scope="row">Unless you turn it off</th><td>The SQL you are working on, and up to three saved queries or questions named like what you ask</td></tr><tr><th scope="row">Only if you allow it</th><td>Rows and common values from the tables. Protected environments start without</td></tr><tr><th scope="row">Never</th><td>Passwords and keys</td></tr></tbody></table></div>
 <p>Mark a column <b>Personal</b> on its table’s Meaning tab, and its values are left out or sent as <code>&lt;redacted&gt;</code>, as you choose. A query that would work one into something else is refused.</p>
 <p>Every statement the AI runs is recorded on this Mac, with who approved it.</p>
 </article></div>

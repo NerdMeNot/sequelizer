@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
 use gpui::{AsyncApp, WeakEntity};
-use sequelizer_ai::{Conversation, Gateway, Spend, Stepped, Tool, Trouble};
+use sequelizer_ai::{Conversation, Effort, Gateway, Spend, Stepped, Trouble};
 use sequelizer_context::ask;
 use sequelizer_engine::AiAccess;
 use sequelizer_engine::chart::{Chart, Look, Rows};
@@ -32,6 +32,7 @@ mod changed;
 mod compare;
 mod nothing;
 mod profile;
+mod saved;
 mod write;
 
 pub(super) use write::go_on;
@@ -54,7 +55,8 @@ pub(in crate::shell::assistant) async fn begin(
         .read_with(cx, |assistant, _| assistant.turns.last()?.own.clone()) // a cheap reference
         .ok()
         .flatten();
-    let Some(session) = session_of(this, asked, gateway, question, cx) else {
+    let saved = saved::nearest(this, asked, question, cx).await;
+    let Some(session) = session_of(this, asked, gateway, (question, saved), cx) else {
         return own.map(|_| too_soon());
     };
     if let Some(own) = own {
@@ -82,7 +84,7 @@ fn session_of(
     this: &WeakEntity<Assistant>,
     asked: &Asked,
     gateway: &Arc<Gateway>,
-    question: &str,
+    (question, saved): (&str, Arc<[ask::Saved]>),
     cx: &mut AsyncApp,
 ) -> Option<Session> {
     this.update(cx, |assistant, _| {
@@ -96,6 +98,7 @@ fn session_of(
                 .carried_before(asked.rules.privacy.query_text)
                 .into(),
             known: assistant.known_before().into(),
+            saved,
             turn: assistant.turns.last()?.id,
             question: assistant.about(question).into(),
             gateway: Arc::clone(gateway),
@@ -774,7 +777,8 @@ async fn one_shot(
     words: Words,
     cx: &mut AsyncApp,
 ) -> (Option<Conversation>, Result<Stepped, Trouble>) {
-    let alone = (Arc::from(rules), Arc::from([]));
+    // It only puts in words what was found.
+    let alone = ai::Told::new(rules, Arc::from([])).with_effort(Effort::Low);
     one_step(this, session, alone, conversation, words, cx).await
 }
 
@@ -782,7 +786,7 @@ async fn one_shot(
 async fn one_step(
     this: &WeakEntity<Assistant>,
     session: &Session,
-    told: (Arc<str>, Arc<[Tool]>),
+    told: ai::Told,
     conversation: Conversation,
     words: Words,
     cx: &mut AsyncApp,
@@ -796,7 +800,7 @@ async fn one_step(
     .ok();
     let (heard, hearing) = tokio::sync::mpsc::unbounded_channel();
     let listening = listen(this, hearing, words, cx);
-    let asking = exchanges::Asked::new((&told.0, true), &conversation);
+    let asking = exchanges::Asked::new((&told.rules, true), &conversation);
     let stepping = cx.update(|cx| {
         ai::step(
             cx,

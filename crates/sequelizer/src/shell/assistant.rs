@@ -819,13 +819,23 @@ impl Assistant {
         cx.notify();
     }
 
-    fn ask_queued(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn ask_queued(&mut self, cx: &mut Context<Self>) {
         if !self.busy()
             && !matches!(self.tables, Tables::Reading)
             && self.opening.is_none()
-            && let Some(queued) = self.queued.take()
+            && let Some(mut queued) = self.queued.take()
         {
-            self.ask_about(queued, cx);
+            // `SEQUELIZER_DEV_ASK` writes several as one: the rest wait.
+            let rest = crate::switches::var_os("SEQUELIZER_DEV_ASK")
+                .and_then(|_| queued.question.split_once("||"))
+                .map(|(first, rest)| (Box::from(first), Box::<str>::from(rest)));
+            if let Some((first, rest)) = rest {
+                queued.question = first;
+                self.ask_about(queued, cx);
+                self.queue(&rest);
+            } else {
+                self.ask_about(queued, cx);
+            }
         }
     }
 
@@ -2333,7 +2343,7 @@ async fn send_step(
             gateway,
             (asked.vendor, &asked.model),
             conversation,
-            (Arc::clone(&asked.preamble), Arc::clone(&asked.tools)),
+            ai::Told::new(Arc::clone(&asked.preamble), Arc::clone(&asked.tools)),
             Some(heard),
         )
     });

@@ -215,8 +215,8 @@ impl Shell {
         }
     }
 
-    /// `SEQUELIZER_DEV_ASK=<question>[||<follow-up>]`: asks once the
-    /// catalog is read.
+    /// `SEQUELIZER_DEV_ASK=<question>[||<follow-up>]…`: asks once the
+    /// catalog is read, each follow-up once the one before is answered.
     pub(super) fn dev_ask(&mut self, cx: &mut Context<Self>) {
         if let Ok(instruction) = crate::switches::var("SEQUELIZER_DEV_EDIT_AI")
             && self.editing.is_none()
@@ -282,15 +282,9 @@ impl Shell {
         if self.assistant.read(cx).busy() {
             return;
         }
-        // `first||second` asks second as a follow-up once first is answered.
-        let (first, then) = question
-            .split_once("||")
-            .map_or((question.as_str(), None), |(a, b)| (a, Some(b)));
         self.assistant.update(cx, |assistant, cx| {
-            assistant.ask(first, cx);
-            if let Some(then) = then {
-                assistant.queue(then);
-            }
+            assistant.queue(&question);
+            assistant.ask_queued(cx);
         });
     }
 }

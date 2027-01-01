@@ -623,6 +623,7 @@ mod tests {
                     preamble: "Be brief.",
                     tools: &[],
                     max_tokens: 100,
+                    effort: crate::Effort::Usual,
                 };
                 gateway
                     .step_streaming(&mut conversation, turn, |_| {})

@@ -105,6 +105,8 @@ pub(super) const GAVE_UP: &str = "I couldn't write a query that works for this."
 
 /// An answer that took this long is slow, and its card leads to Optimise.
 pub(super) const SLOW_MS: u64 = 1_000;
+/// How many questions before the last a follow-up is told of.
+const ASKED: usize = 12;
 
 /// The rows an answer's query returned.
 #[derive(Debug, Clone)]
@@ -556,6 +558,8 @@ pub(super) struct Session {
     pub(super) earlier: Arc<str>,
     /// The values the question before used, which its query names.
     pub(super) known: Arc<[ask::Known]>,
+    /// The team's saved queries nearest the question, which it is sent with.
+    pub(super) saved: Arc<[ask::Saved]>,
 }
 
 impl std::fmt::Debug for Session {
@@ -1313,31 +1317,60 @@ impl Assistant {
         told
     }
 
-    /// The questions before turn `index`, oldest first: what the
-    /// conversation has been about.
+    /// The questions before turn `index`, oldest first, and the queries of
+    /// the latest of them: what "back to the first one" goes back to,
+    /// with all it was narrowed to.
     fn asked_before(&self, index: usize) -> String {
-        const ASKED: usize = 4;
+        const QUERIES_CHARS: usize = 3_000;
+        let known = self.known_before();
+        let values: Vec<&str> = known.iter().map(|known| &*known.value).collect();
+        let mut room = QUERIES_CHARS;
         let before = self.turns.get(..index).unwrap_or_default();
-        let from = before.len().saturating_sub(ASKED);
-        let asked: Vec<&str> = before
-            .get(from..)
-            .unwrap_or_default()
+        let mut asked: Vec<String> = before
             .iter()
+            .rev()
             .filter(|turn| !turn.aside)
-            .map(super::Turn::asks)
+            .take(ASKED)
+            .map(|turn| {
+                let query = turn.query_named(&values).filter(|sql| sql.len() <= room);
+                // Once one has no room, none before it is sent.
+                room = query
+                    .as_ref()
+                    .map_or(0, |sql| room.saturating_sub(sql.len()));
+                let query = query.map_or_else(String::new, |sql| {
+                    format!("  Its query:\n```sql\n{}\n```\n", sql.trim())
+                });
+                format!("- {}\n{query}", turn.asks())
+            })
             .collect();
         if asked.is_empty() {
-            String::new()
-        } else {
-            format!("Asked earlier: {}\n", asked.join(" / "))
+            return String::new();
         }
+        asked.push("Asked earlier, oldest first:\n".to_owned());
+        asked.reverse();
+        asked.concat()
     }
 
-    /// The values the turn before the newest used, in its query's order.
+    /// The values the turns before the newest used, each once: those of
+    /// the one just before first, in its query's order.
     pub(super) fn known_before(&self) -> Vec<ask::Known> {
-        self.goes_on_from()
-            .and_then(|before| self.turns.get(before)?.ask.as_ref())
-            .map_or_else(Vec::new, |asking| asking.reading.known())
+        let Some(before) = self.goes_on_from() else {
+            return Vec::new();
+        };
+        let (earlier, last) = self.turns.split_at(before);
+        let mut known = last
+            .first()
+            .and_then(|turn| turn.ask.as_ref())
+            .map_or_else(Vec::new, |asking| asking.reading.known());
+        let earlier = earlier.iter().rev().filter(|turn| !turn.aside);
+        for asking in earlier.take(ASKED).filter_map(|turn| turn.ask.as_ref()) {
+            for one in asking.reading.known() {
+                if !known.iter().any(|had| had.value == one.value) {
+                    known.push(one);
+                }
+            }
+        }
+        known
     }
 
     /// What a follow-up to turn `index` is told, and the line the person

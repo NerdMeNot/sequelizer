@@ -66,6 +66,9 @@ In **Converse** (⌘3), ask as you would ask a colleague: "Which countries broug
 3. The query runs, or waits for you to press **Run**, depending on what you allow.
 4. Keep the answer as a question, open it in Query, or ask a follow-up.
 
+Save the queries your team trusts under plain names, such as "Active accounts". When a question sounds like one,
+the model is shown it and keeps its conditions, so "active" means what it means to you.
+
 One quiet line over the answer says what it is doing, and how long it took. Press it to see each step, what the model
 thought on the way, and what it cost.
 
@@ -121,7 +124,7 @@ limit, and each is checked before it runs. If the check isn't sure, the query is
 | | |
 |---|---|
 | Always, once you ask | Your question, the names and types of the tables involved, and what is known of them |
-| Unless you turn it off | The SQL you are working on |
+| Unless you turn it off | The SQL you are working on, and up to three saved queries or questions named like what you ask |
 | Only if you allow it | Rows and common values from the tables. Protected environments start without |
 | Never | Passwords and keys |
 

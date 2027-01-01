@@ -29,6 +29,7 @@ pub mod period;
 pub mod propose;
 pub mod reading;
 pub mod reads;
+pub mod saved;
 pub mod shape;
 pub mod text;
 pub mod told;
@@ -45,6 +46,7 @@ pub use period::{Day, Period};
 pub use propose::{as_term, table_called};
 pub use reading::{Ground, Meaning, Outcome, Part, Reading, Role, Source};
 pub use reads::{rows_read, step_of};
+pub use saved::Saved;
 pub use told::{Describe, asks_to_describe, tells, told_about};
 pub use understand::{
     Answer, Asks, Known, SPAN_RULES, UNDERSTAND_RULES, absent_request, asks_pivot, ends_a_range,

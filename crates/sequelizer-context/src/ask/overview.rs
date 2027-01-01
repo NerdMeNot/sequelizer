@@ -203,7 +203,13 @@ pub fn kinds<'t>(table: &'t Table, facts: Option<&Facts>) -> Vec<&'t Column> {
     kinds
 }
 
-fn personal(column: &Column, facts: Option<&Facts>) -> bool {
+/// Whether `column` is marked personal, or sounds it.
+pub(super) fn personal(column: &Column, facts: Option<&Facts>) -> bool {
+    marked(column, facts) || said_by(column, PERSONAL)
+}
+
+/// Whether `column` is marked personal, in its comment or in Meaning.
+pub(super) fn marked(column: &Column, facts: Option<&Facts>) -> bool {
     let commented = column
         .comment
         .as_deref()
@@ -211,7 +217,7 @@ fn personal(column: &Column, facts: Option<&Facts>) -> bool {
     let said = facts
         .and_then(|f| f.column(&column.name))
         .is_some_and(|c| c.personal || c.avoid);
-    commented || said || said_by(column, PERSONAL)
+    commented || said
 }
 
 fn said_by(column: &Column, list: &[&str]) -> bool {

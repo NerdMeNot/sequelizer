@@ -11,6 +11,7 @@ use std::fmt::Write as _;
 use super::period::{Day, Period, When, when};
 use super::propose::{found, plain, table_called};
 use super::reading::{Grain, Ground, How, Meaning, Outcome, Part, Reading, Role, Source, others};
+use super::saved::{self, Saved};
 use super::text::normal;
 use super::write::sql_of;
 use crate::facts::{Touch, holds_number, holds_truth, month_name, render, render_answering};
@@ -134,6 +135,8 @@ pub struct Asks<'a> {
     /// What the conversation settled before it.
     pub earlier: &'a str,
     pub known: &'a [Known],
+    /// The team's saved queries nearest the question.
+    pub saved: &'a [Saved],
     /// How it was read, once the person has changed something about it.
     pub reading: Option<&'a Reading>,
     /// The parts of that reading the person settled themselves.
@@ -189,6 +192,7 @@ impl Asks<'_> {
                 )?;
             }
         }
+        out.push_str(&saved::told(self.saved));
         if !self.earlier.trim().is_empty() {
             write!(
                 out,
@@ -873,6 +877,7 @@ mod tests {
             engine: "PostgreSQL 17",
             earlier: "",
             known: &[],
+            saved: &[],
             reading: None,
             settled: &[],
             without: &[],

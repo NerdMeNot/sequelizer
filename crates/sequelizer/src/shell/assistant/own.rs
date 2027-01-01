@@ -7,6 +7,7 @@ use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
 use gpui::{AsyncApp, Context, SharedString, WeakEntity};
+use sequelizer_context::ask;
 use sequelizer_editor::diff::{self, Change};
 use sequelizer_engine::chart::Look;
 use sequelizer_sql::{Dialect, Narrowed};
@@ -121,6 +122,20 @@ impl Turn {
     /// The question as a model is told it.
     pub(super) fn asks(&self) -> &str {
         self.own.as_ref().map_or(&self.question, |own| own.told())
+    }
+
+    /// Its query as the model wrote it, those of `values` in it by their
+    /// place there (`:v1`). None for one the person wrote or changed,
+    /// whose values have no names a model was told.
+    pub(super) fn query_named(&self, values: &[&str]) -> Option<String> {
+        let asking = self.ask.as_ref()?;
+        if self.own.is_some() || asking.changes().is_some() {
+            return None;
+        }
+        let known = asking.reading.known();
+        let its: Vec<&str> = known.iter().map(|known| &*known.value).collect();
+        let sql = ask::fill(asking.written.as_deref()?, &its).ok()?;
+        Some(ask::named(&sql, values))
     }
 
     /// What the person wrote, to be written another way.

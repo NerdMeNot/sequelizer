@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use futures_core::Stream;
 use rig_core::completion::{
-    CacheRetention, CompletionRequest, CompletionResponse, FinishReason, OnUnsupported,
+    CachePoint, CacheRetention, CompletionRequest, CompletionResponse, FinishReason, OnUnsupported,
     ToolDefinition,
 };
 use rig_core::message::{
@@ -19,7 +19,7 @@ use rig_core::message::{
 use rig_core::serde_json::{Map, Value, json};
 use rig_core::streaming::{Item, StreamEvent};
 
-use crate::thinking::Thinking;
+use crate::thinking::{Effort, Thinking};
 use crate::written::{Sieve, without_calls};
 use crate::{Error, Gateway, Spend};
 
@@ -128,13 +128,14 @@ pub struct Unanswered {
     pub found: Vec<Result<String, String>>,
 }
 
-/// How a step is sent: the system preamble, the tools offered, and the
-/// longest reply.
+/// How a step is sent: the system preamble, the tools offered, the
+/// longest reply, and how hard to think over it.
 #[derive(Debug, Clone, Copy)]
 pub struct Turn<'a> {
     pub preamble: &'a str,
     pub tools: &'a [Tool],
     pub max_tokens: u64,
+    pub effort: Effort,
 }
 
 /// The turns so far. Each message is shared with the requests that carried
@@ -317,6 +318,13 @@ impl Conversation {
             .preamble(turn.preamble)
             .tools(turn.tools.iter().map(|tool| Arc::clone(&tool.definition)))
             .max_tokens(Some(thinking.room_for(turn.max_tokens)));
+        let request = match thinking.at(turn.effort) {
+            // One that takes no effort thinks as it does.
+            Some(reasoning) => request
+                .reasoning(reasoning)
+                .on_unsupported(OnUnsupported::Ignore),
+            None => request,
+        };
         if turn.tools.is_empty() {
             return request;
         }
@@ -327,10 +335,14 @@ impl Conversation {
             request
         };
         // Each step sends what the one before did and a little more: kept
-        // by the provider, it costs a fraction. One that can't isn't asked.
-        request
+        // by the provider, it costs a fraction. So do the tools and the
+        // rules on their own, which the next question sends again whatever
+        // it asks. A provider that can't isn't asked.
+        let mut request = request
             .cache(CacheRetention::Short)
-            .on_unsupported(OnUnsupported::Ignore)
+            .on_unsupported(OnUnsupported::Ignore);
+        request.cache_points.push(CachePoint::System);
+        request
     }
 }
 
@@ -590,6 +602,7 @@ mod tests {
             preamble: "be brief",
             tools: &tools,
             max_tokens: 100,
+            effort: Effort::Usual,
         };
         let request = conversation.request(turn, Thinking::None);
         assert_eq!(request.chat_history.len(), 2);
@@ -609,6 +622,7 @@ mod tests {
             preamble: "",
             tools: &tools,
             max_tokens: 100,
+            effort: Effort::Usual,
         };
         let choice = |conversation: &Conversation| {
             let request = conversation.request(turn, Thinking::None);

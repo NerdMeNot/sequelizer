@@ -1039,6 +1039,9 @@ const MIGRATIONS: &[&str] = &[
         moved_on INTEGER NOT NULL
     );
     ",
+    // Of what a request was told, what the provider still had from the one
+    // before.
+    "ALTER TABLE ai_use ADD COLUMN tokens_cached INTEGER;",
 ];
 
 /// Brings `db` up to the newest schema this build knows. A file with

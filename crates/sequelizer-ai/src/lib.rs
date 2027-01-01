@@ -50,6 +50,7 @@ pub use route::{ModelRef, Route};
 pub use server::{
     Lists, address_of, is_open, listed_as, lists, needs_address, served_models, usual_address,
 };
+pub use thinking::Effort;
 pub use trouble::{Cause, Trouble};
 pub use vendor::{Group, display_name, group, key_page};
 

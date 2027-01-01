@@ -975,6 +975,7 @@ fn spend_is_summed_per_job_from_a_time_on() {
         job,
         model: "anthropic/claude-sonnet-5-5",
         tokens_in: Some(6_000),
+        tokens_cached: Some(4_000),
         tokens_out: Some(550),
         cost_usd: cost,
     };

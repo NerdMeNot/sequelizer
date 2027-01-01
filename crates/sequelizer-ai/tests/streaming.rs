@@ -3,7 +3,7 @@
 //! reply's words arrive fragment by fragment, and the step ends with the
 //! whole reply, as an unstreamed one would.
 
-use sequelizer_ai::{Conversation, Heard, Tool, Turn};
+use sequelizer_ai::{Conversation, Effort, Heard, Tool, Turn};
 
 use server::{gateway, sent_to, serve_lines, serve_once};
 
@@ -66,7 +66,11 @@ mod server {
     }
 
     /// The body `model` is sent, whatever comes of it.
-    pub async fn sent_to(model: &str, tools: &[sequelizer_ai::Tool]) -> String {
+    pub async fn sent_to(
+        model: &str,
+        tools: &[sequelizer_ai::Tool],
+        effort: sequelizer_ai::Effort,
+    ) -> String {
         let (address, serving) = serve_once(&["[DONE]"]);
         let route = Route::Catalog(ModelRef::parse(model).unwrap());
         let gateway = Gateway::connect_at(&route, Credential::key("k"), Some(&address)).unwrap();
@@ -76,6 +80,7 @@ mod server {
             preamble: "Answer briefly.",
             tools,
             max_tokens: 200,
+            effort,
         };
         // Nothing answers it: only what was sent matters.
         gateway
@@ -108,6 +113,7 @@ async fn a_streamed_reply_arrives_in_fragments_and_ends_whole() {
         preamble: "Answer briefly.",
         tools: &[],
         max_tokens: 200,
+        effort: Effort::Usual,
     };
     let stepped = gateway
         .step_streaming(&mut conversation, turn, |fragment| match fragment {
@@ -149,6 +155,7 @@ async fn a_streamed_reply_that_calls_a_tool_hands_back_the_call() {
         preamble: "Look things up.",
         tools: &tools,
         max_tokens: 200,
+        effort: Effort::Usual,
     };
     let stepped = gateway
         .step_streaming(&mut conversation, turn, |_| heard += 1)
@@ -173,6 +180,7 @@ async fn a_stream_cut_short_is_an_error() {
         preamble: "Answer briefly.",
         tools: &[],
         max_tokens: 200,
+        effort: Effort::Usual,
     };
     let stepped = gateway
         .step_streaming(&mut conversation, turn, |_| {})
@@ -199,6 +207,7 @@ async fn thinking_is_heard_apart_from_the_reply_and_a_cut_reply_says_so() {
         preamble: "Answer briefly.",
         tools: &[],
         max_tokens: 200,
+        effort: Effort::Usual,
     };
     let stepped = gateway
         .step_streaming(&mut conversation, turn, |heard| match heard {
@@ -216,21 +225,47 @@ async fn thinking_is_heard_apart_from_the_reply_and_a_cut_reply_says_so() {
 
 #[tokio::test]
 async fn each_provider_is_asked_to_show_its_thinking() {
-    let claude = sent_to("anthropic/claude-sonnet-5-5", &[]).await;
+    let claude = sent_to("anthropic/claude-sonnet-5-5", &[], Effort::Usual).await;
     assert!(claude.contains(r#""display":"summarized""#), "{claude}");
     assert!(claude.contains(r#""max_tokens":8200"#), "{claude}");
     assert!(!claude.contains("cache_control"), "one request: {claude}");
-    let openai = sent_to("openai/gpt-5", &[]).await;
+    let openai = sent_to("openai/gpt-5", &[], Effort::Usual).await;
     assert!(openai.contains(r#""summary":"auto""#), "{openai}");
-    let gemini = sent_to("gcp.gemini/gemini-2.5-pro", &[]).await;
+    let gemini = sent_to("gcp.gemini/gemini-2.5-pro", &[], Effort::Usual).await;
     assert!(gemini.contains(r#""includeThoughts":true"#), "{gemini}");
 }
 
 #[tokio::test]
 async fn a_conversation_with_tools_is_kept_by_the_provider_between_steps() {
     let tools = [Tool::new("find_tables", "Finds tables.", &[("words", "words")]).unwrap()];
-    let claude = sent_to("anthropic/claude-sonnet-5-5", &tools).await;
-    assert!(claude.contains("cache_control"), "{claude}");
+    let claude = sent_to("anthropic/claude-sonnet-5-5", &tools, Effort::High).await;
+    // Once after the rules, which the next question sends again, and once
+    // at the end, which the next step does.
+    let rules = claude.split(r#""system":["#).nth(1).unwrap();
+    let rules = rules.split(']').next().unwrap();
+    assert!(rules.contains("cache_control"), "{claude}");
+    assert_eq!(claude.matches("cache_control").count(), 2, "{claude}");
+}
+
+#[tokio::test]
+async fn claude_alone_is_told_how_hard_to_think() {
+    let low = sent_to("anthropic/claude-sonnet-5-5", &[], Effort::Low).await;
+    assert!(low.contains(r#""effort":"low""#), "{low}");
+    assert!(
+        low.contains(r#""display":"summarized""#),
+        "still shown: {low}"
+    );
+    let high = sent_to("anthropic/claude-haiku-5-5", &[], Effort::High).await;
+    assert!(high.contains(r#""effort":"high""#), "{high}");
+    for (model, effort) in [
+        ("anthropic/claude-sonnet-5-5", Effort::Usual),
+        ("anthropic/claude-haiku-4-5", Effort::Low), // takes none
+        ("openai/gpt-5", Effort::Low),
+        ("gcp.gemini/gemini-2.5-pro", Effort::Low),
+    ] {
+        let sent = sent_to(model, &[], effort).await;
+        assert!(!sent.contains("effort"), "{model}: {sent}");
+    }
 }
 
 /// A `LiteLLM` proxy is asked as OpenAI is, at the address given, and a
@@ -254,6 +289,7 @@ async fn a_proxy_answers_at_its_own_address() {
         preamble: "Answer briefly.",
         tools: &[],
         max_tokens: 200,
+        effort: Effort::Usual,
     };
     let stepped = gateway
         .step_streaming(&mut conversation, turn, |_| {})
@@ -287,6 +323,7 @@ async fn ollama_is_asked_to_read_all_of_it() {
             preamble: "Answer briefly.",
             tools: &tools,
             max_tokens: 200,
+            effort: Effort::Usual,
         };
         let mut thought = String::new();
         let stepped = gateway

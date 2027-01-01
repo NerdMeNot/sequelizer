@@ -19,6 +19,9 @@ set -eu
 BINARY_KB=102400
 FIRST_FRAME_MS=250
 IDLE_RSS_KB=110000
+# What Activity Monitor shows: with the window's own pictures, which the line above leaves out.
+# About 60 where a still window gives its spare ones back; macOS now and then keeps one, 20 more.
+IDLE_FOOTPRINT_MB=85
 IDLE_CPU_CS=5         # CPU time, in hundredths of a second, over 5 s idle
 GRID_RSS_KB=150000
 GRID_P95_US=2000
@@ -52,14 +55,16 @@ check "first frame (median)" "$median" "$FIRST_FRAME_MS" ms
 # Idle: memory after settling, and CPU used while doing nothing.
 "$app" >/dev/null 2>&1 &
 pid=$!
-sleep 3
+sleep 5
 cpu_cs() { ps -o time= -p "$pid" | awk -F'[:.]' '{ print ($1 * 60 + $2) * 100 + $3 }'; }
 before=$(cpu_cs)
 sleep 5
 after=$(cpu_cs)
 rss=$(ps -o rss= -p "$pid" | tr -d ' ')
+shown=$(footprint "$pid" | sed -n 's/.*Footprint: \([0-9]*\) MB.*/\1/p')
 kill "$pid"
 check "idle memory" "$rss" "$IDLE_RSS_KB" KB
+check "as Activity Monitor says" "$shown" "$IDLE_FOOTPRINT_MB" MB
 check "idle CPU over 5 s" "$((after - before))" "$IDLE_CPU_CS" cs
 
 if [ "${1:-}" = "--grid" ]; then

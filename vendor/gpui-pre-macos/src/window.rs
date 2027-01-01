@@ -71,7 +71,7 @@ use std::{
         Arc, Once,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 mod native_views;
@@ -668,8 +668,12 @@ struct MacWindowState {
     cursor_style: CursorStyle,
     cursor_visible: Arc<AtomicBool>,
     frame_source: FrameSource,
-    /// Hidden, its drawables were given back: `draw` asks for them again.
+    /// Hidden or still, its spare drawables were given back: `draw` asks for
+    /// them again.
     drawables_released: bool,
+    /// When it last drew, and whether a wait for it to fall still is under way.
+    last_drawn: Instant,
+    awaits_stillness: bool,
     renderer: renderer::Renderer,
     request_frame_callback: Option<Box<dyn FnMut(RequestFrameOptions)>>,
     event_callback: Option<Box<dyn FnMut(PlatformInput) -> gpui::DispatchEventResult>>,
@@ -986,6 +990,14 @@ impl MacWindowState {
         )
     }
 
+    /// Gives the spare drawables back: the layer keeps showing the last frame
+    /// it was given, and the others are only memory.
+    fn release_drawables(&mut self) {
+        self.renderer
+            .update_drawable_size(size(DevicePixels(1), DevicePixels(1)));
+        self.drawables_released = true;
+    }
+
     fn content_size(&self) -> Size<Pixels> {
         let NSSize { width, height } = self
             .native_window()
@@ -1194,6 +1206,8 @@ impl MacWindow {
                     visibility_callback: None,
                     last_visibility: None,
                     drawables_released: false,
+                    last_drawn: Instant::now(),
+                    awaits_stillness: false,
                     resize_callback: None,
                     moved_callback: None,
                     display_changed_callback: None,
@@ -2265,7 +2279,12 @@ impl PlatformWindow for MacWindow {
             this.renderer.update_drawable_size(size);
         }
         this.renderer.draw(scene);
+        this.last_drawn = Instant::now();
+        let waits = mem::replace(&mut this.awaits_stillness, true);
         drop(this);
+        if !waits {
+            release_drawables_once_still(&self.0);
+        }
         native_views::apply_layout(&self.0, native_view_layout);
     }
 
@@ -3343,6 +3362,39 @@ fn report_visibility(window_state: &Rc<Mutex<MacWindowState>>) {
         .detach();
 }
 
+/// How long a window goes without drawing before its spare drawables go.
+const STILL: Duration = Duration::from_secs(2);
+
+/// Waits for a window that just drew to fall still, then gives its spare
+/// drawables back. One wait at a time, and none while nothing is drawn.
+fn release_drawables_once_still(window_state: &Rc<Mutex<MacWindowState>>) {
+    let state = window_state.lock();
+    let executor = state.foreground_executor.clone();
+    let timers = state.background_executor.clone();
+    drop(state);
+    let window_state = Rc::downgrade(window_state);
+    executor
+        .spawn(async move {
+            let mut wait = STILL;
+            loop {
+                timers.timer(wait).await;
+                let Some(window_state) = window_state.upgrade() else {
+                    return;
+                };
+                let mut state = window_state.lock();
+                wait = STILL.saturating_sub(state.last_drawn.elapsed());
+                if wait.is_zero() {
+                    state.awaits_stillness = false;
+                    if !state.closed.load(Ordering::Acquire) && !state.drawables_released {
+                        state.release_drawables();
+                    }
+                    return;
+                }
+            }
+        })
+        .detach();
+}
+
 extern "C" fn window_did_change_occlusion_state(this: &AnyObject, _: Sel, _: *mut AnyObject) {
     let window_state = unsafe { get_window_state(this) };
     let mut lock = window_state.lock();
@@ -3363,11 +3415,8 @@ extern "C" fn window_did_change_occlusion_state(this: &AnyObject, _: Sel, _: *mu
         lock.start_display_link();
     } else {
         lock.stop_display_link();
-        // Nothing draws while it is hidden, and the layer keeps showing the
-        // last frame it was given; the spare drawables are only memory.
-        lock.renderer
-            .update_drawable_size(size(DevicePixels(1), DevicePixels(1)));
-        lock.drawables_released = true;
+        // Nothing draws while it is hidden.
+        lock.release_drawables();
     }
     drop(lock);
     // The only visibility source: AppKit posts this for covering, minimizing,

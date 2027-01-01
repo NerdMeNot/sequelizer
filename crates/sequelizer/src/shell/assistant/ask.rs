@@ -18,14 +18,14 @@ use std::time::SystemTime;
 
 use gpui::{AppContext as _, AsyncApp, Context, Entity, Subscription, WeakEntity};
 use sequelizer_ai::{Gateway, Spend, Tool};
-use sequelizer_context::ask::{self, Indexed, Outcome, Reading, Source, Values};
+use sequelizer_context::ask::{self, Outcome, Reading, Source};
 use sequelizer_context::atlas::Mark;
 use sequelizer_context::facts::{self, DatabaseFacts, Facts};
 use sequelizer_context::{Catalog, Name};
 use sequelizer_engine::Running;
 use sequelizer_engine::chart::{Chart, Look, Rows};
 use sequelizer_sql::behind::Made;
-use sequelizer_store::{Actor, KeptColumn, Scope, ValueWord, Write};
+use sequelizer_store::{Actor, Scope, Write};
 
 use super::{Assistant, Place, Rules};
 use crate::charts::{Drawn, Listed};
@@ -463,17 +463,15 @@ impl Asking {
 }
 
 /// What a question is read against, beyond the catalog: the tables'
-/// facts (fitted to their columns today), the database's, and the values
-/// kept for questions on this environment.
+/// facts (fitted to their columns today) and the database's.
 #[derive(Debug, Default)]
 pub(super) struct Grounds {
     pub(super) facts: Vec<(Name, Facts)>,
     pub(super) about: Option<DatabaseFacts>,
-    pub(super) values: Arc<Values>,
 }
 
 impl Grounds {
-    pub(super) fn of(rules: &Rules, catalog: &Catalog, values: Arc<Values>) -> Self {
+    pub(super) fn of(rules: &Rules, catalog: &Catalog) -> Self {
         let (about, known) = super::known(&rules.knowledge);
         let facts = known
             .iter()
@@ -489,11 +487,7 @@ impl Grounds {
         let about = about
             .filter(|text| facts::is_facts(text))
             .and_then(|text| facts::read_database(text).ok());
-        Self {
-            facts,
-            about,
-            values,
-        }
+        Self { facts, about }
     }
 
     /// These, once `about` is what is known of the database.
@@ -501,7 +495,6 @@ impl Grounds {
         Self {
             facts: self.facts.clone(),
             about: Some(about.clone()), // the caller keeps its own to write
-            values: Arc::clone(&self.values),
         }
     }
 
@@ -510,7 +503,6 @@ impl Grounds {
             catalog,
             facts: &self.facts,
             about: self.about.as_ref(),
-            values: &self.values,
             today: today(),
         }
     }
@@ -575,53 +567,12 @@ impl Assistant {
         self.turns.last_mut()?.ask.as_mut()
     }
 
-    /// Reads the values kept for questions here, and the other words for
-    /// them, into the grounds questions are read against.
-    pub(super) fn load_values(&mut self, cx: &Context<Self>) {
-        let Some(place) = &self.place else {
-            return;
-        };
-        let Some(local) = cx.try_global::<Local>() else {
-            return;
-        };
-        // Owned by the store's job.
-        let (label, database) = (place.label.clone(), place.database.clone());
-        let (key, key_database) = place.knowledge.clone();
-        let reading = local.ask(move |store| {
-            let columns = store
-                .kept_values(Scope {
-                    connection: &label,
-                    database: &database,
-                })
-                .unwrap_or_default();
-            let words = store
-                .value_words(Scope {
-                    connection: &key,
-                    database: &key_database,
-                })
-                .unwrap_or_default();
-            values_of(columns, &words)
-        });
-        self.values_task = Some(cx.spawn(async move |this, cx| {
-            let values = reading.await.unwrap_or_default();
-            this.update(cx, |assistant, cx| {
-                assistant.values = Arc::new(values);
-                assistant.regrounded(cx);
-            })
-            .ok();
-        }));
-    }
-
-    /// The grounds again, after the rules, the catalog or the values changed.
+    /// The grounds again, after the rules or the catalog changed.
     pub(super) fn regrounded(&mut self, cx: &mut Context<Self>) {
         let Some(rules) = &self.rules else {
             return;
         };
-        self.grounds = Some(Arc::new(Grounds::of(
-            rules,
-            &self.catalog,
-            Arc::clone(&self.values),
-        )));
+        self.grounds = Some(Arc::new(Grounds::of(rules, &self.catalog)));
         self.glance(cx);
     }
 
@@ -1421,29 +1372,6 @@ pub(super) fn environment_of(place: &Place) -> Box<str> {
         .environment
         .as_ref()
         .map_or_else(|| place.database.clone(), |e| e.name.clone())
-}
-
-/// The store's kept columns and words, ready to match.
-fn values_of(columns: Vec<KeptColumn>, words: &[ValueWord]) -> Values {
-    Values::new(
-        columns
-            .into_iter()
-            .map(|kept| {
-                let also = words
-                    .iter()
-                    .filter(|w| w.table == kept.table && w.column == kept.column)
-                    .map(|w| (w.word.clone(), w.value.clone()))
-                    .collect();
-                Indexed {
-                    table: kept.table,
-                    column: kept.column,
-                    values: kept.values,
-                    also,
-                    complete: kept.complete,
-                }
-            })
-            .collect(),
-    )
 }
 
 /// The state a turn read in phases ends in, for the conversation's foot.

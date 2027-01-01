@@ -237,8 +237,7 @@ fn avoided(ground: &Ground<'_>, table: &Table, column: &Column) -> bool {
 mod tests {
     use super::*;
     use crate::ask::Day;
-    use crate::ask::reading::Outcome;
-    use crate::ask::values::{How, Values};
+    use crate::ask::reading::{How, Outcome};
     use crate::facts::{ColumnFacts, Facts};
     use crate::{Catalog, Column, Name};
 
@@ -299,7 +298,7 @@ mod tests {
     /// What the model names is taken only where it is here, and may be read.
     #[test]
     fn only_what_the_catalog_has_is_found() {
-        let (catalog, values) = (catalog(), Values::default());
+        let catalog = catalog();
         let facts = [(
             Name::new("public", "customers"),
             Facts {
@@ -315,7 +314,6 @@ mod tests {
             catalog: &catalog,
             facts: &facts,
             about: None,
-            values: &values,
             today: Day::new(2026, 12, 13).unwrap(),
         };
         let at = |target| found(target, &ground).map(|(_, column)| &*column.name);

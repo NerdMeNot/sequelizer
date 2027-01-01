@@ -74,7 +74,7 @@ pub(in crate::shell) async fn reshaped(
         ));
     };
 
-    let grounds = Grounds::of(&rules, &whole, Arc::default());
+    let grounds = Grounds::of(&rules, &whole);
     let (_, knowledge) = known(&rules.knowledge);
     let about: Vec<String> = told
         .iter()

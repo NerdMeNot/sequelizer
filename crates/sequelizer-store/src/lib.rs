@@ -32,7 +32,6 @@ mod schema;
 mod shift;
 mod threads;
 mod uses;
-mod values;
 
 pub use ai::{AiProvider, AiSpend, AiUse, Check, JobSpend, KeyFrom};
 pub use connection_ai::ConnectionAi;
@@ -51,7 +50,6 @@ pub use threads::{
     AboutFrom, StepKind, ThreadAbout, ThreadQuery, ThreadStep, ThreadSummary, ThreadTurn, Whose,
 };
 pub use uses::{Kept, KeptAs};
-pub use values::{KeptColumn, ValueWord};
 
 use std::borrow::Cow;
 use std::path::Path;

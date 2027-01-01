@@ -613,11 +613,7 @@ pub struct Assistant {
     pending: Option<Pending>,
     allowed: Allowed,
     loading: Option<Task<()>>,
-    /// The values kept for questions on this environment, and the task
-    /// reading them.
-    values: Arc<sequelizer_context::ask::Values>,
-    values_task: Option<Task<()>>,
-    /// What questions are read against: facts, the database's, values.
+    /// What questions are read against: the tables' facts and the database's.
     grounds: Option<Arc<ask::Grounds>>,
     /// What the composer's words mean here, as they are typed.
     glimpses: Vec<sequelizer_context::ask::Glimpse>,
@@ -686,8 +682,6 @@ impl Assistant {
             pending: None,
             allowed: Allowed::default(),
             loading: None,
-            values: Arc::default(),
-            values_task: None,
             grounds: None,
             glimpses: Vec::new(),
             session: None,
@@ -732,7 +726,7 @@ impl Assistant {
             self.forget(cx);
         }
         self.dev_reopen(cx);
-        self.load_values(cx);
+        self.regrounded(cx);
     }
 
     /// The same database is another environment now, or another database's:
@@ -745,7 +739,7 @@ impl Assistant {
         if !same {
             self.forget(cx);
         }
-        self.load_values(cx);
+        self.regrounded(cx);
     }
 
     pub fn set_catalog(&mut self, catalog: Arc<Catalog>, cx: &mut Context<Self>) {

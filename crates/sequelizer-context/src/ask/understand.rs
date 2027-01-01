@@ -10,9 +10,8 @@ use std::fmt::Write as _;
 
 use super::period::{Day, Period, When, when};
 use super::propose::{found, plain, table_called};
-use super::reading::{Grain, Ground, Meaning, Outcome, Part, Reading, Role, Source, others};
+use super::reading::{Grain, Ground, How, Meaning, Outcome, Part, Reading, Role, Source, others};
 use super::text::normal;
-use super::values::How;
 use super::write::sql_of;
 use crate::facts::{Touch, holds_number, holds_truth, month_name, render, render_answering};
 use crate::{Budget, Name, select_with};
@@ -21,8 +20,6 @@ use crate::{Budget, Name, select_with};
 const TOKENS: usize = 3_000;
 /// The most tables sent.
 const TABLES: usize = 12;
-/// The most values of a question given a name.
-const NAMED: usize = 12;
 /// The longest a line's parts may be, in characters.
 const WORDS: usize = 80;
 const WHAT: usize = 160;
@@ -103,8 +100,7 @@ pub const SPAN_RULES: &str = "\
 \n\ntime_span says when a table's oldest and newest rows are from. Use it before you settle a relative time or one without its year, \
 unless the conversation already shows it.";
 
-/// A value a question's words name, found on this Mac: the model is told
-/// where it is and gets its name (`:v1`, from its place), never the value.
+/// A value the conversation has settled: the model is told where it is and gets its name (`:v1`, from its place), never the value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Known {
     /// The person's words for it.
@@ -112,37 +108,6 @@ pub struct Known {
     pub table: Name,
     pub column: Box<str>,
     pub value: Box<str>,
-}
-
-/// The values a question may use: those the conversation has already
-/// named (`earlier`), in their order, then the ones its words are exactly.
-#[must_use]
-pub fn known_values(question: &str, earlier: Vec<Known>, ground: &Ground<'_>) -> Vec<Known> {
-    let mut known = earlier;
-    let typed: Vec<&str> = question.split_whitespace().collect();
-    for n in (1..=4.min(typed.len())).rev() {
-        for run in typed.windows(n) {
-            let run = run.join(" ");
-            let run = run.trim_matches(|c: char| !c.is_alphanumeric());
-            if run.chars().count() < 3 {
-                continue;
-            }
-            for hit in ground.values.exactly(run) {
-                let there = known.iter().any(|k| {
-                    k.table == *hit.table && *k.column == *hit.column && *k.value == *hit.value
-                });
-                if !there && known.len() < NAMED {
-                    known.push(Known {
-                        words: run.into(),
-                        table: hit.table.clone(),
-                        column: hit.column.into(),
-                        value: hit.value.into(),
-                    });
-                }
-            }
-        }
-    }
-    known
 }
 
 /// What a question is sent with.
@@ -559,7 +524,7 @@ fn value(words: &str, what: &str, ground: &Ground<'_>, known: &[Known]) -> Optio
         .and_then(|n| n.parse::<usize>().ok()?.checked_sub(1))
         .and_then(|at| known.get(at));
     let (value, how) = match named {
-        Some(known) => (known.value.clone(), How::Same), // the reading's own
+        Some(known) => (known.value.clone(), How::Named), // the reading's own
         None if right.trim().starts_with(':') => return None,
         None => (plain(right)?, How::Proposed),
     };
@@ -767,7 +732,7 @@ pub fn with_named(mut reading: Reading, sql: &str, known: &[Known]) -> Reading {
                         table: value.table.clone(),
                         column: value.column.clone(),
                         value: value.value.clone(),
-                        how: How::Same,
+                        how: How::Named,
                     },
                 }),
             });
@@ -816,7 +781,6 @@ pub(super) const AGAIN: &str =
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ask::values::{Indexed, Values};
     use crate::facts::{DatabaseFacts, Facts, Filter, Line, Term};
     use crate::{Catalog, Column, Table};
 
@@ -872,23 +836,12 @@ mod tests {
         }
     }
 
-    fn values() -> Values {
-        Values::new(vec![Indexed {
-            table: Name::new("public", "airlines"),
-            column: "name".into(),
-            values: vec!["United Air Lines Inc.".into(), "JetBlue Airways".into()],
-            also: vec![("jetblue".into(), "JetBlue Airways".into())],
-            complete: true,
-        }])
-    }
-
     fn with<T>(test: impl FnOnce(&Ground<'_>) -> T) -> T {
-        let (catalog, about, values) = (catalog(), about(), values());
+        let (catalog, about) = (catalog(), about());
         test(&Ground {
             catalog: &catalog,
             facts: &[],
             about: Some(&about),
-            values: &values,
             today: Day::new(2026, 12, 26).unwrap(),
         })
     }
@@ -1032,7 +985,13 @@ SELECT 1
                 .map(|part| &part.meaning().unwrap().source)
                 .collect();
             assert!(matches!(sources[0], Source::Term { .. }));
-            assert!(matches!(sources[1], Source::Value { how: How::Same, .. }));
+            assert!(matches!(
+                sources[1],
+                Source::Value {
+                    how: How::Named,
+                    ..
+                }
+            ));
             assert!(
                 matches!(sources[2], Source::Value { how: How::Proposed, value, .. } if &**value == "UA")
             );
@@ -1152,17 +1111,18 @@ SELECT 1
     }
 
     #[test]
-    fn values_found_here_go_by_name_and_keep_it_through_a_conversation() {
+    fn a_value_settled_before_goes_by_name_and_is_never_sent() {
         with(|ground| {
-            let earlier = Known {
-                words: "United".into(),
+            let known = [
+                ("United", "United Air Lines Inc."),
+                ("JetBlue", "JetBlue Airways"),
+            ]
+            .map(|(words, value)| Known {
+                words: words.into(),
                 table: Name::new("public", "airlines"),
                 column: "name".into(),
-                value: "United Air Lines Inc.".into(),
-            };
-            let known = known_values("and JetBlue?", vec![earlier], ground);
-            assert_eq!(known.len(), 2);
-            assert_eq!(&*known[1].words, "JetBlue");
+                value: value.into(),
+            });
             let asks = Asks {
                 known: &known,
                 ..asks("and JetBlue?")
@@ -1229,7 +1189,7 @@ SELECT 1
     /// minutes") was put on every question.
     #[test]
     fn a_definition_among_the_rows_to_leave_out_is_told_from_a_rule() {
-        let (catalog, about, values) = (catalog(), about(), values());
+        let (catalog, about) = (catalog(), about());
         let facts = [(
             Name::new("public", "flights"),
             Facts {
@@ -1244,7 +1204,6 @@ SELECT 1
             catalog: &catalog,
             facts: &facts,
             about: Some(&about),
-            values: &values,
             today: Day::new(2026, 12, 26).unwrap(),
         };
         let request = understand_request(&asks("Top destinations"), &ground);

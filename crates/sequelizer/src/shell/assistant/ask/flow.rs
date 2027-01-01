@@ -88,11 +88,7 @@ fn session_of(
             return None;
         }
         let place = assistant.place.as_ref()?;
-        let grounds = Grounds::of(
-            &asked.rules,
-            &assistant.catalog,
-            Arc::clone(&assistant.values),
-        );
+        let grounds = Grounds::of(&asked.rules, &assistant.catalog);
         let session = Session {
             earlier: assistant
                 .carried_before(asked.rules.privacy.query_text)

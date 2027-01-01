@@ -11,7 +11,7 @@ use std::time::Instant;
 use gpui::{AsyncApp, WeakEntity};
 use sequelizer_ai::{Call, Tool};
 use sequelizer_context::ask::period::Day;
-use sequelizer_context::ask::values::How;
+use sequelizer_context::ask::reading::How;
 use sequelizer_context::ask::{self, Answer, Known, Outcome, Source, Unfilled};
 use sequelizer_context::{RUN_QUERY, ToolSpec};
 use sequelizer_engine::Running;
@@ -152,15 +152,14 @@ impl Sent {
 /// settled about it so far.
 fn to_send(session: &Session, asking: &Asking, first: bool) -> Sent {
     let ground = session.grounds.ground(&session.catalog);
-    let mut earlier = session.known.to_vec(); // the question adds its own
+    let mut known = session.known.to_vec(); // the question adds its own
     for value in asking.reading.known() {
-        if !earlier.iter().any(|known| {
-            known.table == value.table && known.column == value.column && known.value == value.value
+        if !known.iter().any(|had| {
+            had.table == value.table && had.column == value.column && had.value == value.value
         }) {
-            earlier.push(value);
+            known.push(value);
         }
     }
-    let known = ask::known_values(&session.question, earlier, &ground);
     let values: Vec<&str> = known.iter().map(|known| &*known.value).collect();
     // A value the question names may stand in the query it is about.
     let before = ask::named(&session.earlier, &values);
@@ -645,7 +644,7 @@ async fn there(
                     meaning.chip = meaning.chip.replace(&**value, &spelled).into();
                     *value = spelled;
                     // Read from the data now: by name from here on.
-                    *how = How::Close;
+                    *how = How::Spelled;
                 }
             }
             nothing::Look::There(_) | nothing::Look::Unread => {}

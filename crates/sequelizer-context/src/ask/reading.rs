@@ -1,12 +1,11 @@
 //! How a question was read: each thing the model decided its words mean,
 //! checked against what is here. What the person may change it to is worked
 //! out on this Mac ([`others`]): the team's terms, the tables and columns,
-//! the facts' codes, the values kept for questions, and the calendar.
+//! the facts' codes, and the calendar.
 
 use super::period::{Day, Period, When, when};
 use super::text::{normal, words};
 use super::understand::Known;
-use super::values::{How, Values};
 use crate::facts::{DatabaseFacts, Facts, holds_number, holds_truth};
 use crate::{Catalog, Name, Table};
 
@@ -17,7 +16,6 @@ pub struct Ground<'g> {
     /// Each table's facts, fitted to its columns today.
     pub facts: &'g [(Name, Facts)],
     pub about: Option<&'g DatabaseFacts>,
-    pub values: &'g Values,
     pub today: Day,
 }
 
@@ -92,6 +90,17 @@ impl Grain {
     }
 }
 
+/// How a value was settled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum How {
+    /// The conversation had it already, by its name.
+    Named,
+    /// Respelled as the data has it.
+    Spelled,
+    /// Proposed by the model, and still to be looked for in the data.
+    Proposed,
+}
+
 /// What a part was matched to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Source {
@@ -104,7 +113,7 @@ pub enum Source {
         table: Name,
         column: Box<str>,
     },
-    /// A value kept for questions.
+    /// A value the question names.
     Value {
         table: Name,
         column: Box<str>,
@@ -562,43 +571,9 @@ fn measures(words_said: &str, ground: &Ground<'_>) -> Vec<Meaning> {
     tables_named(&said, ground, words_said)
 }
 
-/// A filter: values kept for questions, then codes the facts explain,
-/// then yes-or-no columns named by its words.
+/// A filter: codes the facts explain, then yes-or-no columns named by its
+/// words.
 fn filters(words_said: &str, ground: &Ground<'_>) -> Vec<Meaning> {
-    let hits = ground.values.find(words_said, OFFERED);
-    if !hits.is_empty() {
-        return hits
-            .into_iter()
-            .map(|hit| Meaning {
-                chip: hit.value.into(),
-                tip: match hit.how {
-                    How::Same => format!(
-                        "“{words_said}” → {}.{} = {}",
-                        hit.table.table, hit.column, hit.value
-                    ),
-                    How::Also => format!(
-                        "“{words_said}” is another word for {} ({}.{})",
-                        hit.value, hit.table.table, hit.column
-                    ),
-                    How::Close => format!(
-                        "“{words_said}” is spelt like {} ({}.{})",
-                        hit.value, hit.table.table, hit.column
-                    ),
-                    How::Proposed => format!(
-                        "“{words_said}” → {}.{} = {}, as proposed",
-                        hit.table.table, hit.column, hit.value
-                    ),
-                }
-                .into(),
-                source: Source::Value {
-                    table: hit.table.clone(),
-                    column: hit.column.into(),
-                    value: hit.value.into(),
-                    how: hit.how,
-                },
-            })
-            .collect();
-    }
     let said = words(words_said);
     let codes: Vec<Meaning> = ground
         .facts
@@ -742,10 +717,9 @@ fn tables_named(said: &[String], ground: &Ground<'_>, words_said: &str) -> Vec<M
 
 #[cfg(test)]
 mod tests {
-    use super::super::values::Indexed;
     use super::*;
     use crate::Column;
-    use crate::facts::{Line, Term};
+    use crate::facts::{Code, ColumnFacts, Line, Term};
 
     fn catalog() -> Catalog {
         Catalog::new(vec![
@@ -778,14 +752,21 @@ mod tests {
         }
     }
 
-    fn values() -> Values {
-        Values::new(vec![Indexed {
-            table: Name::new("public", "product_categories"),
-            column: "name".into(),
-            values: vec!["Clothing".into(), "Shoes".into()],
-            also: Vec::new(),
-            complete: false,
-        }])
+    fn facts() -> [(Name, Facts); 1] {
+        let clothing = Code {
+            value: "Clothing".into(),
+            means: Line::new("What people wear").unwrap(),
+        };
+        let name = ColumnFacts {
+            name: "name".into(),
+            codes: vec![clothing],
+            ..ColumnFacts::default()
+        };
+        let facts = Facts {
+            columns: vec![name],
+            ..Facts::default()
+        };
+        [(Name::new("public", "product_categories"), facts)]
     }
 
     /// Each part of a question matched on this Mac.
@@ -823,12 +804,10 @@ mod tests {
             ),
             table("refunds", &[("order_id", "bigint"), ("amount", "numeric")]),
         ]);
-        let values = Values::new(Vec::new());
         let ground = Ground {
             catalog: &catalog,
             facts: &[],
             about: None,
-            values: &values,
             today: Day::new(2026, 12, 25).unwrap(),
         };
         let chips = |words: &str| -> Vec<String> {
@@ -842,12 +821,11 @@ mod tests {
 
     #[test]
     fn a_clear_question_settles_and_names_its_values() {
-        let (catalog, about, values) = (catalog(), about(), values());
+        let (catalog, about, facts) = (catalog(), about(), facts());
         let ground = Ground {
             catalog: &catalog,
-            facts: &[],
+            facts: &facts,
             about: Some(&about),
-            values: &values,
             today: Day::new(2026, 12, 13).unwrap(),
         };
         let mut reading = read("sales", "the clothing category", "this quarter", &ground);
@@ -877,12 +855,11 @@ mod tests {
 
     #[test]
     fn words_that_match_nothing_are_missing_not_guessed() {
-        let (catalog, about, values) = (catalog(), about(), values());
+        let (catalog, about, facts) = (catalog(), about(), facts());
         let ground = Ground {
             catalog: &catalog,
-            facts: &[],
+            facts: &facts,
             about: Some(&about),
-            values: &values,
             today: Day::new(2026, 12, 13).unwrap(),
         };
         let reading = read("sales", "athleisure", "last month", &ground);
@@ -899,12 +876,11 @@ mod tests {
     #[test]
     fn a_word_named_nowhere_is_given_a_likely_meaning_to_change() {
         // "sales" was refused although the orders hold the money.
-        let (catalog, values) = (catalog(), values());
+        let (catalog, facts) = (catalog(), facts());
         let ground = Ground {
             catalog: &catalog,
-            facts: &[],
+            facts: &facts,
             about: None,
-            values: &values,
             today: Day::new(2026, 12, 13).unwrap(),
         };
         let mut reading = read("sales", "clothing", "last month", &ground);

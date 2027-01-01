@@ -8,8 +8,8 @@
 //! 2. Code checks and never decides: what a line names must be here
 //!    ([`reading`]), a value must be in the data, the planner must take the
 //!    query ([`write`]), its totals must not repeat, its rows must not look
-//!    wrong ([`doubt`]). Values found on this Mac ([`values`]) are named
-//!    `:v1`… and filled in here, never sent.
+//!    wrong ([`doubt`]). Values the conversation has settled are
+//!    named `:v1`… and filled in here, never sent again.
 //! 3. The person sees how it was read and can change any of it; what they
 //!    settle is held to.
 //!
@@ -33,7 +33,6 @@ pub mod shape;
 pub mod text;
 pub mod told;
 pub mod understand;
-pub mod values;
 pub mod write;
 
 pub use carried::{Carried, about_query};
@@ -49,9 +48,8 @@ pub use reads::{rows_read, step_of};
 pub use told::{Describe, asks_to_describe, tells, told_about};
 pub use understand::{
     Answer, Asks, Known, SPAN_RULES, UNDERSTAND_RULES, absent_request, asks_pivot, ends_a_range,
-    holds_against, known_values, read_answer, understand_request, with_named,
+    holds_against, read_answer, understand_request, with_named,
 };
-pub use values::{Indexed, Values};
 pub use write::{
     CHECK_RULES, NEXT_RULES, SUMMARY_RULES, Unfilled, fill, fix_request, may_be_wrong, named,
     redact, split_next, sql_of, why_said, wrong_in,

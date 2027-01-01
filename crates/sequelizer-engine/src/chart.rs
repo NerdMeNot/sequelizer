@@ -629,12 +629,11 @@ impl<'a, R: AsRef<[Option<Box<str>>]>> Rows<'a, R> {
     /// A column's different values, in the order they come; numbers and
     /// times from the least.
     fn distinct(&self, at: usize) -> Vec<Box<str>> {
-        let found = self.values(at).fold(Vec::new(), |mut seen, value| {
-            if !seen.contains(&value) {
-                seen.push(value);
-            }
-            seen
-        });
+        let mut seen = std::collections::HashSet::new();
+        let found: Vec<&str> = self
+            .values(at)
+            .filter(|value| seen.insert(*value))
+            .collect();
         let sorted = match self.holds(at) {
             Holds::Words if self.dated(at).is_none() => found,
             Holds::Time => {

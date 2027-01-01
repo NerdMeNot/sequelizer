@@ -9,7 +9,7 @@ use gpui::{
     AnyElement, Div, Hsla, ParentElement, SharedString, Styled, div, prelude::*, px, relative, rgb,
     uniform_list,
 };
-use sequelizer_engine::chart::{Holds, Row, Rows, adds_up, written_plain};
+use sequelizer_engine::chart::{Chart, Holds, Row, Rows, adds_up, written_plain};
 use sequelizer_sql::behind::Made;
 
 use super::parts::wide;
@@ -72,8 +72,29 @@ pub struct Listed {
     /// What each column is, as the query works it out; `None` where it
     /// couldn't be read.
     made: Option<Vec<Made>>,
+    /// The charts likeliest to be wanted of them, the likeliest first.
+    likely: Box<[Chart]>,
     /// There are more rows than these: nothing said of them is the whole.
     pub cut: bool,
+}
+
+/// The charts likeliest to be wanted of `rows`.
+fn likely(rows: &Rows<'_, Row>) -> Box<[Chart]> {
+    let first = [
+        rows.pick(),
+        Chart::Columns,
+        Chart::Line,
+        Chart::Table,
+        Chart::Pivot,
+        Chart::Figure,
+    ];
+    let mut shown = Vec::with_capacity(first.len());
+    for chart in first {
+        if !shown.contains(&chart) && (chart == Chart::Table || rows.fits(chart)) {
+            shown.push(chart);
+        }
+    }
+    shown.into()
 }
 
 impl Listed {
@@ -87,6 +108,7 @@ impl Listed {
         let read = Rows::new(&columns, &rows);
         let holds: Vec<Holds> = (0..columns.len()).map(|at| read.holds(at)).collect();
         let barred = barred(&columns, &rows, &holds);
+        let likely = likely(&read);
         let drawn = columns
             .iter()
             .zip(&holds)
@@ -124,8 +146,16 @@ impl Listed {
             rows,
             drawn,
             made: None,
+            likely,
             cut: false,
         }
+    }
+
+    /// The charts likeliest to be wanted of these rows, `now` among them:
+    /// what a switch over the chart offers.
+    pub fn likely(&self, now: Chart) -> impl Iterator<Item = Chart> + '_ {
+        let other = (!self.likely.contains(&now)).then_some(now);
+        self.likely.iter().copied().chain(other)
     }
 
     /// These rows, of a query whose columns are what `made` says, `cut`

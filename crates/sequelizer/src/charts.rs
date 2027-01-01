@@ -458,30 +458,6 @@ fn value_at(series: &Series, at: usize) -> Option<f64> {
     series.values.get(at).copied().flatten()
 }
 
-/// The charts likeliest to be wanted of these rows, `now` among them: what
-/// a switch over the chart offers.
-pub fn likely(listed: &Listed, now: Chart) -> Vec<Chart> {
-    let rows = Rows::new(&listed.columns, &listed.rows);
-    let first = [
-        rows.pick(),
-        Chart::Columns,
-        Chart::Line,
-        Chart::Table,
-        Chart::Pivot,
-        Chart::Figure,
-    ];
-    let mut shown = Vec::with_capacity(7);
-    for chart in first {
-        if !shown.contains(&chart) && (chart == Chart::Table || rows.fits(chart)) {
-            shown.push(chart);
-        }
-    }
-    if !shown.contains(&now) {
-        shown.push(now);
-    }
-    shown
-}
-
 /// What a ranking's marks add up to, where each is a part of it.
 fn whole(plot: &Plot, chart: Chart, adds: &dyn Fn(&str) -> bool) -> Option<f64> {
     let Plot::Along { series, .. } = plot else {

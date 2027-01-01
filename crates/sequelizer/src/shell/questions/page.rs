@@ -810,8 +810,9 @@ impl Questions {
     /// The charts likeliest to be wanted of these rows, then all of them.
     fn switch(read: &Read, palette: &Palette, cx: &Context<Self>) -> impl IntoElement {
         let now = read.drawn.chart();
-        let choices = charts::likely(&read.listed, now)
-            .into_iter()
+        let choices = read
+            .listed
+            .likely(now)
             .map(|chart| (Some(chart), chart.name(), None))
             .chain([(None, "All charts", None)]);
         segmented(

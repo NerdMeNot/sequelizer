@@ -412,7 +412,7 @@ impl Dashboards {
             return None;
         };
         let id = tile.id;
-        let charts = charts::likely(&read.listed, look.chart);
+        let charts = read.listed.likely(look.chart).collect::<Vec<_>>();
         let one = |chart: Chart| {
             let on = chart == look.chart;
             let ink = if on { palette.accent } else { palette.muted };

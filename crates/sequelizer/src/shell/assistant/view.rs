@@ -642,6 +642,7 @@ fn writing_line(writing: sequelizer_context::Writing, palette: &Palette) -> impl
             "writing-block",
             Animation::new(std::time::Duration::from_millis(1_400))
                 .repeat()
+                .with_max_fps(crate::motion::WORKING_FPS)
                 .with_easing(gpui::pulsating_between(0.5, 1.)),
             Styled::opacity,
         )
@@ -1483,7 +1484,9 @@ pub(in crate::shell) fn shimmer(
     div()
         .with_animation(
             id,
-            Animation::new(std::time::Duration::from_millis(1_600)).repeat(),
+            Animation::new(std::time::Duration::from_millis(1_600))
+                .repeat()
+                .with_max_fps(crate::motion::WORKING_FPS),
             move |line, t| {
                 let shine = shine(&words, t, dim, lit);
                 // A shared string: each frame takes a reference.

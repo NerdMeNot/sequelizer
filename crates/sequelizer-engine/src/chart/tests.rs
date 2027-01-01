@@ -402,3 +402,19 @@ fn what_happens_every_week_doesnt_stand_out() {
     let weekends = [0, 1, 5, 6, 12, 13, 19, 20, 26, 27];
     assert_eq!(look.standing_out(&days(&weekends)), [] as [usize; 0]);
 }
+
+/// A chart's page asks this of every row: with each value looked for among
+/// all those before it, ten thousand names were fifty million comparisons.
+#[test]
+fn many_different_names_are_told_apart_at_once() {
+    let columns = ["name".into(), "amount".into()];
+    let rows: Vec<Row> = (0..20_000)
+        .map(|n| -> Row {
+            let name = format!("customer number {}", n % 19_999);
+            [Some(name.into()), Some(n.to_string().into())].into()
+        })
+        .collect();
+    let started = std::time::Instant::now();
+    assert_eq!(Rows::new(&columns, &rows).distinct(0).len(), 19_999);
+    assert!(started.elapsed().as_millis() < 500);
+}

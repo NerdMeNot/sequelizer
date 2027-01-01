@@ -30,6 +30,10 @@ const TURN: Duration = Duration::from_millis(650);
 /// the words then take to come.
 const PATIENCE: Duration = Duration::from_millis(250);
 const SAID: Duration = Duration::from_millis(150);
+/// How often what moves for as long as something works is drawn, in a
+/// second. Each frame draws the whole window, for as long as a model takes:
+/// at the display's own rate, that is up to ten times the work for no more sense.
+pub const WORKING_FPS: f32 = 12.;
 /// How much of what is shown is left while its next answer is awaited.
 const WAITS: f32 = 0.45;
 

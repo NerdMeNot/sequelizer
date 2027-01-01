@@ -152,8 +152,9 @@ impl Render for QueryChart {
                 .child("No rows to draw.");
         }
         let now = shown.drawn.chart();
-        let choices = charts::likely(&shown.listed, now)
-            .into_iter()
+        let choices = shown
+            .listed
+            .likely(now)
             .map(|chart| (chart, chart.name(), None));
         // Shared words: a cheap reference.
         let headline = shown.drawn.headline.clone().unwrap_or_default();

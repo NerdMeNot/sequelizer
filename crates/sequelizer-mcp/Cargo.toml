@@ -1,0 +1,15 @@
+[package]
+name = "sequelizer-mcp"
+description = "How other AI apps ask through Sequelizer: the Model Context Protocol, its tools, and the line between the helper they start and the open app."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# No IO, and nothing from outside: JSON is read and written by the engine's own reader.
+[dependencies]
+sequelizer-engine.workspace = true
+
+[lints]
+workspace = true

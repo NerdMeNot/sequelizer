@@ -8,7 +8,7 @@ use sequelizer_engine::cloud::CloudLogin;
 use sequelizer_engine::way::{Proxy, ProxyKind, Way};
 use sequelizer_engine::{
     AiAccess, AiPrivacy, AiScope, Engine, HostKey, Hue, Jump, ObjectKind, Personal, Protection,
-    Route, SAMPLE_ROWS, STARTING_ENVIRONMENTS, SshKey, Surface, TlsMode,
+    Route, SAMPLE_ROWS, STARTING_ENVIRONMENTS, Sharing, SshKey, Surface, TlsMode,
 };
 use sequelizer_store::{
     Actor, Audit, ConnectionAi, ConnectionSettings, EnvironmentProblem, Error, Joining,
@@ -1086,6 +1086,70 @@ fn what_the_ai_may_read_is_kept_with_its_change_audited() {
             .is_everything()
     );
     assert_eq!(store.audit_log(PROD, 10).unwrap().len(), 2);
+}
+
+#[test]
+fn what_other_ai_apps_are_shown_is_kept_apart_from_the_rest_and_audited() {
+    let mut store = Store::open_in_memory().unwrap();
+    let prod = store
+        .save_connection(None, &settings("prod-orders"))
+        .unwrap();
+    let ai = |store: &Store| store.connection_ai(prod, Protection::Protected).unwrap();
+    assert!(!store.ai_switches().unwrap().outside);
+    assert_eq!(ai(&store).shared, Sharing::Nothing);
+
+    let audit = change("-- Other AI apps", "srini");
+    store.set_ai_outside(true, &audit).unwrap();
+    store
+        .set_ai_shared(prod, Protection::Protected, Sharing::Tables, &audit)
+        .unwrap();
+    assert!(store.ai_switches().unwrap().answers_outside());
+    assert_eq!(ai(&store).shared, Sharing::Tables);
+    // What the app's own assistant may do hasn't moved.
+    let untouched = ConnectionAi {
+        shared: Sharing::Tables,
+        ..ConnectionAi::default_for(Protection::Protected)
+    };
+    assert_eq!(ai(&store), untouched);
+
+    // Off and on again, each connection shares what it did.
+    store.set_ai_outside(false, &audit).unwrap();
+    assert!(!store.ai_switches().unwrap().answers_outside());
+    assert_eq!(ai(&store).shared, Sharing::Tables);
+    assert_eq!(store.audit_log(PROD, 10).unwrap().len(), 3);
+}
+
+#[test]
+fn what_other_ai_apps_wrote_is_told_from_the_rest_newest_first() {
+    let store = Store::open_in_memory().unwrap();
+    let asked = |sql, outcome| Audit {
+        actor: Actor::Ai,
+        approved_by: None,
+        outcome,
+        ..change(sql, "")
+    };
+    store.audit(&asked("SELECT 1", "ok")).unwrap();
+    store
+        .audit_outside(&asked("SELECT 2", "sent 1 row"), "Claude Code")
+        .unwrap();
+    store
+        .audit_outside(&asked("SELECT 3", "not run"), "Cursor")
+        .unwrap();
+    let all = store.asked_outside(10).unwrap();
+    let told: Vec<_> = all
+        .iter()
+        .map(|a| (&*a.app, &*a.sql, &*a.outcome))
+        .collect();
+    assert_eq!(
+        told,
+        [
+            ("Cursor", "SELECT 3", "not run"),
+            ("Claude Code", "SELECT 2", "sent 1 row")
+        ]
+    );
+    assert_eq!(store.asked_outside(1).unwrap().len(), 1);
+    // They are in the audit log with everything else.
+    assert_eq!(store.audit_log(PROD, 10).unwrap().len(), 3);
 }
 
 #[test]

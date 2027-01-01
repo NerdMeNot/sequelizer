@@ -200,6 +200,21 @@ pub struct AuditEntry {
     pub outcome: Box<str>,
 }
 
+/// One statement another AI app wrote, read back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AskedOutside {
+    pub id: i64,
+    /// Unix seconds.
+    pub at: i64,
+    /// The app, as it named itself.
+    pub app: Box<str>,
+    /// The saved connection's [`SavedConnection::name`].
+    pub connection: Box<str>,
+    pub sql: Box<str>,
+    /// What came of it, as it is shown: "sent 5 rows · 9 ms".
+    pub outcome: Box<str>,
+}
+
 /// A connection's settings, as the person entered them. The password is
 /// never part of it: it goes to the Keychain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -574,6 +589,32 @@ impl Store {
     /// through SQL: triggers refuse it.
     pub fn audit(&self, entry: &Audit<'_>) -> Result<i64> {
         insert_audit(&self.db, entry)
+    }
+
+    /// As [`Store::audit`], for a statement another AI app, `app`, wrote.
+    pub fn audit_outside(&self, entry: &Audit<'_>, app: &str) -> Result<i64> {
+        insert_audit_by(&self.db, entry, Some(app))
+    }
+
+    /// The newest statements other AI apps wrote, on any connection.
+    pub fn asked_outside(&self, limit: u32) -> Result<Vec<AskedOutside>> {
+        self.db
+            .prepare(
+                "SELECT id, at, app, connection, sql, outcome FROM audit
+                 WHERE app IS NOT NULL ORDER BY at DESC, id DESC LIMIT ?1",
+            )?
+            .query_map([limit], |r| {
+                Ok(AskedOutside {
+                    id: r.get(0)?,
+                    at: r.get(1)?,
+                    app: r.get(2)?,
+                    connection: r.get(3)?,
+                    sql: r.get(4)?,
+                    outcome: r.get(5)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(Error::from)
     }
 
     /// The newest audit entries for `scope`.
@@ -1439,9 +1480,15 @@ fn carry_name(tx: &rusqlite::Transaction<'_>, from: &str, to: &str) -> Result<()
 /// Appends `entry` to the audit log through `db`: the store's connection,
 /// or a transaction on it, so a change and its entry land together.
 fn insert_audit(db: &Connection, entry: &Audit<'_>) -> Result<i64> {
+    insert_audit_by(db, entry, None)
+}
+
+/// `app`: the other AI app that wrote the statement, if one did.
+fn insert_audit_by(db: &Connection, entry: &Audit<'_>, app: Option<&str>) -> Result<i64> {
     db.prepare(
-        "INSERT INTO audit (connection, database, actor, surface, sql, question, approved_by, outcome)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        "INSERT INTO audit (connection, database, actor, surface, sql, question, approved_by, outcome,
+                            app)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
     )?
     .execute(params![
         entry.scope.connection,
@@ -1452,6 +1499,7 @@ fn insert_audit(db: &Connection, entry: &Audit<'_>) -> Result<i64> {
         entry.question,
         entry.approved_by,
         entry.outcome,
+        app,
     ])?;
     Ok(db.last_insert_rowid())
 }

@@ -3,7 +3,7 @@
 //! the audit log in the same transaction.
 
 use rusqlite::{Connection, OptionalExtension, params};
-use sequelizer_engine::{AiAccess, AiPrivacy, AiScope, AiSwitches, Personal, Protection};
+use sequelizer_engine::{AiAccess, AiPrivacy, AiScope, AiSwitches, Personal, Protection, Sharing};
 
 use crate::{Audit, Error, Result, Store, insert_audit};
 
@@ -11,6 +11,8 @@ use crate::{Audit, Error, Result, Store, insert_audit};
 const APP: &str = "ai.off";
 /// The setting that says new protected connections start with AI off.
 const PROTECTED: &str = "ai.protected.off";
+/// The setting that says other AI apps may ask through Sequelizer.
+const OUTSIDE: &str = "ai.outside";
 
 /// Sets or forgets the setting `key`.
 fn flag(db: &Connection, key: &str, on: bool) -> Result<()> {
@@ -68,6 +70,8 @@ pub struct ConnectionAi {
     pub scope: AiScope,
     /// Its reads run without asking, where its access lets it run them.
     pub unasked: bool,
+    /// What other AI apps are shown of it, where they may ask at all.
+    pub shared: Sharing,
 }
 
 impl ConnectionAi {
@@ -78,6 +82,7 @@ impl ConnectionAi {
             privacy: AiPrivacy::default_for(protection),
             scope: AiScope::everything(),
             unasked: false,
+            shared: Sharing::Nothing,
         }
     }
 }
@@ -93,6 +98,7 @@ impl Store {
                 .query_map([], |row| row.get(0))?
                 .collect::<rusqlite::Result<_>>()?,
             protected_start_off: self.setting(PROTECTED)?.is_some(),
+            outside: self.setting(OUTSIDE)?.is_some(),
         })
     }
 
@@ -131,12 +137,50 @@ impl Store {
         Ok(())
     }
 
+    /// Lets other AI apps ask through Sequelizer, or ends it, and records
+    /// it. What each connection shares stays as it was set.
+    pub fn set_ai_outside(&mut self, on: bool, audit: &Audit<'_>) -> Result<()> {
+        let tx = self.db.transaction()?;
+        flag(&tx, OUTSIDE, on)?;
+        insert_audit(&tx, audit)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Sets what other AI apps are shown of connection `id`, and records
+    /// the change.
+    pub fn set_ai_shared(
+        &mut self,
+        id: i64,
+        protection: Protection,
+        shared: Sharing,
+        audit: &Audit<'_>,
+    ) -> Result<()> {
+        let privacy = AiPrivacy::default_for(protection);
+        let tx = self.db.transaction()?;
+        tx.execute(
+            "INSERT INTO connection_ai (connection, query_text, sample_rows, personal, shared)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (connection) DO UPDATE SET shared = excluded.shared",
+            params![
+                id,
+                privacy.query_text,
+                privacy.sample_rows,
+                privacy.personal.key(),
+                shared.key()
+            ],
+        )?;
+        insert_audit(&tx, audit)?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// The AI settings of connection `id`, or its environment kind's defaults.
     pub fn connection_ai(&self, id: i64, protection: Protection) -> Result<ConnectionAi> {
         let row = self
             .db
             .query_row(
-                "SELECT query_text, sample_rows, personal, scope, unasked
+                "SELECT query_text, sample_rows, personal, scope, unasked, shared
                  FROM connection_ai WHERE connection = ?1",
                 [id],
                 |row| {
@@ -146,11 +190,12 @@ impl Store {
                         row.get::<_, String>(2)?,
                         row.get::<_, Option<String>>(3)?,
                         row.get::<_, bool>(4)?,
+                        row.get::<_, Option<String>>(5)?,
                     ))
                 },
             )
             .optional()?;
-        let Some((query_text, sample_rows, personal, scope, unasked)) = row else {
+        let Some((query_text, sample_rows, personal, scope, unasked, shared)) = row else {
             return Ok(ConnectionAi::default_for(protection));
         };
         Ok(ConnectionAi {
@@ -167,6 +212,10 @@ impl Store {
                 None => AiScope::everything(),
             },
             unasked,
+            // One this version doesn't know shares nothing.
+            shared: shared
+                .and_then(|key| Sharing::from_key(&key))
+                .unwrap_or_default(),
         })
     }
 

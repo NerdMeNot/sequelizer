@@ -18,6 +18,7 @@ mod licences;
 mod local;
 mod markdown;
 mod motion;
+mod outside;
 mod secrets;
 mod settings;
 mod shell;
@@ -80,6 +81,14 @@ pub struct Listed {
 }
 
 fn main() {
+    // Started by another AI app, to ask through the one that is open: see
+    // `outside`. Nothing of the app itself starts.
+    #[cfg(unix)]
+    if std::env::args_os().nth(1).is_some_and(|what| what == "mcp") {
+        // The other app stopped listening: there is nobody to tell.
+        outside::helper::run().ok();
+        return;
+    }
     let launched = std::time::Instant::now();
     help::note_crashes();
     gpui_platform::application()
@@ -105,6 +114,8 @@ fn end_well(cx: &App) {
         windows::keep_tabs(cx);
         // Before the threads it may still wait on end.
         update::finish(cx);
+        // It never ends by itself, and would be waited for.
+        outside::stop(cx);
         // Open connections get a moment to close politely.
         cx.update_global::<io::Io, _>(|io, _| io.stop(io::QUIT_GRACE));
         // Queued history writes finish before the store's thread ends.
@@ -121,6 +132,7 @@ fn start(cx: &mut App, launched: std::time::Instant) -> anyhow::Result<()> {
     cx.set_global(local::Local::start(local::default_path())?);
     local::watch(cx);
     ai_switch::start(cx);
+    outside::start(cx);
     update::start(cx);
     shell::start(cx);
     end_well(cx);

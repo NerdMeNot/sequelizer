@@ -123,6 +123,7 @@ pub use dev::dev_target;
 pub use explorer::bind_keys as bind_explorer_keys;
 pub use filters::bind_keys as bind_filter_keys;
 pub use finder::bind_keys as bind_finder_keys;
+pub(crate) use meaning::outside::Told;
 pub use peek::bind_keys as bind_peek_keys;
 pub use reader::bind_keys as bind_reader_keys;
 

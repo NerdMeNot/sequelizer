@@ -708,6 +708,18 @@ pub fn result_text<R: AsRef<[Option<Box<str>>]>>(
     more: bool,
     withheld: &[Box<str>],
 ) -> String {
+    result_within(RESULT_BYTES, columns, rows, more, withheld).0
+}
+
+/// As [`result_text`], cut to `bytes`, with how many of the rows are in it.
+#[must_use]
+pub fn result_within<R: AsRef<[Option<Box<str>>]>>(
+    bytes: usize,
+    columns: &[Box<str>],
+    rows: &[R],
+    more: bool,
+    withheld: &[Box<str>],
+) -> (String, usize) {
     let header = columns
         .iter()
         .map(AsRef::as_ref)
@@ -729,7 +741,7 @@ pub fn result_text<R: AsRef<[Option<Box<str>>]>>(
             })
             .collect::<Vec<String>>()
             .join("\t");
-        if text.len() + line.len() + 1 > RESULT_BYTES {
+        if text.len() + line.len() + 1 > bytes {
             break;
         }
         text.push_str(&line);
@@ -752,7 +764,7 @@ pub fn result_text<R: AsRef<[Option<Box<str>>]>>(
         )
         .unwrap_or_default();
     }
-    text
+    (text, shown)
 }
 
 fn cut(value: &str) -> String {

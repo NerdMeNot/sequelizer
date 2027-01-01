@@ -12,6 +12,7 @@ mod account;
 mod environments;
 mod general;
 mod nearby;
+mod outside;
 mod provider;
 mod tier;
 
@@ -65,6 +66,10 @@ pub enum Page {
     /// What the AI may do on one saved connection, and what it is sent;
     /// `None` is the one the window is on, which only Converse knows.
     Connection(Option<i64>),
+    /// Whether other AI apps may ask through Sequelizer, and what of.
+    Outside,
+    /// What they asked.
+    Asked,
     /// The person's environments: names, order, kinds and colours.
     Environments,
     Shortcuts,
@@ -75,9 +80,13 @@ impl Page {
     /// The section it is in, as the list beside says.
     const fn section(self) -> Self {
         match self {
-            Self::General | Self::Add(_) | Self::Provider(_) | Self::Pick | Self::Connection(_) => {
-                Self::General
-            }
+            Self::General
+            | Self::Add(_)
+            | Self::Provider(_)
+            | Self::Pick
+            | Self::Connection(_)
+            | Self::Outside
+            | Self::Asked => Self::General,
             one => one,
         }
     }
@@ -171,11 +180,17 @@ pub struct Settings {
     confirm: Entity<TextField>,
     /// What the AI may read on one connection, being changed in place.
     scoping: Option<access::Scoping>,
+    /// The other AI app being set up.
+    adding: outside::App,
+    /// What other apps asked, newest first, and this Mac's offset from
+    /// UTC; read for the pages that say it.
+    asked: Option<(Vec<sequelizer_store::AskedOutside>, i64)>,
     environments: environments::EnvironmentsPage,
     /// Made as they are first shown.
     shortcuts: Option<Entity<Shortcuts>>,
     licences: Option<Entity<Licences>>,
     _switched: Subscription,
+    _outside: Subscription,
     _events: Vec<Subscription>,
 }
 
@@ -375,6 +390,11 @@ impl Settings {
             }
             cx.notify();
         });
+        // Another app came, went or asked.
+        let outside = cx.observe_global::<crate::outside::Outside>(|settings, cx| {
+            settings.read_asked(cx);
+            cx.notify();
+        });
         let mut settings = Self {
             focus: cx.focus_handle(),
             page,
@@ -398,13 +418,17 @@ impl Settings {
             raise: None,
             confirm,
             scoping: None,
+            adding: outside::App::default(),
+            asked: None,
             environments: environments::EnvironmentsPage::new(rename, add),
             shortcuts: None,
             licences: None,
             _switched: switched,
+            _outside: outside,
             _events: events,
         };
         settings.open(page, cx);
+        settings.read_asked(cx);
         Self::reload(cx);
         settings
     }
@@ -426,6 +450,8 @@ impl Settings {
         self.open(page, cx);
         self.page = page;
         self.raise = None;
+        self.asked = None;
+        self.read_asked(cx);
         self.scoping = None;
         self.environments.reset();
         self.checking = Checking::Idle;
@@ -508,6 +534,12 @@ impl Settings {
                 sample_rows: sequelizer_engine::SAMPLE_ROWS,
                 ..conn.ai.privacy
             }),
+            "share-rows" => {
+                self.show(Page::Outside, window, cx);
+                let rows = access::Change::Sharing(sequelizer_engine::Sharing::Rows);
+                self.ask_change(id, rows, window, cx);
+                return;
+            }
             scope if scope.starts_with("scope:") => {
                 match sequelizer_engine::AiScope::parse(scope.trim_start_matches("scope:")) {
                     Ok(scope) => access::Change::Scope(scope),
@@ -1067,6 +1099,8 @@ impl Settings {
                 Some(conn) => self.connection_page(conn, palette, cx),
                 None => self.general(saved, palette, cx),
             },
+            Page::Outside => self.outside_page(saved, palette, cx),
+            Page::Asked => self.asked_page(saved, palette, cx),
             Page::General | Page::Shortcuts | Page::Licences => self.general(saved, palette, cx),
         };
         page.into_any_element()
@@ -1126,10 +1160,10 @@ impl Settings {
 
     /// Back to what a page was opened from.
     fn back(palette: &Palette, to: Page, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let name = if matches!(to, Page::Add(_)) {
-            "All providers"
-        } else {
-            "General"
+        let name = match to {
+            Page::Add(_) => "All providers",
+            Page::Outside => "Other AI apps",
+            _ => "General",
         };
         div().pt(px(S3)).mb(px(-S4)).flex().child(
             Button::new("settings-back", name)
@@ -1424,6 +1458,8 @@ pub fn dev_page(text: &str) -> Option<Page> {
         None if text == "ai" || text == "general" => Some(Page::General),
         None if text == "add" => Some(Page::Add(None)),
         None if text == "pick" => Some(Page::Pick),
+        None if text == "outside" => Some(Page::Outside),
+        None if text == "asked" => Some(Page::Asked),
         None if text == "environments" => Some(Page::Environments),
         None if text == "shortcuts" => Some(Page::Shortcuts),
         None if text == "licences" => Some(Page::Licences),
@@ -1654,6 +1690,89 @@ mod tests {
         });
         press("ai-tier-1", cx);
         until(cx, "it off", |cx| kept(cx).0.is_none());
+    }
+
+    /// Other AI apps are let in, given a command, and one database's
+    /// tables; rows of a protected one ask for its name first.
+    #[gpui::test]
+    fn other_ai_apps_are_let_in_a_database_at_a_time(cx: &mut gpui::TestAppContext) {
+        use sequelizer_engine::{AiAccess, Engine, Sharing, TlsMode};
+        use sequelizer_store::{ConnectionSettings, Joining, PasswordFrom};
+
+        let (settings, cx) = opened(Page::General, cx);
+        cx.update(|_, cx| {
+            // The reload below is asked for after it, of the same store.
+            drop(cx.global::<Local>().ask(|store| {
+                let places = store.environments().unwrap();
+                let first = places.iter().find(|e| !e.is_protected()).unwrap().id;
+                let last = places.iter().find(|e| e.is_protected()).unwrap().id;
+                for (name, environment) in [("shop", first), ("shop live", last)] {
+                    let new = ConnectionSettings {
+                        name,
+                        engine: Engine::Postgres,
+                        host: "127.0.0.1",
+                        port: 1,
+                        database: "shop",
+                        user: "me",
+                        tls: TlsMode::Off,
+                        environment,
+                        ai_access: AiAccess::SuggestOnly,
+                        way: None,
+                        joining: Joining::New(name),
+                        replica: false,
+                        password: &PasswordFrom::Ask,
+                        lake: None,
+                        keys: None,
+                        file: None,
+                    };
+                    store.save_connection(None, &new).unwrap();
+                }
+            }));
+        });
+        settings.update(cx, |_, cx| Settings::reload(cx));
+        let shared = |cx: &gpui::VisualTestContext| {
+            settings.read_with(cx, |settings, _| {
+                let all = settings.saved.iter().flat_map(|saved| &saved.connections);
+                let mut all: Vec<_> = all.map(|c| (c.saved.id, c.ai.shared)).collect();
+                all.sort_unstable_by_key(|(id, _)| *id);
+                all.into_iter().map(|(_, level)| level).collect::<Vec<_>>()
+            })
+        };
+        until(cx, "both", |cx| shared(cx).len() == 2);
+        press("outside-open", cx);
+        until(cx, "its page", |cx| cx.debug_bounds("outside-0").is_some());
+        let on = |cx: &gpui::VisualTestContext| {
+            cx.read(|cx| ai_switch::read(cx).is_some_and(|s| s.outside))
+        };
+        assert!(!on(cx), "off until asked for");
+        assert!(cx.debug_bounds("outside-copy").is_none());
+        assert!(cx.debug_bounds("share-1-1").is_none());
+
+        press("outside-0", cx);
+        until(cx, "it on", |cx| {
+            on(cx) && cx.debug_bounds("outside-copy").is_some()
+        });
+        press("outside-copy", cx);
+        let given = cx.read_from_clipboard().unwrap().text().unwrap();
+        assert!(given.starts_with("claude mcp add ") && given.ends_with(" mcp"));
+
+        assert_eq!(shared(cx), [Sharing::Nothing; 2]);
+        press("share-1-2", cx);
+        until(cx, "rows at once", |cx| shared(cx)[0] == Sharing::Rows);
+        press("share-2-1", cx);
+        until(cx, "tables at once", |cx| shared(cx)[1] == Sharing::Tables);
+        press("share-2-2", cx);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("raise-allow").is_some(), "its name first");
+        press("raise-allow", cx);
+        cx.run_until_parked();
+        assert_eq!(shared(cx)[1], Sharing::Tables, "nothing was typed");
+        press("raise-keep", cx);
+        cx.run_until_parked();
+        press("share-2-0", cx);
+        until(cx, "back to nothing", |cx| {
+            shared(cx)[1] == Sharing::Nothing
+        });
     }
 
     /// Licences is searched, and a name is pressed for its notice.

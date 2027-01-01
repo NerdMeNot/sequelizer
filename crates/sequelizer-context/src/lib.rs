@@ -24,7 +24,7 @@ mod card;
 pub use brief::{
     Behind, Brief, DESCRIBE_TABLE, EXPLAIN, EXPLAIN_ANALYZE, FACTS, FIND_TABLES,
     KNOWLEDGE_TOTAL_BYTES, Known, LOOKING_AT_CHARS, Part, RUN_QUERY, Reads, ToolSpec, Used,
-    Writing, describe, drawable, facts_about, find, parts, result_text, tools,
+    Writing, describe, drawable, facts_about, find, parts, result_text, result_within, tools,
 };
 mod changes;
 pub use changes::{Change, Shift, Told, What, changes, net, shifts, told};

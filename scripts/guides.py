@@ -38,7 +38,7 @@ def slug(text):
 
 
 def address(to):
-    if to.startswith("http"):
+    if to.startswith(("http", "#")):
         return to
     path, _, part = to.partition("#")
     page = PAGE_OF.get(Path(path).stem)

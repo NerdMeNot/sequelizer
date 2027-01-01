@@ -14,6 +14,7 @@ use sequelizer_engine::AiAccess;
 use sequelizer_store::{AiProvider, KeyFrom};
 
 use super::access::{Conn, environment_cell};
+use super::outside::outside_row;
 use super::{
     Editing, Nearby, Page, Saved, Settings, catalog_model, cell, known, month, note, row, sheet,
     title, trouble_box, usd,
@@ -92,11 +93,10 @@ impl Settings {
             .gap(px(S3))
             .child(title(palette, "General", ""))
             .child(sheet(palette).child(look_row(palette, cx)))
-            .child(
-                sheet(palette)
-                    .child(app_row(palette, cx))
-                    .when(on, |d| d.children(self.answering(saved, palette, cx))),
-            )
+            .child(sheet(palette).child(app_row(palette, cx)).when(on, |d| {
+                d.children(self.answering(saved, palette, cx))
+                    .child(outside_row(saved, palette, cx))
+            }))
             .children(self.failure().map(|trouble| trouble_box(palette, trouble)))
             .when(on && !saved.connections.is_empty(), |d| {
                 d.child(connections(saved, palette, cx))

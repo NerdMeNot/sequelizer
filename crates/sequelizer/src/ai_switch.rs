@@ -34,6 +34,8 @@ enum Change {
         on: bool,
     },
     ProtectedStartOff(bool),
+    /// Other AI apps may ask through Sequelizer.
+    Outside(bool),
 }
 
 /// Reads the switches; every window follows once they are in.
@@ -149,6 +151,11 @@ pub fn start_protected_off(off: bool, cx: &mut App) {
     turn(Change::ProtectedStartOff(off), cx);
 }
 
+/// Lets other AI apps ask through Sequelizer, or ends it.
+pub fn turn_outside(on: bool, cx: &mut App) {
+    turn(Change::Outside(on), cx);
+}
+
 /// Makes `change`. Off holds from this moment, kept or not; on, only once
 /// it is kept.
 fn turn(change: Change, cx: &mut App) {
@@ -160,7 +167,9 @@ fn turn(change: Change, cx: &mut App) {
                 Change::Connection { saved, on: false } => {
                     read.off.insert(saved.id);
                 }
+                Change::Outside(false) => read.outside = false,
                 Change::App(true)
+                | Change::Outside(true)
                 | Change::Connection { on: true, .. }
                 | Change::ProtectedStartOff(_) => {}
             }
@@ -214,6 +223,10 @@ fn keep(store: &mut Store, change: &Change) -> Result<(), sequelizer_store::Erro
             let what = format!("-- AI on {}: {}", saved.title(), word(*on));
             let note = audit(&saved.name, &saved.database, &what, Some(&saved.user));
             store.set_ai_on_connection(saved.id, saved.environment.protection, *on, &note)
+        }
+        Change::Outside(on) => {
+            let what = format!("-- Other AI apps may ask: {}", word(*on));
+            store.set_ai_outside(*on, &audit("", "", &what, None))
         }
         Change::ProtectedStartOff(off) => {
             let starts = if *off { "off" } else { "suggest only" };

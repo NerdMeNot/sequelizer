@@ -10,10 +10,12 @@ use gpui::{
     Window, div, prelude::*, px, rgb,
 };
 use sequelizer_engine::result::Limits;
-use sequelizer_engine::{AiAccess, AiPrivacy, AiScope, Hue, Personal, SAMPLE_ROWS, Surface};
+use sequelizer_engine::{
+    AiAccess, AiPrivacy, AiScope, Hue, Personal, SAMPLE_ROWS, Sharing, Surface,
+};
 use sequelizer_store::{Actor, Audit, ConnectionAi, Environment, SavedConnection, Scope};
 
-use super::{Page, Settings, card, cell, note, row, sheet, title};
+use super::{Page, Settings, card, cell, note, outside, row, sheet, title};
 use crate::field::{FieldEvent, TextField};
 use crate::local::Local;
 use crate::theme::Palette;
@@ -36,6 +38,8 @@ pub(super) enum Change {
     Access(AiAccess),
     Privacy(AiPrivacy),
     Scope(AiScope),
+    /// What other AI apps see of it.
+    Sharing(Sharing),
 }
 
 /// What the AI may read on one connection, being edited in place.
@@ -290,6 +294,7 @@ impl Settings {
         let asks = match &change {
             Change::Access(level) if *level == conn.saved.ai_access => return false,
             Change::Privacy(privacy) if *privacy == conn.ai.privacy => return false,
+            Change::Sharing(level) if *level == conn.ai.shared => return false,
             Change::Scope(scope) if *scope == conn.ai.scope => {
                 cx.notify();
                 return false;
@@ -301,6 +306,7 @@ impl Settings {
                 privacy.needs_typed_confirmation(conn.ai.privacy, protection)
             }
             Change::Scope(scope) => scope.needs_typed_confirmation(&conn.ai.scope, protection),
+            Change::Sharing(level) => level.needs_typed_confirmation(conn.ai.shared, protection),
         };
         if asks {
             self.raise = Some(Raise { id, change });
@@ -354,6 +360,12 @@ impl Settings {
                 conn.ai.scope.words(),
                 scope.words()
             ),
+            Change::Sharing(level) => format!(
+                "-- What other AI apps see of {}: {} → {}",
+                conn.saved.title(),
+                outside::level_name(conn.ai.shared),
+                outside::level_name(*level)
+            ),
         };
         // Copied for the store's thread.
         let (name, database, login) = (
@@ -378,6 +390,7 @@ impl Settings {
                 Change::Access(level) => store.set_ai_access(id, level, &audit),
                 Change::Privacy(privacy) => store.set_ai_privacy(id, privacy, &audit),
                 Change::Scope(scope) => store.set_ai_scope(id, protection, &scope, &audit),
+                Change::Sharing(level) => store.set_ai_shared(id, protection, level, &audit),
             }
         });
         cx.spawn(async move |settings, cx| {
@@ -390,7 +403,7 @@ impl Settings {
 
     /// Asks for the database's name before letting the AI do or see more of
     /// production.
-    fn raise_card(
+    pub(super) fn raise_card(
         &self,
         conn: &Conn,
         change: &Change,
@@ -471,6 +484,7 @@ impl Settings {
                         .child(
                             Button::new("raise-keep", keep)
                                 .render(palette)
+                                .debug_selector(|| "raise-keep".to_owned())
                                 .on_click(cx.listener(|settings, _, _, cx| {
                                     settings.raise = None;
                                     cx.notify();
@@ -481,6 +495,7 @@ impl Settings {
                                 .kind(Kind::Primary)
                                 .disabled(!typed_right)
                                 .render(palette)
+                                .debug_selector(|| "raise-allow".to_owned())
                                 .on_click(cx.listener(|settings, _, _, cx| settings.allow(cx))),
                         ),
                 )
@@ -587,6 +602,7 @@ fn raise_words(conn: &Conn, change: &Change) -> RaiseWords {
             "Keep it as it is".to_owned(),
         ),
         Change::Scope(scope) => return scope_words(conn, scope),
+        Change::Sharing(_) => return sharing_words(conn),
     };
     RaiseWords {
         question,
@@ -624,6 +640,34 @@ fn scope_words(conn: &Conn, scope: &AiScope) -> RaiseWords {
         ],
         allow: "Allow it",
         keep: "Keep it as it is".to_owned(),
+    }
+}
+
+/// What the raise card says for letting other AI apps read rows.
+fn sharing_words(conn: &Conn) -> RaiseWords {
+    let limits = Limits::default();
+    RaiseWords {
+        question: format!("Let other AI apps read rows of {}?", conn.saved.title()),
+        today: format!(
+            "As {} on {}. Claude Code, Codex, Cursor: whichever you add to, all of them may.",
+            conn.saved.user,
+            crate::windows::place_of(&conn.saved)
+        ),
+        changes: vec![
+            "They run reads themselves, without asking you".to_owned(),
+            "Up to 500 rows an answer go to that app’s AI provider".to_owned(),
+            format!(
+                "Read-only, and stopped after {}",
+                secs(limits.statement_timeout)
+            ),
+        ],
+        never: vec![
+            "Personal columns leaving this Mac as they are",
+            "Anything that changes a row, a table or a setting",
+            "A query that isn’t kept in What they asked",
+        ],
+        allow: "Let them read rows",
+        keep: format!("Keep it at {}", outside::level_name(conn.ai.shared)),
     }
 }
 

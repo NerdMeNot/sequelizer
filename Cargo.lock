@@ -7036,6 +7036,7 @@ dependencies = [
  "sequelizer-editor",
  "sequelizer-engine",
  "sequelizer-lake",
+ "sequelizer-mcp",
  "sequelizer-mysql",
  "sequelizer-net",
  "sequelizer-pg",
@@ -7084,6 +7085,13 @@ dependencies = [
  "sequelizer-engine",
  "sequelizer-sql",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "sequelizer-mcp"
+version = "0.1.3"
+dependencies = [
+ "sequelizer-engine",
 ]
 
 [[package]]

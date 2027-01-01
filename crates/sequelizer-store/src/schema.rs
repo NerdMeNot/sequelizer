@@ -1042,6 +1042,13 @@ const MIGRATIONS: &[&str] = &[
     // Of what a request was told, what the provider still had from the one
     // before.
     "ALTER TABLE ai_use ADD COLUMN tokens_cached INTEGER;",
+    // What other AI apps are shown of a connection (nothing, where there is
+    // none), and which of them wrote a statement in the audit log.
+    "
+    ALTER TABLE connection_ai ADD COLUMN shared TEXT;
+    ALTER TABLE audit ADD COLUMN app TEXT;
+    CREATE INDEX audit_outside ON audit (at DESC, id DESC) WHERE app IS NOT NULL;
+    ",
 ];
 
 /// Brings `db` up to the newest schema this build knows. A file with
@@ -1405,8 +1412,8 @@ mod tests {
         let count = |sql: &str| db.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
         assert_eq!(
             count("SELECT count(*) FROM pragma_table_info('connection_ai')"),
-            7,
-            "privacy is left, and the scope, asking and off added after"
+            8,
+            "privacy is left, and the scope, asking, off and shared added after"
         );
         assert_eq!(
             count("SELECT count(*) FROM sqlite_master WHERE name = 'connection_admin'"),

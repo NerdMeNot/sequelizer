@@ -1974,7 +1974,7 @@ pub(super) const fn settings_words(page: Page) -> &'static str {
         Page::Connection(_) => "What the AI may do here",
         Page::Environments => "Open Settings › Environments",
         Page::General | Page::Add(_) => "Set up AI",
-        Page::Shortcuts | Page::Licences => "Open Settings",
+        Page::Outside | Page::Asked | Page::Shortcuts | Page::Licences => "Open Settings",
     }
 }
 

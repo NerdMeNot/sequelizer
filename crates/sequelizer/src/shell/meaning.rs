@@ -22,6 +22,7 @@ pub(super) mod differs;
 pub(super) mod fit;
 mod fitting;
 pub(in crate::shell) mod kept;
+pub(super) mod outside;
 mod page;
 mod past;
 pub(super) mod renamed;

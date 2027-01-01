@@ -41,7 +41,7 @@ pub use privacy::{AiPrivacy, Marked, MarkedColumn, Personal, SAMPLE_ROWS};
 mod scope;
 mod switches;
 pub use scope::{AiScope, ScopeEntry, ScopeError};
-pub use switches::AiSwitches;
+pub use switches::{AiSwitches, Sharing};
 pub mod diagram;
 pub mod document;
 pub mod edit;

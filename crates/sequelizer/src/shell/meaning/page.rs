@@ -433,7 +433,7 @@ impl Render for Meaning {
         let whole = self.stage().is_whole();
         div()
             .when(whole, |d| d.size_full().bg(rgb(palette.page)))
-            .children(self.failed.clone().map(|failed| {
+            .children(self.failed().cloned().map(|failed| {
                 div()
                     .body()
                     .p(px(S2))

@@ -139,6 +139,9 @@ pub(super) struct Meaning {
     catalog: Option<Arc<Catalog>>,
     known: Option<Known>,
     failed: Option<SharedString>,
+    /// Why what is known couldn't be read, until it is: apart from `failed`,
+    /// which a read that goes well says nothing of.
+    unread: Option<SharedString>,
     reading: Option<Task<()>>,
     setup: Option<Setup>,
     run: Option<Run>,
@@ -193,6 +196,7 @@ impl Meaning {
             catalog,
             known: None,
             failed: None,
+            unread: None,
             reading: None,
             setup: None,
             run: None,
@@ -400,7 +404,7 @@ impl Meaning {
                     match read {
                         Some(Ok(known)) => {
                             meaning.known = Some(known);
-                            meaning.failed = None;
+                            meaning.unread = None;
                             if std::mem::take(&mut meaning.review_next) && meaning.waits(cx) > 0 {
                                 meaning.open_review(cx);
                             }
@@ -410,11 +414,11 @@ impl Meaning {
                             meaning.tell_waiting(cx);
                         }
                         Some(Err(error)) => {
-                            meaning.failed = Some(error.to_string().into());
+                            meaning.unread = Some(error.to_string().into());
                             meaning.let_waiting_go();
                         }
                         None => {
-                            meaning.failed = Some(CLOSED.into());
+                            meaning.unread = Some(CLOSED.into());
                             meaning.let_waiting_go();
                         }
                     }
@@ -513,9 +517,8 @@ impl Meaning {
     }
 
     /// Why the last thing asked of it wasn't done.
-    #[cfg(all(test, feature = "server-tests"))]
-    pub(super) const fn failed(&self) -> Option<&SharedString> {
-        self.failed.as_ref()
+    pub(super) fn failed(&self) -> Option<&SharedString> {
+        self.failed.as_ref().or(self.unread.as_ref())
     }
 
     /// [`Self::keep`], with `then` told why where it couldn't be.

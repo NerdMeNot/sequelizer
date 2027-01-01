@@ -116,7 +116,7 @@ impl Questions {
                 cx.write_to_clipboard(ClipboardItem::new_string(value.into()));
             }
             // A dashboard's alone.
-            Does::Filter(..) | Does::Ask(_) => {}
+            Does::Filter(..) | Does::Ask(_) | Does::Draw(_) => {}
         }
         cx.notify();
     }

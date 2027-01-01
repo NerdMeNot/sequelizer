@@ -1768,6 +1768,11 @@ fn answers_figures(asked: &str) -> String {
         "measure: sales | sales.refunds.amount | guess\n\
          ```sql\nSELECT sum(amount) AS sales FROM sales.refunds\n```"
             .to_owned()
+    } else if asked.contains("Each order's share") {
+        "measure: refunds | sales.refunds.amount\nby: by order | sales.refunds.order_id\nchart: share\n\
+         ```sql\nSELECT 'Order ' || order_id AS name, amount FROM sales.refunds \
+         WHERE order_id < 5\n```"
+            .to_owned()
     } else if asked.contains("Refunds by order") {
         "measure: refunds | sales.refunds.amount\nby: by order | sales.refunds.order_id\n\
          ```sql\nSELECT 'Order ' || order_id AS name, amount FROM sales.refunds ORDER BY 2 DESC\n```"
@@ -2284,10 +2289,16 @@ fn what_an_answer_costs_is_counted_once(cx: &mut TestAppContext) {
     let assistant = shell.read_with(cx, |shell, _| shell.assistant.clone());
     assistant.update(cx, |assistant, cx| {
         assistant.ask("How do refunds and orders relate?", cx);
+        // From the first read on, which isn't the answer's own yet.
+        assert!(assistant.busy() && assistant.is_timed());
     });
     until(cx, "the answer", |cx| {
         sent.lock().unwrap().len() == 2 && !assistant.read_with(cx, |a, _| a.busy())
     });
+    assert!(
+        !assistant.read_with(cx, |a, _| a.is_timed()),
+        "and no longer"
+    );
     let read = cx.update(|_, cx| {
         cx.global::<Local>()
             .ask(|store| store.ai_spend_since(std::time::UNIX_EPOCH).unwrap())
@@ -3013,6 +3024,8 @@ fn questions_asked_before_are_asked_again(cx: &mut TestAppContext) {
                         name: "Sales".into(),
                         whose: sequelizer_store::Whose::Written,
                         read_at: Some(at),
+                        chart: None,
+                        rows: None,
                     }),
                     about: None,
                     aside: false,
@@ -4487,14 +4500,121 @@ fn a_persons_own_sql_runs_in_a_conversation_and_comes_back_changed(cx: &mut Test
         a.forget(cx);
         a.open_thread(thread, cx);
     });
-    until(cx, "the conversation from before", |cx| {
-        cx.debug_bounds("converse-again").is_some()
+    until(cx, "the conversation from before, its rows with it", |cx| {
+        cx.debug_bounds("ask-face-0-Rows").is_some()
+    });
+    let shown = assistant.read_with(cx, |a, _| a.answered_rows(0));
+    assert_ne!(shown.len(), 0);
+    assert!(
+        cx.debug_bounds("converse-again").is_none() && cx.debug_bounds("ask-again-0").is_none(),
+        "read a moment ago: nothing to say of their age"
+    );
+    assert_eq!(sent.lock().unwrap().len(), before, "nothing was sent");
+}
+
+/// An answer's rows and its chart are there when its conversation is opened
+/// again, however long after: it then says how old they are, and Refresh
+/// reads them as the person, with no model asked.
+#[gpui::test]
+fn a_chart_is_kept_says_its_age_and_is_read_again(cx: &mut TestAppContext) {
+    use sequelizer_engine::chart::Chart;
+    let (shell, sent, cx) = shop_converse("sqz_window_aged", cx);
+    let assistant = shell.read_with(cx, |s, _| Entity::clone(&s.assistant));
+    asks(
+        &shell,
+        "SELECT * FROM (VALUES ('Damaged', 5), ('Late', 2)) v (reason, refunds)",
+        cx,
+    );
+    until(cx, "its rows, kept", |cx| {
+        assistant.read_with(cx, |a, _| !a.busy() && a.thread().is_some())
+            && cx.debug_bounds("ask-charts-0").is_some()
+    });
+    for (at, sql) in [(1, "SELECT 20 + 2"), (2, "SELECT 30 + 3")] {
+        asks(&shell, sql, cx);
+        until(cx, "the next", |cx| {
+            assistant.read_with(cx, |a, _| !a.busy() && !a.answered_rows(at).is_empty())
+        });
+    }
+    assistant.update(cx, |a, cx| a.draw_as(0, Chart::Share, cx));
+    let thread = assistant.read_with(cx, |a, _| a.thread()).unwrap();
+    let asked = sent.lock().unwrap().len();
+
+    // As if read two weeks ago, when there were fewer.
+    let aged = cx.read(|cx| {
+        cx.global::<Local>().ask(move |store| {
+            for (at, (row, mut turn)) in store.thread_rows(thread).unwrap().into_iter().enumerate()
+            {
+                let query = turn.query.as_mut().unwrap();
+                let weeks = Duration::from_hours(14 * 24);
+                query.read_at = Some(std::time::SystemTime::now() - weeks);
+                if at == 0 {
+                    assert_eq!(query.chart.as_deref(), Some("share"));
+                    let kept = query.rows.as_ref().unwrap();
+                    let (columns, rows) = (kept.columns(), kept.rows());
+                    query.rows = sequelizer_store::ThreadRows::pack(&columns, &rows[..1], &[]);
+                }
+                assert!(store.replace_thread_turn(row, &turn).unwrap());
+            }
+        })
+    });
+    wait(aged).unwrap();
+    assistant.update(cx, |a, cx| {
+        a.forget(cx);
+        a.open_thread(thread, cx);
+    });
+    until(cx, "its rows", |cx| {
+        assistant.read_with(cx, |a, _| !a.answered_rows(0).is_empty())
+    });
+    // Tall enough for all three.
+    cx.simulate_resize(gpui::size(gpui::px(1_200.), gpui::px(2_400.)));
+    until(cx, "that they are old, and one press for all", |cx| {
+        cx.debug_bounds("ask-age-0").is_some() && cx.debug_bounds("converse-again").is_some()
+    });
+    let rows = |cx: &VisualTestContext| assistant.read_with(cx, |a, _| a.answered_rows(0).len());
+    assert_eq!(rows(cx), 1, "as they were then");
+    click("ask-again-0", cx);
+    until(cx, "them from now", |cx| {
+        rows(cx) == 2 && cx.debug_bounds("ask-age-0").is_none()
     });
     click("converse-again", cx);
-    until(cx, "its rows read again", |cx| {
-        cx.debug_bounds("converse-again").is_none()
+    until(cx, "the rest too", |cx| {
+        !assistant.read_with(cx, |a, _| a.busy())
+            && ["ask-age-1", "ask-age-2", "converse-again"]
+                .iter()
+                .all(|at| cx.debug_bounds(at).is_none())
     });
-    assert_eq!(sent.lock().unwrap().len(), before, "nothing was sent");
+    assert_eq!(
+        assistant.read_with(cx, |a, _| a.drawn(0)),
+        Some(Chart::Share)
+    );
+    assert_eq!(sent.lock().unwrap().len(), asked, "no model was asked");
+
+    // What was read stays for the next time.
+    let kept = cx.read(|cx| {
+        cx.global::<Local>()
+            .ask(move |store| store.thread(thread).unwrap().remove(0))
+    });
+    let query = wait(kept).unwrap().query.unwrap();
+    assert_eq!(query.rows.unwrap().rows().len(), 2);
+    assert!(query.read_at.unwrap().elapsed().unwrap().as_secs() < 60);
+}
+
+/// The model says which chart shows its answer best, and that is the one
+/// drawn, not the bars its rows would get by themselves.
+#[gpui::test]
+fn the_chart_the_model_picked_is_drawn(cx: &mut TestAppContext) {
+    let (shell, _, cx) = shop_converse("sqz_window_picked", cx);
+    let assistant = shell.read_with(cx, |s, _| Entity::clone(&s.assistant));
+    asks(&shell, "Each order's share of refunds", cx);
+    until(cx, "its query", |cx| cx.debug_bounds("ask-run").is_some());
+    click("ask-run", cx);
+    until(cx, "its rows", |cx| {
+        assistant.read_with(cx, |a, _| !a.busy() && !a.answered_rows(0).is_empty())
+    });
+    assert_eq!(
+        assistant.read_with(cx, |a, _| a.drawn(0)),
+        Some(sequelizer_engine::chart::Chart::Share)
+    );
 }
 
 /// SQL sent while the tables are still being read waits for them, and is

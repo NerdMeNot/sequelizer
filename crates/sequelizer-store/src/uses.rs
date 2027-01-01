@@ -218,6 +218,8 @@ mod tests {
                 name: Box::default(),
                 whose: Whose::Written,
                 read_at: None,
+                chart: None,
+                rows: None,
             }),
             about: None,
             aside: false,

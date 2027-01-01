@@ -56,6 +56,8 @@ pub(in crate::shell) enum Does {
     Why(Box<WhyAsked>),
     /// Something that happened then is marked, on every chart.
     Mark(Day),
+    /// In a conversation: drawn as this from here on.
+    Draw(Chart),
     /// In a conversation: these words in the question box, to go on from.
     Ask(String),
 }

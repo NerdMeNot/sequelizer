@@ -12,9 +12,12 @@ use crate::theme::Palette;
 use crate::theme::size::{ICON_SMALL, RADIUS_LARGE, S1, S2, S3, TIGHT};
 use crate::theme::ty::Type as _;
 use crate::ui::icon;
+use crate::units;
 
 /// The room a step's mark takes.
 const MARK: f32 = 16.;
+/// A ring's own size in it.
+const RING: f32 = 10.;
 /// How far the opened steps stand in from the line that opens them.
 const RULE: f32 = 7.;
 
@@ -26,8 +29,8 @@ pub(super) enum At {
     Done,
 }
 
-/// A step of a turn still at work: a tick once it is done, a ring while it
-/// goes on, its words shining.
+/// A step of a long piece of work: a quiet tick once it is done, a ring
+/// while it goes on, its words shining.
 pub(super) fn step(
     id: impl Into<ElementId>,
     at: At,
@@ -43,23 +46,19 @@ pub(super) fn step(
         .justify_center()
         .rounded_full()
         .map(|d| match at {
-            At::Done => d.bg(rgb(palette.accent)).child(icon(
-                Icon::Check,
-                ICON_SMALL - 3.,
-                palette.on_accent,
-            )),
-            At::Now => d.border_2().border_color(rgb(palette.accent)),
-            At::Waiting => d.border_1().border_color(rgb(palette.strong)),
+            At::Done => d.child(icon(Icon::Check, ICON_SMALL, palette.muted)),
+            At::Now => d.child(ring(palette.accent)),
+            At::Waiting => d.child(ring(palette.strong)),
         });
     let words = match at {
         At::Now => shimmer(id, said, palette),
-        At::Waiting => div()
+        At::Waiting | At::Done => div()
             .text_color(rgb(palette.muted))
             .child(said)
             .into_any_element(),
-        At::Done => div().child(said).into_any_element(),
     };
     div()
+        .small()
         .flex()
         .items_center()
         .gap(px(S2))
@@ -67,14 +66,37 @@ pub(super) fn step(
         .child(div().flex_1().min_w_0().tabular().child(words))
 }
 
-/// "Worked for 4 s · 5 steps", pressed to see them.
-pub(super) fn worked(
-    id: impl Into<ElementId>,
-    said: String,
+fn ring(ink: u32) -> Div {
+    div()
+        .size(px(RING))
+        .rounded_full()
+        .border_1()
+        .border_color(rgb(ink))
+}
+
+/// The one line over an answer, pressed to see the steps it took: "Worked
+/// for 4 s", or while it works what it does now, its words shining, and
+/// for how long. It is as tall either way, so nothing moves as it ends.
+pub(super) enum Line {
+    Now(&'static str, Option<u64>),
+    Worked(String),
+}
+
+pub(super) fn line(
+    id: (&'static str, usize),
+    said: Line,
     open: bool,
     palette: &Palette,
     on_press: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
+    let said = match said {
+        Line::Now(now, secs) => div()
+            .flex()
+            .gap(px(S1))
+            .child(shimmer(("working", id.1), now, palette))
+            .children(secs.map(units::secs_said)),
+        Line::Worked(said) => div().child(said),
+    };
     let turned = if open {
         0.
     } else {
@@ -83,6 +105,7 @@ pub(super) fn worked(
     let strong = palette.work_text;
     div()
         .id(id)
+        .debug_selector(move || format!("{}-{}", id.0, id.1))
         .h(px(24.))
         .flex()
         .items_center()
@@ -98,6 +121,14 @@ pub(super) fn worked(
                 .with_transformation(gpui::Transformation::rotate(gpui::radians(turned))),
         )
         .on_click(on_press)
+}
+
+/// How long an answer worked; its steps where that was no time at all.
+pub(super) fn worked_for(secs: u64, steps: usize) -> String {
+    match secs {
+        0 => units::count(u64::try_from(steps).unwrap_or(u64::MAX), "step", "steps"),
+        secs => format!("Worked for {}", units::secs_said(secs)),
+    }
 }
 
 /// The steps once opened, beside a rule.

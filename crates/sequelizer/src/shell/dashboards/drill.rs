@@ -165,7 +165,7 @@ impl Dashboards {
                 }
                 self.read(cx);
             }
-            Does::Sort(_) | Does::Ask(_) => {}
+            Does::Sort(_) | Does::Ask(_) | Does::Draw(_) => {}
         }
     }
 

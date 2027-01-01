@@ -2,7 +2,6 @@
 
 use gpui::{Context, Entity, Focusable as _, Subscription, Window, div, prelude::*, px};
 use sequelizer_engine::Surface;
-use sequelizer_engine::chart::Look;
 use sequelizer_engine::question::{Asks, CameFrom};
 use sequelizer_store::NewQuestion;
 
@@ -294,7 +293,7 @@ impl Shell {
     fn keep_and_put(&self, turn: u64, name: &str, on: Place, cx: &mut Context<Self>) {
         let assistant = self.assistant.read(cx);
         let thread = assistant.thread();
-        let Some((sql, _, chart)) = assistant.to_keep(turn) else {
+        let Some((sql, _, look)) = assistant.to_keep(turn) else {
             return;
         };
         let new = NewQuestion {
@@ -304,7 +303,7 @@ impl Shell {
                 sql: sql.trim().trim_end_matches(';').trim_end().into(),
                 ..Asks::default()
             },
-            look: Look::of(chart),
+            look,
             ..NewQuestion::default()
         };
         self.questions.view.update(cx, |view, cx| {

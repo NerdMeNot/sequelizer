@@ -1,16 +1,18 @@
 //! SQL of the person's own in a conversation: typed where a question goes,
 //! or an answer's query they changed in Query and sent back. It runs as a
 //! turn, its rows drawn like any answer's. And answers kept from another
-//! day, whose rows aren't: read again when the person says so.
+//! day, with their rows as they were: read again when the person says so.
 
 use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
 use gpui::{AsyncApp, Context, SharedString, WeakEntity};
 use sequelizer_editor::diff::{self, Change};
+use sequelizer_engine::chart::Look;
 use sequelizer_sql::{Dialect, Narrowed};
 use sequelizer_store::{Actor, Audit, Scope, ThreadQuery, Whose};
 
+use super::aged::Age;
 use super::ask::view::card_name;
 use super::ask::{Asking, Phase, Ran};
 use super::{Assistant, AssistantEvent, Queued, State, Turn};
@@ -134,13 +136,18 @@ impl Turn {
             name: name.into(),
             whose: self.own.as_ref().map_or(Whose::Written, |own| own.whose),
             read_at: asking.read_at,
+            chart: asking.look.as_ref().map(|look| look.written().into()),
+            rows: asking.kept_rows(),
         })
     }
 
-    /// Its rows aren't here: they were read another day.
-    pub(super) fn is_unread(&self) -> bool {
+    /// Its rows are from a while ago, or too many to have been kept:
+    /// what Refresh reads.
+    pub(super) fn is_aged(&self, now: SystemTime) -> bool {
         self.ask.as_ref().is_some_and(|asking| {
-            asking.read_at.is_some() && asking.ran.is_none() && asking.phase != Phase::Running
+            asking.phase == Phase::Done
+                && asking.read_at.is_some()
+                && (asking.ran.is_none() || asking.age(now) != Age::Fresh)
         })
     }
 }
@@ -167,8 +174,14 @@ pub(super) fn from_kept(
         let name = Some(query.name.clone());
         Rc::new(Own::new(dialect, query.whose, &query.sql, name))
     });
+    let look = query.chart.as_deref().and_then(Look::read);
+    let rows = query.rows.as_ref();
+    let ran = rows.map(|rows| Ran::from_kept(rows, &query.sql, dialect).drawn_as(look.as_ref()));
     let asking = Asking {
         phase: Phase::Done,
+        look,
+        moved_on: rows.is_some_and(|rows| rows.moved_on),
+        ran,
         sql: Some(query.sql),
         written,
         name: Some(query.name),
@@ -263,9 +276,19 @@ impl Assistant {
         slow(&self.turns, 0)
     }
 
-    /// How many answers here were read another day.
-    pub(super) fn unread(&self) -> usize {
-        self.turns.iter().filter(|turn| turn.is_unread()).count()
+    /// How many answers here are from a while ago.
+    pub(super) fn aged(&self) -> usize {
+        let now = SystemTime::now();
+        self.turns.iter().filter(|turn| turn.is_aged(now)).count()
+    }
+
+    /// Every answer here whose rows were kept has them from now.
+    pub(super) fn was_read_again(&self) -> bool {
+        self.aged() == 0
+            && self
+                .turns
+                .iter()
+                .any(|turn| turn.earlier && turn.ask.is_some())
     }
 
     pub(super) fn is_reading_again(&self) -> bool {
@@ -279,15 +302,24 @@ impl Assistant {
         if self.reading_again.is_some() {
             return;
         }
+        let now = SystemTime::now();
         let turns: Vec<u64> = self
             .turns
             .iter()
-            .filter(|turn| turn.is_unread() && only.is_none_or(|id| id == turn.id))
+            .filter(|turn| only.map_or_else(|| turn.is_aged(now), |id| id == turn.id))
             .map(|turn| turn.id)
             .collect();
         self.reading_again = Some(cx.spawn(async move |this, cx| {
             for turn in turns {
                 again(&this, turn, cx).await;
+                this.update(cx, |assistant, cx| {
+                    let at = assistant.turns.iter().position(|one| one.id == turn);
+                    if let Some(at) = at {
+                        assistant.keep_again(at, cx);
+                    }
+                })
+                // The window closed meanwhile.
+                .ok();
             }
             this.update(cx, |assistant, cx| {
                 assistant.reading_again = None;
@@ -320,7 +352,10 @@ pub(super) async fn again(this: &WeakEntity<Assistant>, id: u64, cx: &mut AsyncA
             let turn = assistant.turns.iter_mut().find(|turn| turn.id == id)?;
             let question: Box<str> = turn.asks().into();
             let asking = turn.ask.as_mut()?;
-            asking.phase = Phase::Running;
+            if asking.phase != Phase::Done {
+                return None; // still being answered, or read already
+            }
+            asking.phase = Phase::Again;
             asking.why = None;
             asking.tried = None;
             cx.notify();
@@ -364,11 +399,24 @@ pub(super) async fn again(this: &WeakEntity<Assistant>, id: u64, cx: &mut AsyncA
         match read {
             Ok(read) => {
                 let ms = u64::try_from(read.took.as_millis()).unwrap_or(u64::MAX);
+                let was = asking.ran.take();
+                let alike = was
+                    .as_ref()
+                    .is_none_or(|was| was.listed.columns == read.listed.columns);
+                // Other columns are another answer, drawn as suits them.
+                asking.look = asking.look.take().filter(|_| alike);
+                let same = was
+                    .as_ref()
+                    .is_none_or(|was| was.listed.rows == read.listed.rows);
+                asking.moved_on |= !same && !asking.summary.is_empty();
                 asking.read_at = Some(SystemTime::now());
-                asking.ran = Some(Ran {
+                let ran = Ran {
                     more: read.more,
+                    // The period before is over: its figures stand.
+                    before: was.and_then(|was| was.before).filter(|_| alike),
                     ..Ran::of(read.listed, ms)
-                });
+                };
+                asking.ran = Some(ran.drawn_as(asking.look.as_ref()));
             }
             Err(why) => asking.why = Some(format!("It didn't run: {why}").into()),
         }
@@ -447,6 +495,8 @@ mod tests {
             name: "Sales".into(),
             whose: Whose::Changed,
             read_at: Some(SystemTime::UNIX_EPOCH),
+            chart: None,
+            rows: None,
         };
         let (asking, own) = from_kept(query, "€41,380.\n\n```sql\nSELECT 1 WHERE c = :v1\n```", PG);
         assert_eq!(asking.summary, "€41,380.");

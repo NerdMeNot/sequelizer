@@ -10,7 +10,7 @@ use sequelizer_engine::{AiAccess, Dialect, Running};
 use sequelizer_store::Whose;
 
 use super::describe::view::{against_view, described_view, told_view};
-use super::steps::{opened, trouble_strip, worked};
+use super::steps::{Line, line, opened, trouble_strip};
 use super::writes::{WriteStage, rows_said};
 use super::{Assistant, AssistantEvent, Decision, Going, Rules, State, Trace, Turn};
 use crate::assets::Icon;
@@ -156,34 +156,21 @@ impl Assistant {
     /// is idle.
     fn waiting_line(&self, palette: &Palette, cx: &Context<Self>) -> Option<Div> {
         let queued = self.queued();
-        if !self.busy() && queued.is_none() {
-            return None;
-        }
-        let answering = self.elapsed().map_or_else(
-            || "Answering.".to_owned(),
-            |secs| match self.turns.last().and_then(|turn| turn.spend.cost_usd) {
-                Some(cost) => format!(
-                    "Answering, {secs} s, {} so far.",
-                    super::thinking::usd(cost)
-                ),
-                None => format!("Answering, {secs} s."),
-            },
-        );
+        let describing = self.turns.last().is_some_and(Turn::is_describing);
         let status = match (self.busy(), queued) {
-            (true, Some(_)) => {
-                format!("{answering} Your next question is asked after this answer.")
-            }
-            (true, None) if self.turns.last().is_some_and(Turn::is_describing) => {
+            (true, Some(_)) => "Asked after this answer:".to_owned(),
+            (true, None) if describing => {
                 "It goes on by itself: work on, or start another conversation.".to_owned()
             }
-            (true, None) => format!("{answering} Type your next question: it waits for this one."),
+            // The line over the answer says how far it is.
+            (_, None) => return None,
             (false, Some(_)) if self.place.is_none() => {
                 "Your question is asked once you\u{2019}re connected.".to_owned()
             }
             (false, Some(_)) if self.reading_tables() => {
                 "Reading this database's tables first; then your question is asked.".to_owned()
             }
-            (false, _) => "Your question is asked next.".to_owned(),
+            (false, Some(_)) => "Your question is asked next.".to_owned(),
         };
         Some(
             div()
@@ -314,8 +301,9 @@ pub(super) fn turn_view(
                 ),
             )
         }))
-        .when(turn.ask.is_none() && !turn.trace.is_empty(), |d| {
-            d.child(steps_view(this, index, (turn, assistant.dialect()), palette))
+        .when(turn.says_steps(), |d| {
+            let told = (turn, assistant.dialect(), assistant.elapsed());
+            d.child(steps_view(this, index, told, palette))
         })
         .children(
             assistant
@@ -482,44 +470,31 @@ fn said_so(this: &WeakEntity<Assistant>, turn: &Turn, palette: &Palette) -> Vec<
         .collect()
 }
 
-/// The steps an answer took: while it works, each as it is done; once it
-/// ends, one line with how long it worked and how many steps, opening to
-/// each.
+/// The steps an answer took, behind one quiet line: what it does now while
+/// it works, how long it took after.
 fn steps_view(
     this: &WeakEntity<Assistant>,
     index: usize,
-    (turn, dialect): (&Turn, Dialect),
+    (turn, dialect, secs): (&Turn, Dialect, Option<u64>),
     palette: &Palette,
 ) -> Div {
     let steps = turn.trace.len();
-    let counted = format!("{steps} step{}", if steps == 1 { "" } else { "s" });
-    // Every step as it is done: the last line under it is what goes on now.
-    if matches!(turn.state, State::Working(_)) && !turn.steps_open {
-        return div().flex().flex_col().gap(px(TIGHT)).children(
-            turn.trace
-                .iter()
-                .map(|trace| trace_row(trace, dialect, palette)),
-        );
-    }
-    let said = match (&turn.state, turn.took) {
-        (State::Working(_), _) => format!("Working · {counted}"),
-        (State::Stopped(_), _) => format!("Stopped · {counted}"),
-        (_, Some(secs)) if secs > 0 => format!("Worked for {} · {counted}", units::secs_said(secs)),
-        _ => counted,
+    let (said, working) = match (&turn.state, turn.took) {
+        (State::Working(doing), _) => (Line::Now(doing, secs), true),
+        (State::Stopped(_), _) => (Line::Worked("Stopped".to_owned()), false),
+        (_, took) => (
+            Line::Worked(super::steps::worked_for(took.unwrap_or(0), steps)),
+            false,
+        ),
     };
-    let cost = super::thinking::took(0, turn.spend);
-    let said = if cost.is_empty() {
-        said
-    } else {
-        format!("{said} · {cost}")
-    };
+    let receipt = super::thinking::receipt(turn.spend);
     let this = WeakEntity::clone(this);
     let open = turn.steps_open;
     div()
         .flex()
         .flex_col()
         .gap(px(TIGHT))
-        .child(worked(
+        .child(line(
             ("steps", index),
             said,
             open,
@@ -533,7 +508,12 @@ fn steps_view(
         .when(open, |d| {
             d.child(super::ask::view::enter(
                 ("steps-open", index),
-                opened(palette).child(trace_view(turn, dialect, palette)),
+                opened(palette)
+                    .child(trace_view(turn, dialect, palette))
+                    .children(super::thinking::now(&turn.thinking, palette).filter(|_| working))
+                    .when(!working && !receipt.is_empty(), |d| {
+                        d.child(format!("{receipt} in all"))
+                    }),
             ))
         })
 }
@@ -608,10 +588,9 @@ fn streaming_view(streaming: &str, dialect: Dialect, palette: &Palette) -> Vec<g
         .collect()
 }
 
-/// Stands in for a block being written: its height kept, its words
-/// breathing.
-fn writing_line(writing: sequelizer_context::Writing, palette: &Palette) -> impl IntoElement {
-    use gpui::{Animation, AnimationExt as _};
+/// Stands in for a block being written: its height kept; the line over the
+/// answer shines for both.
+fn writing_line(writing: sequelizer_context::Writing, palette: &Palette) -> Div {
     let words = match writing {
         sequelizer_context::Writing::Code => "Writing the query…",
         sequelizer_context::Writing::Table => "Writing a table…",
@@ -638,14 +617,6 @@ fn writing_line(writing: sequelizer_context::Writing, palette: &Palette) -> impl
             palette.muted,
         ))
         .child(words)
-        .with_animation(
-            "writing-block",
-            Animation::new(std::time::Duration::from_millis(1_400))
-                .repeat()
-                .with_max_fps(crate::motion::WORKING_FPS)
-                .with_easing(gpui::pulsating_between(0.5, 1.)),
-            Styled::opacity,
-        )
 }
 
 /// An answer that asks which reading the person means: each reading a
@@ -698,7 +669,7 @@ fn trace_row(trace: &Trace, dialect: Dialect, palette: &Palette) -> Div {
         Trace::Thought {
             said, ms, spend, ..
         } => row
-            .child(icon(Icon::Sparkle, ICON_SMALL, palette.accent))
+            .child(icon(Icon::Check, ICON_SMALL, palette.muted))
             .child(div().flex_1().min_w_0().truncate().child(*said))
             .child(
                 div()
@@ -707,8 +678,8 @@ fn trace_row(trace: &Trace, dialect: Dialect, palette: &Palette) -> Div {
                     .child(super::thinking::took(*ms, *spend)),
             ),
         Trace::Remembered { table, note } => row
-            .child(icon(Icon::Bookmark, ICON_SMALL, palette.accent))
-            .child(div().flex_none().mono().child("knew"))
+            .child(icon(Icon::Bookmark, ICON_SMALL, palette.muted))
+            .child(div().flex_none().child("Knew"))
             .child(
                 div()
                     .min_w_0()
@@ -723,7 +694,7 @@ fn trace_row(trace: &Trace, dialect: Dialect, palette: &Palette) -> Div {
             .child(icon(
                 if *ok { Icon::Check } else { Icon::Alert },
                 ICON_SMALL,
-                if *ok { palette.ok } else { palette.danger },
+                if *ok { palette.muted } else { palette.danger },
             ))
             .child(div().flex_none().mono().child(how.tool()))
             .child(div().min_w_0().flex_1().truncate().mono().child(short(sql)))
@@ -1213,23 +1184,16 @@ fn state_view(
 ) -> Div {
     let quiet = div().caption().text_color(rgb(palette.muted));
     match &turn.state {
+        // The line over it says what it does.
+        State::Working(_) => div(),
         // A turn read in phases says its own steps and spend in one line.
-        State::Working(_) | State::Done if turn.ask.is_some() || turn.described.is_some() => div(),
+        State::Done if turn.ask.is_some() || turn.described.is_some() => div(),
         // Only something said: its line says what came of it.
         State::Done
             if (turn.told.is_some() || turn.against.is_some()) && turn.answer.is_empty() =>
         {
             div()
         }
-        State::Working(doing) => quiet
-            .flex()
-            .flex_col()
-            .gap(px(TIGHT))
-            .child(shimmer(("working", turn.id), *doing, palette))
-            .children(
-                // Once it writes, the words say more than what led there.
-                super::thinking::now(&turn.thinking, palette).filter(|_| turn.streaming.is_empty()),
-            ),
         State::Stopped(why) => quiet.child(why.to_string()),
         State::Done => answer_bar(turn, queries, palette, this, newest).children(controls),
         State::Failed { trouble, settings } => {

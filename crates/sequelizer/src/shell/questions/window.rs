@@ -410,7 +410,7 @@ impl Shell {
     ) {
         let assistant = self.assistant.read(cx);
         let thread = assistant.thread();
-        let Some((sql, name, chart)) = assistant.to_keep(turn) else {
+        let Some((sql, name, look)) = assistant.to_keep(turn) else {
             return;
         };
         let sql = sql.to_owned(); // the sheet is made while the answer may change
@@ -418,7 +418,7 @@ impl Shell {
             sql: &sql,
             name: &name,
             came: CameFrom::Conversation(thread),
-            look: Look::of(chart),
+            look,
         };
         self.save_as_question(found, KeptFrom::Answer(turn), window, cx);
     }

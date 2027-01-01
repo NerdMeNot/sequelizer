@@ -842,8 +842,7 @@ const MIGRATIONS: &[&str] = &[
     CREATE INDEX optimise_made_server ON optimise_made (server, at);
     ",
     // 21: a turn's query as it ran, so an answer can be read again in a
-    // conversation opened later (its rows are never kept), and what a
-    // question was about.
+    // conversation opened later, and what a question was about.
     "
     ALTER TABLE thread_turn ADD COLUMN sql TEXT;
     ALTER TABLE thread_turn ADD COLUMN name TEXT;
@@ -1024,6 +1023,21 @@ const MIGRATIONS: &[&str] = &[
     CREATE TRIGGER database_group_id AFTER INSERT ON database_group BEGIN
         UPDATE last_id SET id = max(id, new.id) WHERE of = 'database_group';
     END;
+    ",
+    // An answer's rows stay with its conversation, and the chart asked for.
+    "
+    ALTER TABLE thread_turn ADD COLUMN chart TEXT;
+    CREATE TABLE thread_rows (
+        turn     INTEGER PRIMARY KEY REFERENCES thread_turn (id) ON DELETE CASCADE,
+        columns  BLOB    NOT NULL,
+        cells    BLOB    NOT NULL,
+        withheld BLOB    NOT NULL,
+        before   BLOB    NOT NULL,
+        more     INTEGER NOT NULL,
+        by_you   INTEGER NOT NULL,
+        ms       INTEGER NOT NULL,
+        moved_on INTEGER NOT NULL
+    );
     ",
 ];
 

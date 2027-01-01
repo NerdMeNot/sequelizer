@@ -67,6 +67,23 @@ In **Converse** (⌘3), ask as you would ask a colleague: "Which countries broug
 3. The query runs, or waits for you to press **Run**, depending on what you allow.
 4. Keep the answer as a question, open it in Query, or ask a follow-up.
 
+One quiet line over the answer says what it is doing, and how long it took. Press it to see each step, what the model
+thought on the way, and what it cost.
+
+### Charts
+
+The answer is drawn as the chart that suits it: bars, lines, stacked columns, a heatmap, a scatter and the rest that
+[questions](questions-and-dashboards.md) have. Ask for one by name ("as a heatmap"), or press the chart's name over the
+answer to draw it another way.
+
+### Coming back to a conversation
+
+Every conversation is kept on this Mac, with the rows and the chart of its answers. An answer an hour old or more says
+so. After a day its chart is paler, and after a week it carries a warning. **Refresh** reads its rows again, as you and
+without asking a model. If they differ from what the words above say, the answer tells you.
+
+Deleting a conversation deletes its rows too.
+
 A model can be wrong. Read the query before you rely on a number that matters.
 
 ## How far it may go

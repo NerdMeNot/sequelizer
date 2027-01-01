@@ -1246,6 +1246,8 @@ fn questions_answered_before_can_be_asked_again() {
             name: "Late".into(),
             whose: Whose::Written,
             read_at: Some(at),
+            chart: None,
+            rows: None,
         }),
         about: None,
         aside: false,
@@ -1335,7 +1337,7 @@ fn a_thread_is_named_and_pinned() {
 #[test]
 fn a_thread_keeps_its_turns_and_steps_and_is_forgotten_whole() {
     use sequelizer_store::{
-        AboutFrom, StepKind, ThreadAbout, ThreadQuery, ThreadStep, ThreadTurn, Whose,
+        AboutFrom, StepKind, ThreadAbout, ThreadQuery, ThreadRows, ThreadStep, ThreadTurn, Whose,
     };
     let mut store = Store::open_in_memory().unwrap();
     let at = SystemTime::UNIX_EPOCH + Duration::from_hours(500_000);
@@ -1350,6 +1352,8 @@ fn a_thread_keeps_its_turns_and_steps_and_is_forgotten_whole() {
         .start_thread(PROD, "Why are orders slow?", at)
         .unwrap();
     let other = store.start_thread(DEV, "Not this database", at).unwrap();
+    let cells = [Box::from([Some("late".into()), None])];
+    let rows = ThreadRows::pack(&["status".into(), "orders".into()], &cells, &[]).unwrap();
     let turn = ThreadTurn {
         question: "Why are orders slow?".into(),
         steps: vec![
@@ -1378,6 +1382,8 @@ fn a_thread_keeps_its_turns_and_steps_and_is_forgotten_whole() {
             name: "Late orders".into(),
             whose: Whose::Changed,
             read_at: Some(at),
+            chart: Some("stacked".into()),
+            rows: Some(rows),
         }),
         about: about(AboutFrom::Tile {
             board: 3,
@@ -1408,6 +1414,17 @@ fn a_thread_keeps_its_turns_and_steps_and_is_forgotten_whole() {
         store.thread(first).unwrap(),
         vec![turn.clone(), again.clone()]
     );
+
+    // Read later, or its rows too many to keep: those from before go.
+    let without = ThreadTurn {
+        query: turn.query.clone().map(|query| ThreadQuery {
+            rows: None,
+            ..query
+        }),
+        ..turn.clone()
+    };
+    assert!(store.replace_thread_turn(kept, &without).unwrap());
+    assert_eq!(store.thread(first).unwrap()[0], without);
 
     // Asked again: the kept turn becomes the version last seen, its steps
     // with it, in its place.
@@ -2513,6 +2530,8 @@ fn conversations_are_found_by_what_was_said() {
             name: "Sales".into(),
             whose: Whose::Written,
             read_at: None,
+            chart: None,
+            rows: None,
         }),
         about: None,
         aside: true,

@@ -48,6 +48,7 @@ filter: overdue | public.loans.returned_at is empty
 filter: from the north branch | public.branches.name = North
 time: this month | 2019-06-01 to 2019-06-30 | guess
 by: per month | month
+chart: columns
 note: The loans end on 30 June 2019, so this is June 2019.
 What it is here is one of: a table, for its rows; schema.table.column; schema.table.column = value; term and its name; \
 two dates, both included; or a few plain words. \
@@ -58,6 +59,21 @@ Why a figure changed, or what drove it, is asked so: the query is that figure al
 from well before the change to after it, split by nothing else; and beside the other lines goes the first day of the stretch that changed:
 why: 2019-06-01
 Which parts of the rows made the change is then worked out from your query: don't look for it yourself.
+
+The chart line says how the answer is best seen. The one they ask for (a pie is a share), else the one that shows what the question is really about:
+- columns, line: a figure over time; line for many points, or several names compared over time.
+- area: how much there is of one thing over time.
+- stacked: what a figure is made of, for each time or each name: how a mix changed, orders of each region by status.
+- bars: names ranked by a figure.
+- share: the parts of one whole, twelve at most.
+- heatmap: two things crossed, many of each: when it is busiest, by weekday and hour.
+- pivot: several figures, or three things, told apart at once.
+- scatter: two figures of each of many things, held against each other: whether the one goes with the other.
+- funnel: steps in their order, each reached by fewer.
+- goal 50000: a figure against a target they name.
+- figure: one number. table: a list of records, or what no drawing helps with.
+Write the query to give the chart its rows: what they are told apart by first, the figures last, and for stacked and heatmap a row for each pair. \
+Two things are crossed only where the question is about both. When they ask only to see the answer before in another way, its query stays as it was, unless that chart needs other rows.
 
 Three other answers are possible:
 - When it isn't a question about what the data holds (how to do something, help with SQL, an error, the server, chat), answer only: data: no
@@ -283,6 +299,8 @@ pub enum Answer {
         note: Option<Box<str>>,
         /// What the conversation is called, if it began with this.
         title: Option<Box<str>>,
+        /// The chart that answers best, where it said one.
+        chart: Option<Box<str>>,
         /// The person asks why the figure of the stretch that starts this
         /// day is another than before.
         why: Option<Day>,
@@ -298,6 +316,7 @@ pub fn read_answer(answer: &str, ground: &Ground<'_>, known: &[Known]) -> Option
     let mut note: Option<Box<str>> = None;
     let mut title: Option<Box<str>> = None;
     let mut why = None;
+    let mut chart: Option<Box<str>> = None;
     let said = answer.split("```").next().unwrap_or_default();
     for line in said.lines() {
         let line = line.trim().trim_start_matches(['-', '*', ' ', '`']);
@@ -312,6 +331,7 @@ pub fn read_answer(answer: &str, ground: &Ground<'_>, known: &[Known]) -> Option
             "title" if !rest.is_empty() => {
                 title = Some(cut(rest.trim_matches(['"', '.']), WORDS).into());
             }
+            "chart" if !rest.is_empty() => chart = Some(cut(rest, WORDS).into()),
             "why" => why = rest.get(..10).and_then(|day| Day::said(day, ground.today)),
             "note" if !rest.is_empty() => note = Some(cut(rest, WHAT * 2).into()),
             key => {
@@ -340,6 +360,7 @@ pub fn read_answer(answer: &str, ground: &Ground<'_>, known: &[Known]) -> Option
             reading: Reading { parts },
             note,
             title,
+            chart,
             why,
             sql,
         });
@@ -886,6 +907,24 @@ mod tests {
     /// "And in july?" looked for a carrier called "AA (American Airlines
     /// Inc.)": the line had explained the value the query asked for.
     #[test]
+    fn the_chart_the_model_picked_is_read_and_may_be_left_out() {
+        with(|ground| {
+            let chart = |line: &str| {
+                let answer =
+                    format!("measure: flights | public.flights\n{line}```sql\nSELECT 1\n```");
+                match read_answer(&answer, ground, &[]) {
+                    Some(Answer::Query { chart, .. }) => chart,
+                    _ => panic!("a query"),
+                }
+            };
+            assert_eq!(chart("chart: stacked\n").as_deref(), Some("stacked"));
+            assert_eq!(chart("Chart: heatmap\n").as_deref(), Some("heatmap"));
+            assert_eq!(chart("chart:\n"), None);
+            assert_eq!(chart(""), None);
+        });
+    }
+
+    #[test]
     fn a_value_is_kept_as_its_query_writes_it() {
         with(|ground| {
             let value = |line: &str, sql: &str| {
@@ -970,6 +1009,7 @@ SELECT 1
                 reading,
                 note,
                 title,
+                chart: None,
                 why: None,
                 sql,
             }) = read_answer(answer, ground, &known)

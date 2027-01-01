@@ -418,3 +418,63 @@ fn many_different_names_are_told_apart_at_once() {
     assert_eq!(Rows::new(&columns, &rows).distinct(0).len(), 19_999);
     assert!(started.elapsed().as_millis() < 500);
 }
+
+#[test]
+fn names_told_apart_into_parts_stand_on_one_another_the_largest_first() {
+    let names = columns(&["region", "status", "orders"]);
+    let read = rows(&[
+        &["North", "paid", "4"],
+        &["North", "late", "1"],
+        &["South", "paid", "9"],
+        &["South", "∅", "2"],
+        &["East", "late", "3"],
+    ]);
+    let read = Rows::new(&names, &read);
+    assert_eq!(read.pick(), Chart::Stacked);
+    let plot = read.plot(Chart::Stacked);
+    let Plot::Along { marks, series } = &plot else {
+        panic!("not stacked: {plot:?}")
+    };
+    assert_eq!(
+        marks.iter().map(|m| &**m).collect::<Vec<_>>(),
+        ["South", "North", "East"]
+    );
+    let parts: Vec<&str> = series.iter().map(|one| &*one.name).collect();
+    assert_eq!(parts, ["paid", "late", "(empty)"]);
+    assert_eq!(series[1].values, [None, Some(1.), Some(3.)]);
+    // A part, and a whole name.
+    let held = |mark, part| read.held(&plot, mark, part).unwrap();
+    assert_eq!(held(0, Some(2)), [(0, Some("South".into())), (1, None)]);
+    assert_eq!(held(1, None), [(0, Some("North".into()))]);
+
+    // A pair that comes twice, an average and what goes below nothing
+    // aren't parts of a whole.
+    let twice = rows(&[&["a", "x", "1"], &["a", "x", "2"], &["b", "y", "1"]]);
+    assert!(!Rows::new(&names, &twice).fits(Chart::Stacked));
+    let below = rows(&[&["a", "x", "1"], &["a", "y", "-2"], &["b", "y", "1"]]);
+    assert!(!Rows::new(&names, &below).fits(Chart::Stacked));
+    let rated = columns(&["region", "status", "avg_days"]);
+    let days = rows(&[
+        &["a", "x", "1"],
+        &["a", "y", "2"],
+        &["b", "x", "1"],
+        &["b", "y", "1"],
+    ]);
+    assert_ne!(Rows::new(&rated, &days).pick(), Chart::Stacked);
+}
+
+#[test]
+fn a_chart_is_read_as_people_call_it_and_as_it_was_written() {
+    let read = |text: &str| Look::read(text).map(|look| look.chart);
+    assert_eq!(read("Stacked"), Some(Chart::Stacked));
+    assert_eq!(read("pie chart"), Some(Chart::Share));
+    assert_eq!(read("bar, by region"), Some(Chart::Bars));
+    assert_eq!(read("sunburst"), None);
+    assert_eq!(read(""), None);
+    let goal = Look::read("goal 50000, target").unwrap();
+    assert_eq!(goal.line, Some((50_000., "target".into())));
+    assert_eq!(Look::read(&goal.written()), Some(goal));
+    // Words after a chart are no line of it.
+    assert_eq!(Look::read("line over time").unwrap().line, None);
+    assert_eq!(Look::read("bars 50").unwrap().line, None);
+}

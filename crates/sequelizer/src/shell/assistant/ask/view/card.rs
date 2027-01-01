@@ -9,6 +9,7 @@ use gpui::{
     WeakEntity, Window, anchored, deferred, div, prelude::*, px, rgb,
 };
 use sequelizer_context::ask::shape::Shape;
+use sequelizer_engine::chart::Chart;
 use sequelizer_engine::optimise::time_said;
 
 use super::figures::figures;
@@ -16,12 +17,14 @@ use crate::assets::Icon;
 use crate::charts;
 use crate::motion::{Refresh, waiting as fading};
 use crate::shell::assistant::about::{Onto, Origin};
+use crate::shell::assistant::aged::Age;
 use crate::shell::assistant::ask::{Asking, Face, Phase, Ran, Session};
 use crate::shell::assistant::changed::Open;
 use crate::shell::assistant::own::slow;
 use crate::shell::assistant::steps::strip;
 use crate::shell::assistant::{Assistant, AssistantEvent, Turn};
 use crate::shell::questions::closer::{Take, offers_menu};
+use crate::shell::questions::list::chart_icon;
 use crate::shell::run_bar::save_button;
 use crate::sideways::across;
 use crate::theme::Palette;
@@ -155,8 +158,8 @@ pub(in crate::shell::assistant) fn unix(at: SystemTime) -> u64 {
         .map_or(0, |since| since.as_secs())
 }
 
-/// Under an answer from another day, whose rows aren't kept: when they were
-/// read, and the way to read them now.
+/// Under an answer from another day, whose rows were too many to keep:
+/// when they were read, and the way to read them now.
 fn kept_foot(
     this: &WeakEntity<Assistant>,
     assistant: &Assistant,
@@ -193,7 +196,7 @@ fn waiting_foot(
     session: Option<&Session>,
     palette: &Palette,
 ) -> Div {
-    let running = asking.phase == Phase::Running;
+    let running = matches!(asking.phase, Phase::Running | Phase::Again);
     let (run, open, not) = (
         WeakEntity::clone(this),
         WeakEntity::clone(this),
@@ -385,12 +388,15 @@ pub(in crate::shell::assistant) fn card_name(turns: &[Turn], index: usize) -> St
 }
 
 /// An answer's mark: how its rows are drawn, or a query's.
-pub(in crate::shell::assistant) const fn mark_of(ran: Option<&Ran>) -> Icon {
+pub(in crate::shell::assistant) fn mark_of(ran: Option<&Ran>) -> Icon {
     match ran {
         None => Icon::Code,
+        Some(Ran {
+            drawn: Some(drawn), ..
+        }) => chart_icon(drawn.chart()),
         Some(ran) => match ran.shape {
-            Shape::Rows => Icon::Table,
-            Shape::Figures(_) | Shape::Bars { .. } | Shape::Series { .. } => Icon::Bars,
+            Shape::Figures(_) => Icon::Hash,
+            Shape::Rows | Shape::Bars { .. } | Shape::Series { .. } => Icon::Table,
         },
     }
 }
@@ -400,7 +406,7 @@ pub(in crate::shell::assistant) const fn mark_of(ran: Option<&Ran>) -> Icon {
 /// into a slow one here.
 pub(super) fn answer(
     this: &WeakEntity<Assistant>,
-    (index, name): (usize, String),
+    (index, name, age): (usize, String, Option<Div>),
     (asking, ran): (&Asking, &Ran),
     (dialect, about, looks, made_for): (
         sequelizer_sql::Dialect,
@@ -412,11 +418,17 @@ pub(super) fn answer(
 ) -> Div {
     let (faces, shown) = asking.faces(ran);
     // Changed on the card, the next rows are on their way.
-    let awaited = asking.phase == Phase::Running;
+    let awaited = matches!(asking.phase, Phase::Running | Phase::Again);
+    // The older they are, the paler: what was true then, not what is now.
+    let strength = asking.age(SystemTime::now()).strength();
     let inset = || div().px(px(S4)).pb(px(S3));
     let body = match shown {
-        Face::Chart => inset().children(drawing(this, index, (asking, ran), palette)),
-        Face::Rows => div().child(charts::first_rows(
+        Face::Chart => {
+            inset()
+                .opacity(strength)
+                .children(drawing(this, index, (asking, ran), palette))
+        }
+        Face::Rows => div().opacity(strength).child(charts::first_rows(
             &format!("ask-rows-{index}"),
             &ran.listed,
             ROWS,
@@ -448,6 +460,12 @@ pub(super) fn answer(
     card(palette)
         .child(
             head(mark_of(Some(ran)), name, palette)
+                .children(age)
+                .children(
+                    (shown == Face::Chart)
+                        .then(|| chart_button(this, index, (asking, ran), palette))
+                        .flatten(),
+                )
                 .child(copy_button(this, index, shown, palette))
                 .child(face_switch(this, index, (faces, shown), palette)),
         )
@@ -511,7 +529,7 @@ fn drawing(
     palette: &Palette,
 ) -> Option<AnyElement> {
     let id = format!("ask-drawn-{index}");
-    if let Shape::Figures(shown) = &ran.shape {
+    if let (Shape::Figures(shown), None) = (&ran.shape, &ran.drawn) {
         let press = press(this, index);
         return Some(figures(&id, shown, (ran, &press), palette).into_any_element());
     }
@@ -584,7 +602,7 @@ fn changed_line(
 ) -> Option<Div> {
     let said = format!("You changed it: {}", asking.changes()?);
     let undo = WeakEntity::clone(this);
-    let reading = asking.phase == Phase::Running;
+    let reading = asking.phase != Phase::Done;
     let line = div().px(px(S4)).pb(px(S2)).flex().items_center();
     let words = div().min_w_0().truncate().child(said);
     let back = Button::new(("ask-undo", index), "Undo")
@@ -605,6 +623,46 @@ fn changed_line(
             .child(words)
             .child(back),
     )
+}
+
+/// Which chart it is; pressed, the others that can draw these rows. Its
+/// mark alone where the head has to say how old they are.
+fn chart_button(
+    this: &WeakEntity<Assistant>,
+    index: usize,
+    (asking, ran): (&Asking, &Ran),
+    palette: &Palette,
+) -> Option<impl IntoElement + use<>> {
+    let charts = ran.charts(asking.look.as_ref());
+    let now = ran
+        .drawn
+        .as_ref()
+        .map_or(Chart::Figure, |drawn| drawn.chart());
+    charts.iter().any(|chart| *chart != now).then(|| {
+        let this = WeakEntity::clone(this);
+        let id = ("ask-charts", index);
+        let button = if asking.age(SystemTime::now()) == Age::Old {
+            icon_button(id, chart_icon(now), palette.muted, palette)
+        } else {
+            Button::new(id, now.name())
+                .icon(chart_icon(now))
+                .kind(Kind::Quiet)
+                .small()
+                .menu()
+                .disabled(asking.phase != Phase::Done)
+                .render(palette)
+        };
+        button
+            .debug_selector(move || format!("ask-charts-{index}"))
+            .tooltip(tip("Draw it another way", None))
+            .on_click(move |event, _, cx| {
+                this.update(cx, |assistant, cx| {
+                    assistant.offer_charts(index, event.position(), cx);
+                })
+                // The window closed meanwhile.
+                .ok();
+            })
+    })
 }
 
 /// Copies what the card shows.
@@ -789,7 +847,12 @@ fn took_said(
             .child(gauged(said, palette.ok));
     }
     if !looks || !ran.slow() || shown == Face::Rows {
-        return beside(held(ran, shown), palette.muted);
+        let said = if asking.moved_on && shown != Face::Rows {
+            format!("Changed since the words above · {}", took(ran.ms))
+        } else {
+            held(ran, shown)
+        };
+        return beside(said, palette.muted);
     }
     let look = WeakEntity::clone(this);
     let hover = palette.hover_side;

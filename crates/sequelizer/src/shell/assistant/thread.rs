@@ -1,6 +1,6 @@
 //! The assistant's threads on disk: each finished turn is kept in
-//! Sequelizer's own file (its question, the steps the AI took and its
-//! answer, never the rows it saw), so a thread can be read again, from
+//! Sequelizer's own file (its question, the steps the AI took, its answer
+//! and the rows on its card), so a thread can be read again, from
 //! Converse's list or the assistant's earlier ones, and continued.
 
 use std::future::Future;

@@ -14,7 +14,7 @@ pub(super) mod view;
 
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use gpui::{AppContext as _, AsyncApp, Context, Entity, Subscription, WeakEntity};
 use sequelizer_ai::{Gateway, Spend, Tool};
@@ -52,6 +52,8 @@ pub(super) enum Phase {
     /// Written and checked: waiting for Run.
     Ready,
     Running,
+    /// The rows on its card are read again, as the person.
+    Again,
     /// The rows are in; the model says what they answer.
     Summing,
     Done,
@@ -154,6 +156,7 @@ impl Ran {
         let (columns, rows) = (&listed.columns, &listed.rows);
         let shape = ask::shape::shape(columns, rows);
         let chart = Rows::new(columns, rows).pick();
+        // A few figures are said large, each, as no chart of ours does.
         let few = matches!(shape, ask::shape::Shape::Figures(_));
         let drawn = (!few && chart != Chart::Table && !rows.is_empty())
             .then(|| Rc::new(Drawn::of(&listed, &Look::of(chart), None)));
@@ -181,17 +184,37 @@ impl Ran {
         }
     }
 
-    /// These rows as a pivot table, where they can be one.
-    fn turned(self) -> Self {
+    /// These rows as `look` has them, where one was asked for and they
+    /// suit it; else as they are drawn by themselves.
+    pub(super) fn drawn_as(self, look: Option<&Look>) -> Self {
         let rows = Rows::new(&self.listed.columns, &self.listed.rows);
-        if !rows.fits(Chart::Pivot) {
+        let Some(look) = look.filter(|look| rows.fits(look.chart)) else {
             return self;
+        };
+        let few = matches!(self.shape, ask::shape::Shape::Figures(_));
+        let drawn = match look.chart {
+            Chart::Figure if few => None,
+            Chart::Table => None,
+            _ => Some(Rc::new(Drawn::of(&self.listed, look, None))),
+        };
+        Self { drawn, ..self }
+    }
+
+    /// The charts that can draw these rows, the likeliest first.
+    pub(super) fn charts(&self, asked: Option<&Look>) -> Vec<Chart> {
+        let rows = Rows::new(&self.listed.columns, &self.listed.rows);
+        let goal = asked.is_some_and(|look| look.chart == Chart::Goal);
+        let rest = Chart::ALL.into_iter().filter(|chart| rows.fits(*chart));
+        let first = self.listed.likely(rows.pick());
+        let mut charts: Vec<Chart> = Vec::with_capacity(Chart::ALL.len());
+        for chart in first.chain(rest) {
+            // The rows are a face of their own; a goal needs its figure.
+            let drawn = chart != Chart::Table && (chart != Chart::Goal || goal);
+            if drawn && !charts.contains(&chart) {
+                charts.push(chart);
+            }
         }
-        let drawn = Drawn::of(&self.listed, &Look::of(Chart::Pivot), None);
-        Self {
-            drawn: Some(Rc::new(drawn)),
-            ..self
-        }
+        charts
     }
 
     pub(super) const fn slow(&self) -> bool {
@@ -289,6 +312,12 @@ pub(super) struct Asking {
     pub(super) title: Option<Box<str>>,
     /// When its rows were read, in a conversation opened later.
     pub(super) read_at: Option<SystemTime>,
+    /// The chart asked for, by the person or the model that wrote the
+    /// query; `None` leaves it to the rows.
+    pub(super) look: Option<Look>,
+    /// Its rows were read again since its words were written, and say
+    /// something else.
+    pub(super) moved_on: bool,
     /// What was changed on its card, first to last.
     pub(super) turned: Vec<super::changed::Turned>,
     /// How long it took before its query was written another way.
@@ -397,6 +426,8 @@ impl Asking {
             name: None,
             title: None,
             read_at: None,
+            look: None,
+            moved_on: false,
             turned: Vec::new(),
             was_ms: None,
             summary: String::new(),
@@ -425,24 +456,13 @@ impl Asking {
         }
     }
 
-    /// "Worked for 4 s · 5 steps": its own time, without the person's.
+    /// "Worked for 4 s": its own time, without the person's.
     pub(super) fn worked(&self) -> String {
-        let ms = self.trail.iter().map(|step| step.ms).sum::<u64>();
-        let steps = u64::try_from(self.trail.len()).unwrap_or(u64::MAX);
-        let steps = crate::units::count(steps, "step", "steps");
-        let cost = super::thinking::took(0, self.spend());
-        let cost = if cost.is_empty() {
-            cost
-        } else {
-            format!(" · {cost}")
-        };
-        match (ms + 500) / 1_000 {
-            0 => format!("{steps}{cost}"),
-            secs => format!(
-                "Worked for {} · {steps}{cost}",
-                crate::units::secs_said(secs)
-            ),
-        }
+        super::steps::worked_for((self.worked_ms() + 500) / 1_000, self.trail.len())
+    }
+
+    fn worked_ms(&self) -> u64 {
+        self.trail.iter().map(|step| step.ms).sum()
     }
 
     /// Part `part` is as the person settled it.
@@ -1016,6 +1036,11 @@ impl Assistant {
             let state = doing(&this, &session, cx).await;
             flow::finish(&this, state, cx);
         }));
+        // On from the steps before, without the person's own time.
+        let before = Duration::from_millis(self.asking_mut().map_or(0, |a| a.worked_ms()));
+        let now = Instant::now();
+        let since = now.checked_sub(before).unwrap_or(now);
+        self.started = Some((since, Self::tick(cx)));
         cx.notify();
     }
 
@@ -1145,14 +1170,17 @@ impl Assistant {
     }
 
     /// The answer of the turn with this id, to keep as a question: its
-    /// query, its name, and how its rows are best drawn.
-    pub(in crate::shell) fn to_keep(&self, id: u64) -> Option<(&str, String, Chart)> {
+    /// query, its name, and how its rows are drawn.
+    pub(in crate::shell) fn to_keep(&self, id: u64) -> Option<(&str, String, Look)> {
         let (at, turn) = self.turns.iter().enumerate().find(|(_, t)| t.id == id)?;
         let asking = turn.ask.as_ref()?;
         let ran = asking.ran.as_ref()?;
         let name = view::card_name(&self.turns, at);
-        let chart = Rows::new(&ran.listed.columns, &ran.listed.rows).pick();
-        Some((asking.sql.as_deref()?, name, chart))
+        let rows = Rows::new(&ran.listed.columns, &ran.listed.rows);
+        // The question's own copy.
+        let asked = asking.look.clone().filter(|look| rows.fits(look.chart));
+        let look = asked.unwrap_or_else(|| Look::of(rows.pick()));
+        Some((asking.sql.as_deref()?, name, look))
     }
 
     /// The question the answer of the turn with this id was kept as.
@@ -1242,6 +1270,24 @@ impl Assistant {
             asking.face = Some(face);
             cx.notify();
         }
+    }
+
+    /// Draws the answer at `index` as `chart` from here on, kept so.
+    pub(in crate::shell) fn draw_as(&mut self, index: usize, chart: Chart, cx: &mut Context<Self>) {
+        let Some(asking) = self.turns.get_mut(index).and_then(|t| t.ask.as_mut()) else {
+            return;
+        };
+        let line = asking.look.take().and_then(|look| look.line);
+        let look = Look {
+            line,
+            ..Look::of(chart)
+        };
+        asking.ran = asking.ran.take().map(|ran| ran.drawn_as(Some(&look)));
+        asking.look = Some(look);
+        asking.face = None;
+        asking.whole = None;
+        self.keep_again(index, cx);
+        cx.notify();
     }
 
     /// Shows all of what a turn's card cuts short on `face`, a long query
@@ -1382,7 +1428,12 @@ pub(super) const fn waiting(phase: Phase) -> Option<&'static str> {
         Phase::Checking => Some("Checking it…"),
         Phase::Running => Some("Running…"),
         Phase::Summing => Some("Reading the rows…"),
-        Phase::Choosing | Phase::Missing | Phase::Ready | Phase::Done | Phase::Failed => None,
+        Phase::Again
+        | Phase::Choosing
+        | Phase::Missing
+        | Phase::Ready
+        | Phase::Done
+        | Phase::Failed => None,
     }
 }
 

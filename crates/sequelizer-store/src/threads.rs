@@ -1,13 +1,14 @@
 //! The assistant's threads: each question, what the AI did on the way
 //! (the catalog looks and statements, not the rows it saw) and its answer,
-//! kept so a thread can be read again and continued. Only on this Mac,
-//! in Sequelizer's own file, like history.
+//! with the rows on its card, kept so a thread can be read again and
+//! continued. Only on this Mac, in Sequelizer's own file, like history.
 
 use std::time::SystemTime;
 
 use rusqlite::{OptionalExtension as _, Row, Transaction, params};
 
-use crate::{Error, Result, Scope, Store, seconds, stored, time};
+pub use crate::rows_kept::ThreadRows;
+use crate::{Error, Result, Scope, Store, rows_kept, seconds, stored, time};
 
 /// A step the AI took on its way to an answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,7 +95,7 @@ impl Whose {
 }
 
 /// The query of an answer, its values filled in, to read it again. Kept on
-/// this Mac and never told to a model; its rows aren't kept at all.
+/// this Mac and never told to a model, and nor are its rows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThreadQuery {
     pub sql: Box<str>,
@@ -103,6 +104,10 @@ pub struct ThreadQuery {
     pub whose: Whose,
     /// When its rows were read; `None` for one that never ran.
     pub read_at: Option<SystemTime>,
+    /// The chart its rows are drawn as, by its key, where one was asked for.
+    pub chart: Option<Box<str>>,
+    /// Its rows as they were read; `None` where there were too many to keep.
+    pub rows: Option<ThreadRows>,
 }
 
 /// What a question was about, beside the tables it names.
@@ -173,8 +178,8 @@ impl Store {
         let tx = self.db.transaction()?;
         tx.prepare(
             "INSERT INTO thread_turn (thread, question, answer, model, input_tokens, output_tokens, cost_usd,
-                                      sql, name, whose, read_at, aside)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                                      sql, name, whose, read_at, aside, chart)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         )?
         .execute(params![
             thread,
@@ -189,10 +194,12 @@ impl Store {
             turn.query.as_ref().map(|query| query.whose.key()),
             read_at(turn),
             turn.aside,
+            chart(turn),
         ])?;
         let id = tx.last_insert_rowid();
         add_steps(&tx, id, turn)?;
         add_about(&tx, id, turn)?;
+        rows_kept::put(&tx, id, rows(turn))?;
         tx.commit()?;
         Ok(id)
     }
@@ -206,7 +213,8 @@ impl Store {
             .prepare(
                 "UPDATE thread_turn SET question = ?2, answer = ?3, model = ?4,
                  input_tokens = ?5, output_tokens = ?6, cost_usd = ?7,
-                 sql = ?8, name = ?9, whose = ?10, read_at = ?11, aside = ?12 WHERE id = ?1",
+                 sql = ?8, name = ?9, whose = ?10, read_at = ?11, aside = ?12,
+                 chart = ?13 WHERE id = ?1",
             )?
             .execute(params![
                 id,
@@ -221,6 +229,7 @@ impl Store {
                 turn.query.as_ref().map(|query| query.whose.key()),
                 read_at(turn),
                 turn.aside,
+                chart(turn),
             ])?;
         if changed == 0 {
             return Ok(false);
@@ -231,6 +240,7 @@ impl Store {
             .execute(params![id])?;
         add_steps(&tx, id, turn)?;
         add_about(&tx, id, turn)?;
+        rows_kept::put(&tx, id, rows(turn))?;
         tx.commit()?;
         Ok(true)
     }
@@ -314,7 +324,7 @@ impl Store {
     pub fn thread_rows(&self, thread: i64) -> Result<Vec<(i64, ThreadTurn)>> {
         let mut turns = self.db.prepare(
             "SELECT id, question, answer, model, input_tokens, output_tokens, cost_usd,
-                    sql, name, whose, read_at, aside
+                    sql, name, whose, read_at, aside, chart
              FROM thread_turn WHERE thread = ?1 ORDER BY id",
         )?;
         let mut abouts = self.db.prepare(
@@ -333,6 +343,8 @@ impl Store {
                         name: r.get::<_, Option<String>>(8)?.unwrap_or_default().into(),
                         whose: Whose::Written,
                         read_at: r.get::<_, Option<i64>>(10)?.map(time),
+                        chart: r.get::<_, Option<String>>(12)?.map(Into::into),
+                        rows: None,
                     },
                     r.get::<_, Option<String>>(9)?,
                 )),
@@ -366,7 +378,12 @@ impl Store {
                     let whose = whose
                         .as_deref()
                         .map_or(Ok(Whose::Written), Whose::from_key)?;
-                    Ok::<_, Error>(ThreadQuery { whose, ..query })
+                    let rows = rows_kept::of(&self.db, id)?;
+                    Ok::<_, Error>(ThreadQuery {
+                        whose,
+                        rows,
+                        ..query
+                    })
                 })
                 .transpose()?;
             let about = abouts.query_row([id], about_of).optional()?;
@@ -433,6 +450,14 @@ impl Store {
             .execute([thread])?;
         Ok(changed > 0)
     }
+}
+
+fn chart(turn: &ThreadTurn) -> Option<&str> {
+    turn.query.as_ref()?.chart.as_deref()
+}
+
+fn rows(turn: &ThreadTurn) -> Option<&ThreadRows> {
+    turn.query.as_ref()?.rows.as_ref()
 }
 
 fn read_at(turn: &ThreadTurn) -> Option<i64> {

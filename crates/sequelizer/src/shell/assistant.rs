@@ -15,6 +15,7 @@
 
 pub mod about;
 mod again;
+mod aged;
 mod aside;
 pub(super) mod ask;
 mod changed;
@@ -467,6 +468,13 @@ impl Turn {
         self.streaming.get(..self.shown).unwrap_or(&self.streaming)
     }
 
+    /// Whether a line over its answer says what it does, or took: a turn
+    /// read in phases and a description say their own.
+    fn says_steps(&self) -> bool {
+        let working = matches!(self.state, State::Working(_));
+        self.ask.is_none() && self.described.is_none() && (working || !self.trace.is_empty())
+    }
+
     /// A step ended with `text`: its thinking and cost join the steps, its
     /// words the answer.
     fn end_step(&mut self, text: &str, last: bool, (started, spend): (Instant, Spend)) {
@@ -857,6 +865,12 @@ impl Assistant {
         }
     }
 
+    /// Whether the time an answer takes is being counted, for tests.
+    #[cfg(all(test, feature = "server-tests"))]
+    pub(super) const fn is_timed(&self) -> bool {
+        self.started.is_some()
+    }
+
     /// What is typed in the question box, for tests.
     #[cfg(all(test, feature = "server-tests"))]
     pub(super) fn composed(&self, cx: &gpui::App) -> String {
@@ -944,6 +958,7 @@ impl Assistant {
             return;
         }
         if self.asking_task.take().is_some() {
+            self.started = None;
             if let Some(asking) = self.asking_mut() {
                 asking.phase = ask::Phase::Failed;
                 asking.why = Some("Stopped.".into());
@@ -1047,6 +1062,7 @@ impl Assistant {
             self.stop(cx);
         }
         self.asking_task = None;
+        self.started = None;
         self.session = None;
         self.meaning = None;
         self.editing = None;

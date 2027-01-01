@@ -9,7 +9,7 @@ use gpui::{AsyncApp, WeakEntity};
 use sequelizer_ai::{Conversation, Gateway, Spend, Stepped, Tool, Trouble};
 use sequelizer_context::ask;
 use sequelizer_engine::AiAccess;
-use sequelizer_engine::chart::Rows;
+use sequelizer_engine::chart::{Chart, Look, Rows};
 use sequelizer_engine::plan::Explain;
 use sequelizer_engine::result::Limits;
 use sequelizer_sql::behind::{Behind, Made};
@@ -497,11 +497,6 @@ pub(super) fn made(
 }
 
 fn landed(this: &WeakEntity<Assistant>, session: &Session, ran: Ran, cx: &mut AsyncApp) {
-    let ran = if ask::asks_pivot(&session.question) {
-        ran.turned()
-    } else {
-        ran
-    };
     let said = match ran.sent {
         0 => format!("Read {}", session.on),
         sent => format!(
@@ -518,7 +513,11 @@ fn landed(this: &WeakEntity<Assistant>, session: &Session, ran: Ran, cx: &mut As
         if let Some(asking) = assistant.asking_mut() {
             asking.marked = marked;
             asking.trail.push(Step::done(said, ran.ms));
-            asking.ran = Some(ran);
+            if ask::asks_pivot(&session.question) {
+                asking.look = Some(Look::of(Chart::Pivot));
+            }
+            asking.ran = Some(ran.drawn_as(asking.look.as_ref()));
+            asking.moved_on = false;
             asking.read_at = Some(SystemTime::now());
         }
         assistant.look_for_waits(cx);
@@ -743,6 +742,7 @@ fn near(session: &Session, sql: &str) -> String {
 pub(super) fn finish(this: &WeakEntity<Assistant>, state: State, cx: &mut AsyncApp) {
     this.update(cx, |assistant, cx| {
         assistant.asking_task = None;
+        assistant.started = None;
         assistant.update_turn(cx, |turn| turn.state = state);
         assistant.note_differs(cx);
         assistant.run_unasked(cx);

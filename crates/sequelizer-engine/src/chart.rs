@@ -107,7 +107,7 @@ impl Chart {
             Self::Figure | Self::Goal => "Needs a number",
             Self::Table => "",
             Self::Pivot => "Needs two things to cross, each pair once, and a number",
-            Self::Stacked => "Needs a date, a number, and what it is made of",
+            Self::Stacked => "Needs a date or a name, a number, and what it is made of",
             Self::Bars => "Needs a name and a number",
             Self::Share => "Needs a few names and a number, none below zero",
             Self::Heatmap => "Needs two things to cross, and a number",
@@ -402,10 +402,13 @@ impl<'a, R: AsRef<[Option<Box<str>>]>> Rows<'a, R> {
             }
             Chart::Stacked => {
                 (2..=POINTS * PARTS).contains(&count)
-                    && !times.is_empty()
                     && positive()
-                    && (words.len() == 1 && numbers.len() == 1
-                        || words.is_empty() && numbers.len() >= 2)
+                    && if times.is_empty() {
+                        self.parts_of_names().is_some()
+                    } else {
+                        words.len() == 1 && numbers.len() == 1
+                            || words.is_empty() && numbers.len() >= 2
+                    }
             }
             Chart::Bars => {
                 (2..=BARS).contains(&count)
@@ -464,7 +467,9 @@ impl<'a, R: AsRef<[Option<Box<str>>]>> Rows<'a, R> {
         .into_iter()
         .find(|chart| match chart {
             // Several measures side by side aren't parts of one total.
-            Chart::Stacked => numbers == 1 && self.fits(Chart::Stacked),
+            Chart::Stacked => {
+                numbers == 1 && self.fits(Chart::Stacked) && (self.has_time() || self.is_mix())
+            }
             // Several figures of two things crossed are read side by side.
             Chart::Pivot => numbers > 1 && self.fits(Chart::Pivot) && self.is_dense(),
             // Months of several years, each bar called only "Jan".
@@ -511,6 +516,7 @@ impl<'a, R: AsRef<[Option<Box<str>>]>> Rows<'a, R> {
             Chart::Figure | Chart::Goal => self.figure().unwrap_or(Plot::Table),
             Chart::Heatmap => self.crossed().unwrap_or(Plot::Table),
             Chart::Scatter => self.pairs().unwrap_or(Plot::Table),
+            Chart::Stacked if !self.has_time() => self.by_parts().unwrap_or(Plot::Table),
             Chart::Columns | Chart::Line | Chart::Area | Chart::Stacked => self.over_time(),
             Chart::Bars | Chart::Share | Chart::Funnel => self.by_name(chart),
         }
@@ -523,21 +529,25 @@ impl<'a, R: AsRef<[Option<Box<str>>]>> Rows<'a, R> {
     /// a name.
     #[must_use]
     pub fn held(&self, plot: &Plot, mark: usize, part: Option<usize>) -> Option<Held> {
+        if let (Plot::Along { marks, series }, [], Some((name, part_at, _))) =
+            (plot, &*self.of(Holds::Time), self.parts_of_names())
+            && series.len() > 1
+        {
+            let mark = (name, Some(marks.get(mark)?.clone())); // kept past the chart
+            let Some(part) = part else {
+                return self
+                    .named(mark.0, mark.1.as_deref()?)
+                    .map(|held| vec![held]);
+            };
+            let part = self.named(part_at, &series.get(part)?.name)?;
+            return Some(vec![self.named(mark.0, mark.1.as_deref()?)?, part]);
+        }
         let (times, words) = (self.of(Holds::Time), self.naming());
         if times.len() > 1 || words.len() > 1 {
             return None;
         }
         let (time, word) = (times.first().copied(), words.first().copied());
-        let named = |at: usize, name: &str| {
-            if self.values(at).any(|value| value == name) {
-                return Some((at, Some(name.into())));
-            }
-            if name == BLANK {
-                let blank = self.values(at).find(|value| value.trim().is_empty())?;
-                return Some((at, Some(Box::from(blank))));
-            }
-            (name == EMPTY).then_some((at, None))
-        };
+        let named = |at: usize, name: &str| self.named(at, name);
         match plot {
             Plot::Along { marks, series } => {
                 let mark = marks.get(mark)?;
@@ -573,6 +583,106 @@ impl<'a, R: AsRef<[Option<Box<str>>]>> Rows<'a, R> {
             // Its cells are the rows' own, pressed as such.
             Plot::Table | Plot::Turned => None,
         }
+    }
+
+    /// The value column `at` has where a mark is called `name`.
+    fn named(&self, at: usize, name: &str) -> Option<(usize, Option<Box<str>>)> {
+        if self.values(at).any(|value| value == name) {
+            return Some((at, Some(name.into())));
+        }
+        if name == BLANK {
+            let blank = self.values(at).find(|value| value.trim().is_empty())?;
+            return Some((at, Some(Box::from(blank))));
+        }
+        (name == EMPTY).then_some((at, None))
+    }
+
+    fn has_time(&self) -> bool {
+        !self.of(Holds::Time).is_empty()
+    }
+
+    /// A figure of names, each told apart into parts: the column of the
+    /// names, of the parts, and of the figure. Each pair comes once, and
+    /// the figures can be stood on one another.
+    fn parts_of_names(&self) -> Option<(usize, usize, usize)> {
+        let (words, numbers) = (self.of(Holds::Words), self.of(Holds::Number));
+        let (&[name, part], &[value]) = (&*words, &*numbers) else {
+            return None;
+        };
+        let mut pairs: Vec<_> = (0..self.rows.len())
+            .map(|row| (self.cell(row, name), self.cell(row, part)))
+            .collect();
+        pairs.sort_unstable();
+        let once = pairs.is_sorted_by(|one, next| one < next);
+        let (names, parts) = (self.called_of(name), self.called_of(part));
+        (once && (2..=BARS).contains(&names.len()) && (2..self.rows.len()).contains(&parts.len()))
+            .then_some((name, part, value))
+    }
+
+    /// Whether names with parts read best stood on one another: few enough
+    /// of both to tell apart, and figures that add up.
+    fn is_mix(&self) -> bool {
+        self.parts_of_names().is_some_and(|(name, part, value)| {
+            self.called_of(name).len() <= STEPS
+                && self.called_of(part).len() <= PARTS + 1
+                && adds_up(&self.name(value))
+                // Hours of weekdays are read across, as a heatmap has them.
+                && [name, part]
+                    .iter()
+                    .all(|at| Part::called(&self.name(*at)).is_none())
+        })
+    }
+
+    /// What the rows of a column are called, each once, as they come.
+    fn called_of(&self, at: usize) -> Vec<Box<str>> {
+        let mut seen = std::collections::HashSet::new();
+        (0..self.rows.len())
+            .map(|row| called(self.cell(row, at)))
+            .filter(|name| seen.insert(*name))
+            .map(Box::from)
+            .collect()
+    }
+
+    /// Names, the one with the most first, each stood up of its parts.
+    fn by_parts(&self) -> Option<Plot> {
+        let (name, part, value) = self.parts_of_names()?;
+        let figure = |of: &str, part_of: &str| {
+            (0..self.rows.len())
+                .filter(|&row| {
+                    called(self.cell(row, name)) == of && called(self.cell(row, part)) == part_of
+                })
+                .filter_map(|row| self.cell(row, value).and_then(number))
+                .reduce(|a, b| a + b)
+        };
+        let parts = self.called_of(part);
+        let dated = self
+            .columns
+            .get(name)
+            .is_some_and(|name| Part::called(name).is_some());
+        let mut marks: Vec<(Box<str>, f64)> = self
+            .called_of(name)
+            .into_iter()
+            .map(|of| {
+                let all = parts.iter().filter_map(|part| figure(&of, part)).sum();
+                (of, all)
+            })
+            .collect();
+        // Parts of a date keep the order they came in.
+        if !dated {
+            marks.sort_by(|a, b| b.1.total_cmp(&a.1));
+        }
+        let marks: Vec<Box<str>> = marks.into_iter().map(|(of, _)| of).collect();
+        let series = parts
+            .iter()
+            .map(|part| Series {
+                name: part.clone(), // the chart's own
+                values: marks.iter().map(|of| figure(of, part)).collect(),
+            })
+            .collect();
+        Some(Plot::Along {
+            series: folded(series, false),
+            marks,
+        })
     }
 
     /// Whether half the places where two things cross have a row.
@@ -904,6 +1014,44 @@ impl Look {
             chart,
             ..Self::default()
         }
+    }
+
+    /// The chart and the value of its line, as a model writes them and a
+    /// conversation keeps them: `line`, `goal 500, target`.
+    #[must_use]
+    pub fn written(&self) -> String {
+        let key = self.chart.key();
+        match &self.line {
+            None => key.to_owned(),
+            Some((at, word)) if word.is_empty() => format!("{key} {at}"),
+            Some((at, word)) => format!("{key} {at}, {word}"),
+        }
+    }
+
+    /// Reads what [`Look::written`] wrote, or a chart as people call it;
+    /// `None` for none of ours.
+    #[must_use]
+    pub fn read(text: &str) -> Option<Self> {
+        let text = text.trim().to_lowercase();
+        let (word, rest) = text
+            .split_once(|c: char| !c.is_alphanumeric())
+            .unwrap_or((&text, ""));
+        let chart = Chart::of_key(word).or(match word {
+            "bar" | "ranking" => Some(Chart::Bars),
+            "column" => Some(Chart::Columns),
+            "lines" | "trend" => Some(Chart::Line),
+            "pie" | "donut" | "doughnut" => Some(Chart::Share),
+            "number" | "kpi" => Some(Chart::Figure),
+            _ => None,
+        })?;
+        let lined = matches!(
+            chart,
+            Chart::Goal | Chart::Columns | Chart::Line | Chart::Area
+        );
+        Some(Self {
+            line: lined.then(|| line_typed(rest.trim())).flatten(),
+            ..Self::of(chart)
+        })
     }
 
     /// The places of `values` that stand out.

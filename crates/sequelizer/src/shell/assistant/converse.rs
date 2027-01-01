@@ -348,28 +348,21 @@ impl ConverseView {
             "Yesterday" => "yesterday",
             other => other,
         };
-        let unread = assistant.unread();
-        let read = assistant.turns.iter().any(|turn| {
-            let asking = turn.ask.as_ref();
-            turn.earlier && asking.is_some_and(|asking| asking.ran.is_some())
-        });
-        let as_then = if read {
-            "The words are as they were then, the rows from now."
+        let unread = assistant.aged();
+        let as_then = if assistant.was_read_again() {
+            "The words are as they were then."
         } else {
-            "The answers are as they were then."
+            "The words and the charts are as they were then."
         };
-        let label = if unread == 1 {
-            "Refresh".to_owned()
-        } else {
-            format!("Refresh all {unread}")
-        };
+        let label = format!("Refresh all {unread}");
         Some(
             strip(
                 Icon::History,
                 format!("From {day}. {as_then}").into(),
                 palette,
             )
-            .when(unread > 0, |d| {
+            // The one answer has its own.
+            .when(unread > 1, |d| {
                 d.child(
                     Button::new("converse-again", label)
                         .icon(Icon::Retry)

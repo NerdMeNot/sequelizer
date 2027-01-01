@@ -20,10 +20,11 @@ pub(in crate::shell::assistant) use card::{
     asked, beside, card, card_name, foot, head, mark_of, title_of, unix,
 };
 
-use super::{Asking, Guess, Nothing, Phase, Step, Tried, taken_as};
+use super::{Asking, Guess, Nothing, Phase, Ran, Step, Tried, taken_as};
 use crate::assets::Icon;
 use crate::markdown;
-use crate::shell::assistant::steps::{At, opened, step, strip, worked};
+use crate::shell::assistant::aged::aged;
+use crate::shell::assistant::steps::{Line, line, opened, strip};
 use crate::shell::assistant::{Assistant, settle, thinking};
 use crate::theme::Palette;
 use crate::theme::size::{HAIR, ICON_SMALL, RADIUS, RADIUS_SMALL, S1, S2, S3, TIGHT};
@@ -71,7 +72,9 @@ fn sentences(asking: &Asking, palette: &Palette) -> Option<Div> {
     if !said.is_empty() {
         // Words that may yet say the query is wrong wait until that is known.
         let held = asking.working() && ask::may_be_wrong(&asking.summary);
-        return (!held).then(|| markdown::view(said, 0, palette));
+        // The rows under them say something else since.
+        let strength = if asking.moved_on { BEFORE } else { 1. };
+        return (!held).then(|| markdown::view(said, 0, palette).opacity(strength));
     }
     // Changed on the card, what was said of it before stays, faint, so the
     // card isn't moved from under the press.
@@ -99,7 +102,13 @@ pub(in crate::shell::assistant) fn asking_view(
         .flex()
         .flex_col()
         .gap(px(S3))
-        .child(steps(this, (index, asking, thought), again, palette))
+        .child(steps(
+            this,
+            (index, asking),
+            (thought, assistant.elapsed()),
+            again,
+            palette,
+        ))
         .when(newest && asking.phase == Phase::Choosing, |d| {
             d.child(enter(
                 ("ask-choose", key),
@@ -145,25 +154,8 @@ pub(in crate::shell::assistant) fn asking_view(
         ))
     })
     .children(asking.ran.as_ref().map(|ran| {
-        enter(
-            ("ask-rows", key),
-            card::answer(
-                this,
-                (index, card_name(&assistant.turns, index)),
-                (asking, ran),
-                (
-                    assistant.dialect(),
-                    assistant.about_at(index).map(|about| &about.from),
-                    assistant.can().is_none_or(|can| can.statement_stats),
-                    assistant.made_for().map(|(_, name)| name),
-                ),
-                palette,
-            )
-            .children(assistant.offered.as_ref().and_then(|open| {
-                let here = assistant.turns.get(index)?.id == open.turn;
-                here.then(|| card::offered(this, open, palette))
-            })),
-        )
+        let card = rows_card(this, assistant, index, (asking, ran), palette);
+        enter(("ask-rows", key), card)
     }))
     .children(
         asking
@@ -187,6 +179,38 @@ pub(in crate::shell::assistant) fn asking_view(
         let ways = newest && assistant.may_retry();
         stopped(this, index, (why, asking.tried.as_ref()), ways, palette)
     }))
+}
+
+/// The card of an answer's rows, and what was offered on it.
+fn rows_card(
+    this: &WeakEntity<Assistant>,
+    assistant: &Assistant,
+    index: usize,
+    (asking, ran): (&Asking, &Ran),
+    palette: &Palette,
+) -> Div {
+    let turn = assistant.turns.get(index).map(|turn| turn.id);
+    let busy = assistant.is_reading_again();
+    let age = turn.and_then(|turn| aged(this, (index, turn, asking), busy, palette));
+    card::answer(
+        this,
+        (index, card_name(&assistant.turns, index), age),
+        (asking, ran),
+        (
+            assistant.dialect(),
+            assistant.about_at(index).map(|about| &about.from),
+            assistant.can().is_none_or(|can| can.statement_stats),
+            assistant.made_for().map(|(_, name)| name),
+        ),
+        palette,
+    )
+    .children(
+        assistant
+            .offered
+            .as_ref()
+            .filter(|open| turn == Some(open.turn))
+            .map(|open| card::offered(this, open, palette)),
+    )
 }
 
 /// Why it stopped, and the ways on: asked again, in other words, or the
@@ -507,35 +531,19 @@ fn assumed(
     )
 }
 
-/// What it did: a step a line while it works, then one quiet line that
-/// opens them, with the question's versions beside it.
+/// What it did, behind one quiet line: what it does now while it works,
+/// how long it took after, pressed for the steps and what was thought.
+/// The question's versions stand beside it.
 fn steps(
     this: &WeakEntity<Assistant>,
-    (index, asking, thought): (usize, &Asking, &str),
+    (index, asking): (usize, &Asking),
+    (thought, secs): (&str, Option<u64>),
     again: Option<Div>,
     palette: &Palette,
 ) -> Div {
-    if let Some(now) = super::waiting(asking.phase) {
-        let done = asking.trail.iter().enumerate().map(|(at, done)| {
-            let id = ("ask-step", index * 100 + at);
-            step(id, At::Done, done.what.to_string(), palette).child(
-                div()
-                    .flex_none()
-                    .small()
-                    .tabular()
-                    .text_color(rgb(palette.muted))
-                    .child(thinking::took(done.ms, done.spend)),
-            )
-        });
-        return div()
-            .flex()
-            .flex_col()
-            .gap(px(TIGHT))
-            .children(done)
-            .child(step(("ask-now", index), At::Now, now, palette))
-            .children(thinking::now(thought, palette));
-    }
-    let line = |step: &Step| {
+    let now = super::waiting(asking.phase);
+    let said = now.map_or_else(|| Line::Worked(asking.worked()), |now| Line::Now(now, secs));
+    let taken = |step: &Step| {
         div()
             .flex()
             .flex_col()
@@ -562,10 +570,10 @@ fn steps(
                 .items_center()
                 .justify_between()
                 // Kept from another day, its steps aren't.
-                .child(div().when(!asking.trail.is_empty(), |d| {
-                    d.child(worked(
+                .child(div().when(now.is_some() || !asking.trail.is_empty(), |d| {
+                    d.child(line(
                         ("ask-trail", index),
-                        asking.worked(),
+                        said,
                         asking.trail_open,
                         palette,
                         move |_, _, cx| {
@@ -581,8 +589,9 @@ fn steps(
             d.child(enter(
                 ("ask-trail-open", index),
                 opened(palette)
-                    .children(asking.trail.iter().map(line))
-                    .when(!receipt.is_empty(), |d| {
+                    .children(asking.trail.iter().map(taken))
+                    .children(thinking::now(thought, palette).filter(|_| now.is_some()))
+                    .when(now.is_none() && !receipt.is_empty(), |d| {
                         d.child(format!("{receipt} in all"))
                     }),
             ))

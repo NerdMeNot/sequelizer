@@ -6,6 +6,7 @@
 //! told is the query as it is now.
 
 use std::rc::Rc;
+use std::time::SystemTime;
 
 use gpui::{ClipboardItem, Context, Entity, KeyDownEvent, Pixels, Point, SharedString, Window};
 use sequelizer_context::ask::period::Day;
@@ -53,6 +54,9 @@ struct Was {
     face: Option<Face>,
     kept: Option<(i64, Box<str>)>,
     board: Option<(i64, SharedString)>,
+    look: Option<Look>,
+    moved_on: bool,
+    read_at: Option<SystemTime>,
 }
 
 impl Asking {
@@ -71,6 +75,9 @@ impl Asking {
             face: self.face.take(),
             kept: self.kept.take(),
             board: self.board.take(),
+            look: self.look.clone(),
+            moved_on: std::mem::take(&mut self.moved_on),
+            read_at: self.read_at,
         };
         self.turned.push(Turned {
             said,
@@ -98,6 +105,9 @@ impl Asking {
             face: was.face,
             kept: was.kept.clone(),
             board: was.board.clone(),
+            look: was.look.clone(),
+            moved_on: was.moved_on,
+            read_at: was.read_at,
         });
         self.sql = was.sql;
         self.written = was.written;
@@ -109,6 +119,9 @@ impl Asking {
         self.face = was.face;
         self.kept = was.kept;
         self.board = was.board;
+        self.look = was.look;
+        self.moved_on = was.moved_on;
+        self.read_at = was.read_at;
         self.whole = None;
         self.why = None;
         self.changed = None;
@@ -154,6 +167,31 @@ impl Assistant {
                 at,
                 offers,
             });
+        cx.notify();
+    }
+
+    /// The charts the answer at `index` can be drawn as, under the button
+    /// that says which one it is.
+    pub(super) fn offer_charts(&mut self, index: usize, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let turn = self.turns.get(index);
+        let asking = turn.and_then(|turn| turn.ask.as_ref());
+        let ran = asking.and_then(|asking| Some((asking, asking.ran.as_ref()?)));
+        self.offered = ran.zip(turn).map(|((asking, ran), turn)| {
+            let charts = ran.charts(asking.look.as_ref()).into_iter();
+            let charts = charts.map(|chart| Offer {
+                said: chart.name().to_owned(),
+                does: Does::Draw(chart),
+            });
+            Open {
+                turn: turn.id,
+                at,
+                offers: Offers {
+                    title: "Show it as".to_owned(),
+                    said: None,
+                    groups: vec![charts.collect()],
+                },
+            }
+        });
         cx.notify();
     }
 
@@ -341,6 +379,10 @@ impl Assistant {
                 self.ask_why(index, *asked, cx);
                 return;
             }
+            Does::Draw(chart) => {
+                self.draw_as(index, chart, cx);
+                return;
+            }
             Does::Mark(day) => {
                 window.dispatch_action(Box::new(MarkEvent::On(day)), cx);
                 return;
@@ -513,6 +555,12 @@ impl Assistant {
         let done = asking.filter(|asking| asking.phase == Phase::Done);
         let ran = done.and_then(|asking| asking.ran.as_ref());
         ran.map_or_else(Vec::new, |ran| ran.listed.rows.clone())
+    }
+
+    /// The chart on the card of the turn at `index`.
+    pub(in crate::shell) fn drawn(&self, index: usize) -> Option<Chart> {
+        let ran = self.turns.get(index)?.ask.as_ref()?.ran.as_ref()?;
+        Some(ran.drawn.as_ref()?.chart())
     }
 
     /// What a follow-up to the turn at `index` is told of it.

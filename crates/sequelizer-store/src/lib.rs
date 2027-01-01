@@ -28,6 +28,7 @@ mod open_tabs;
 mod optimise;
 mod own_setting;
 mod questions;
+mod rows_kept;
 mod schema;
 mod shift;
 mod threads;
@@ -47,7 +48,8 @@ pub use own_setting::OwnSetting;
 pub use questions::{NewQuestion, Question, Version};
 pub use shift::Unseen;
 pub use threads::{
-    AboutFrom, StepKind, ThreadAbout, ThreadQuery, ThreadStep, ThreadSummary, ThreadTurn, Whose,
+    AboutFrom, StepKind, ThreadAbout, ThreadQuery, ThreadRows, ThreadStep, ThreadSummary,
+    ThreadTurn, Whose,
 };
 pub use uses::{Kept, KeptAs};
 

@@ -34,6 +34,7 @@ pub mod fits;
 pub mod history;
 pub mod knowledge;
 mod likeness;
+pub mod mask;
 pub mod meaning;
 pub use likeness::{Likeness, likeness};
 mod place;

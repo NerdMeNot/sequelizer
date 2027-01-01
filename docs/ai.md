@@ -61,8 +61,7 @@ In **Converse** (⌘3), ask as you would ask a colleague: "Which countries broug
 ![An answer in Converse, its query waiting to be run](../website/img/win-ask.webp)
 
 1. It says how it read the question, and marks what it guessed. Press a guess to change it.
-
-   If your data doesn’t record what you asked, it says so, and asks which table or column holds it.
+   If your data doesn't record what you asked, it says so, and asks which table or column holds it.
 2. It shows the query it wrote.
 3. The query runs, or waits for you to press **Run**, depending on what you allow.
 4. Keep the answer as a question, open it in Query, or ask a follow-up.
@@ -85,6 +84,19 @@ without asking a model. If they differ from what the words above say, the answer
 Deleting a conversation deletes its rows too.
 
 A model can be wrong. Read the query before you rely on a number that matters.
+
+### When an answer goes wrong
+
+**Help › Copy Conversation for Debugging…** puts the conversation into text you can paste into a bug report or a coding
+assistant: what you asked, each step and how long it took, the query, and what the model was sent and said. It is also in
+⌘K, and at the foot of an answer's opened steps.
+
+You see the text before you copy it, and nothing is sent anywhere. It never holds a password, a key, a host or a login.
+**Without values**, which it starts with, text in quotes, numbers and the rows are taken out. Names of tables and
+columns stay, and so do your questions and the model's words, so read it before you share it. **With values** leaves
+everything in.
+
+Copy it before you close the conversation: what the model was sent is kept only while it is open.
 
 ## How far it may go
 

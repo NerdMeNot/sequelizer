@@ -160,7 +160,10 @@ fn a_long_ranking_is_cut_and_leads_to_the_next_question(cx: &mut TestAppContext)
     let (shell, sent, cx) = converse(NAME, AiAccess::Read, cx);
     runs_reads(&shell, NAME, cx);
     asks(&shell, "Refunds by order", cx);
+    let assistant = shell.read_with(cx, |s, _| Entity::clone(&s.assistant));
     until(cx, "what to ask next", |cx| {
+        let (busy, timed) = assistant.read_with(cx, |a, _| (a.busy(), a.is_timed()));
+        assert_eq!(busy, timed, "its time is counted from first to last");
         cx.debug_bounds("ask-next-0").is_some()
     });
     let asked = sent.lock().unwrap().last().unwrap().clone();
@@ -172,7 +175,6 @@ fn a_long_ranking_is_cut_and_leads_to_the_next_question(cx: &mut TestAppContext)
     click("ask-bars-more", cx);
     assert_ne!(cx.debug_bounds("ask-bars-more").unwrap().origin.y, cut);
 
-    let assistant = shell.read_with(cx, |s, _| Entity::clone(&s.assistant));
     click("ask-next-0", cx);
     until(cx, "it is asked", |_| {
         let sent = sent.lock().unwrap();

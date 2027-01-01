@@ -8,6 +8,7 @@ use gpui::{
 
 use super::view::shimmer;
 use crate::assets::Icon;
+use crate::shell::CopyConversation;
 use crate::theme::Palette;
 use crate::theme::size::{ICON_SMALL, RADIUS_LARGE, S1, S2, S3, TIGHT};
 use crate::theme::ty::Type as _;
@@ -144,6 +145,30 @@ pub(super) fn opened(palette: &Palette) -> Div {
         .small()
         .tabular()
         .text_color(rgb(palette.muted))
+}
+
+/// Under the steps once they are all there: what they cost in all, and the
+/// way to hand them to someone who can look into them.
+pub(super) fn in_all(index: usize, receipt: &str, palette: &Palette) -> Div {
+    let strong = palette.work_text;
+    div()
+        .flex()
+        .justify_between()
+        .gap(px(S3))
+        .child(div().when(!receipt.is_empty(), |d| {
+            d.child(format!("{receipt} in all"))
+        }))
+        .child(
+            div()
+                .id(("steps-debug", index))
+                .debug_selector(move || format!("steps-debug-{index}"))
+                .cursor_pointer()
+                .hover(move |d| d.text_color(rgb(strong)))
+                .child("Copy for debugging\u{2026}")
+                .on_click(|_, window, cx| {
+                    window.dispatch_action(Box::new(CopyConversation), cx);
+                }),
+        )
 }
 
 /// One quiet line on the accent's own ground: something kept, or guessed.

@@ -10,7 +10,7 @@ use sequelizer_engine::{AiAccess, Dialect, Running};
 use sequelizer_store::Whose;
 
 use super::describe::view::{against_view, described_view, told_view};
-use super::steps::{Line, line, opened, trouble_strip};
+use super::steps::{Line, in_all, line, opened, trouble_strip};
 use super::writes::{WriteStage, rows_said};
 use super::{Assistant, AssistantEvent, Decision, Going, Rules, State, Trace, Turn};
 use crate::assets::Icon;
@@ -511,9 +511,7 @@ fn steps_view(
                 opened(palette)
                     .child(trace_view(turn, dialect, palette))
                     .children(super::thinking::now(&turn.thinking, palette).filter(|_| working))
-                    .when(!working && !receipt.is_empty(), |d| {
-                        d.child(format!("{receipt} in all"))
-                    }),
+                    .when(!working, |d| d.child(in_all(index, &receipt, palette))),
             ))
         })
 }

@@ -140,15 +140,27 @@ pub fn is_ai(action: &dyn Action) -> bool {
     action.is::<shell::EditWithAi>()
         || action.is::<shell::ShowConverse>()
         || action.is::<shell::NewConversation>()
+        || action.is::<shell::CopyConversation>()
         || action.is::<shell::EarlierQuestion>()
         || action.is::<shell::LaterQuestion>()
         || action.is::<shell::AskOnTheSide>()
         || action.is::<shell::FindInConversation>()
 }
 
+/// Whether `action` works on the tab in front though the whole window
+/// listens for it: picked over a full page, the tab is shown first.
+pub fn is_a_tabs(action: &dyn Action) -> bool {
+    let action = action.as_any();
+    action.is::<shell::EditWithAi>()
+        || action.is::<shell::SaveSql>()
+        || action.is::<shell::SaveSqlAs>()
+        || action.is::<shell::SaveToFile>()
+        || action.is::<shell::CompareTable>()
+}
+
 /// What ⌘K offers to do, by name: what makes sense from anywhere in a
-/// work window, most used first. Each acts where focus goes once the
-/// palette closes, the active tab's editor.
+/// work window, most used first. Each acts on the page the palette was
+/// opened over, or on the tab in front where it is a tab's.
 pub fn commands(can: Capabilities) -> Vec<(&'static str, Box<dyn Action>)> {
     let mut all: Vec<(&'static str, Box<dyn Action>)> = vec![
         ("Run the statement", Box::new(editor::RunStatement)),
@@ -174,6 +186,10 @@ pub fn commands(can: Capabilities) -> Vec<(&'static str, Box<dyn Action>)> {
         ),
         ("New query tab", Box::new(shell::NewTab)),
         ("New conversation", Box::new(shell::NewConversation)),
+        (
+            "Copy the conversation for debugging",
+            Box::new(shell::CopyConversation),
+        ),
         ("Back where you came from", Box::new(shell::GoBack)),
         ("Go to a table, view, column…", Box::new(shell::GoToObject)),
         ("Comment or uncomment", Box::new(editor::ToggleComment)),

@@ -2499,15 +2499,27 @@ mod server_tests {
             }]),
             ..read.source().unwrap()
         };
-        grid.update(cx, |grid, cx| grid.browse(&connection, slow, 400_000, cx));
-        grid.read_with(cx, |grid, _| {
-            assert!(grid.is_running(), "reading again");
-            assert_eq!(cell(grid, 0), Some("1".to_owned()), "the old rows stay");
+        // On a busy Mac the cancel may come after the read has ended, which
+        // says nothing of it: then from the start again.
+        let cancelled = (0..10).any(|_| {
+            grid.update(cx, |grid, cx| {
+                grid.browse(&connection, read.source().unwrap(), 400_000, cx);
+            });
+            until(&grid, cx, |grid| {
+                !grid.is_running() && cell(grid, 0).is_some()
+            });
+            let slow = slow.clone();
+            grid.update(cx, |grid, cx| grid.browse(&connection, slow, 400_000, cx));
+            grid.read_with(cx, |grid, _| {
+                assert!(grid.is_running(), "reading again");
+                assert_eq!(cell(grid, 0), Some("1".to_owned()), "the old rows stay");
+            });
+            grid.read_with(cx, |grid, cx| grid.cancel(&connection, cx));
+            until(&grid, cx, |grid| !grid.is_running());
+            let summary = grid.read_with(cx, |grid, _| grid.summary().unwrap().text);
+            summary == "Cancelled: the rows from before are shown"
         });
-        grid.read_with(cx, |grid, cx| grid.cancel(&connection, cx));
-        until(&grid, cx, |grid| !grid.is_running());
-        let summary = grid.read_with(cx, |grid, _| grid.summary().unwrap().text);
-        assert_eq!(summary, "Cancelled: the rows from before are shown");
+        assert!(cancelled, "a cancel in time is said");
         assert_eq!(
             grid.read_with(cx, |grid, _| cell(grid, 0)),
             Some("1".to_owned())

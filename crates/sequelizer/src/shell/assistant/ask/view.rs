@@ -24,7 +24,7 @@ use super::{Asking, Guess, Nothing, Phase, Ran, Step, Tried, taken_as};
 use crate::assets::Icon;
 use crate::markdown;
 use crate::shell::assistant::aged::aged;
-use crate::shell::assistant::steps::{Line, line, opened, strip};
+use crate::shell::assistant::steps::{Line, in_all, line, opened, strip};
 use crate::shell::assistant::{Assistant, settle, thinking};
 use crate::theme::Palette;
 use crate::theme::size::{HAIR, ICON_SMALL, RADIUS, RADIUS_SMALL, S1, S2, S3, TIGHT};
@@ -591,9 +591,7 @@ fn steps(
                 opened(palette)
                     .children(asking.trail.iter().map(taken))
                     .children(thinking::now(thought, palette).filter(|_| now.is_some()))
-                    .when(now.is_none() && !receipt.is_empty(), |d| {
-                        d.child(format!("{receipt} in all"))
-                    }),
+                    .when(now.is_none(), |d| d.child(in_all(index, &receipt, palette))),
             ))
         })
 }

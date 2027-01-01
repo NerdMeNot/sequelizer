@@ -13,7 +13,9 @@ use rig_core::completion::{
     CacheRetention, CompletionRequest, CompletionResponse, FinishReason, OnUnsupported,
     ToolDefinition,
 };
-use rig_core::message::{Message, ToolCall, ToolChoice, ToolName, ToolResult, ToolResultContent};
+use rig_core::message::{
+    Message, ToolCall, ToolChoice, ToolName, ToolResult, ToolResultContent, UserContent,
+};
 use rig_core::serde_json::{Map, Value, json};
 use rig_core::streaming::{Item, StreamEvent};
 
@@ -81,6 +83,13 @@ impl Call {
         self.call.function.name.as_str()
     }
 
+    /// The tool and what it is given, as text: `run_query {"sql":"…"}`.
+    #[must_use]
+    pub fn written(&self) -> String {
+        let given = rig_core::serde_json::to_string(&self.call.function.arguments);
+        format!("{} {}", self.name(), given.unwrap_or_default())
+    }
+
     /// Whether it asks for just what `other` did.
     #[must_use]
     pub fn repeats(&self, other: &Self) -> bool {
@@ -109,6 +118,14 @@ pub struct Stepped {
     /// It ran into the reply's limit: what it said stops short.
     pub cut: bool,
     pub spend: Spend,
+}
+
+/// What the model is yet to answer: what was said to it since its last
+/// reply, and what the tools it called came back with, or why one failed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Unanswered {
+    pub words: String,
+    pub found: Vec<Result<String, String>>,
 }
 
 /// How a step is sent: the system preamble, the tools offered, and the
@@ -237,6 +254,47 @@ impl Conversation {
     /// was no answer.
     pub fn remind(&mut self, words: &str) {
         self.history.push(Arc::new(Message::user(words)));
+    }
+
+    /// What the next step says to the model that it hasn't answered yet,
+    /// for the person to read: a copy, as the step takes its own along.
+    #[must_use]
+    pub fn unanswered(&self) -> Unanswered {
+        let from = self
+            .history
+            .iter()
+            .rposition(|message| matches!(&**message, Message::Assistant(_)))
+            .map_or(0, |at| at + 1);
+        let mut waiting = Unanswered::default();
+        let said = self.history.iter().skip(from);
+        for content in said.flat_map(|message| match &**message {
+            Message::User { content } => content.as_slice(),
+            _ => &[],
+        }) {
+            match content {
+                UserContent::Text(text) => {
+                    if !waiting.words.is_empty() {
+                        waiting.words.push_str("\n\n");
+                    }
+                    waiting.words.push_str(&text.text);
+                }
+                UserContent::ToolResult(result) => {
+                    let text: String = result
+                        .content
+                        .iter()
+                        .filter_map(|part| match part {
+                            ToolResultContent::Text(text) => Some(&*text.text),
+                            _ => None,
+                        })
+                        .collect();
+                    waiting
+                        .found
+                        .push(if result.is_error { Err(text) } else { Ok(text) });
+                }
+                _ => {}
+            }
+        }
+        waiting
     }
 
     /// How many messages it holds: the person's, the model's and the tools'.
@@ -412,6 +470,26 @@ mod tests {
         assert_eq!(conversation.len(), 1);
         conversation.keep_last(0);
         assert!(conversation.is_empty());
+    }
+
+    #[test]
+    fn what_the_model_is_yet_to_answer_is_told_apart() {
+        let mut conversation = Conversation::new();
+        assert_eq!(conversation.unanswered(), Unanswered::default());
+        conversation.answered("one?", "1");
+        conversation.ask("two?");
+        conversation.remind("In words.");
+        assert_eq!(conversation.unanswered().words, "two?\n\nIn words.");
+        conversation.revise_last("2");
+        assert_eq!(conversation.unanswered(), Unanswered::default());
+        conversation.answer([
+            (call("run_query", json!({})), Ok("a | b".into())),
+            (call("run_query", json!({})), Err("refused".into())),
+        ]);
+        let found = conversation.unanswered().found;
+        assert_eq!(found, [Ok("a | b".into()), Err("refused".into())]);
+        let call = call("run_query", json!({ "sql": "select 1" }));
+        assert_eq!(call.written(), r#"run_query {"sql":"select 1"}"#);
     }
 
     #[test]

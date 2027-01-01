@@ -114,6 +114,12 @@ def body(text):
             parts.append((slug(title), title))
             made.append(f'<h2 id="{slug(title)}">{inline(title)}</h2>')
             i += 1
+        elif line.startswith("### "):
+            title = line[4:]
+            made.append(f'<h3 id="{slug(title)}">{inline(title)}</h3>')
+            i += 1
+        elif line.startswith("#"):
+            sys.exit(f"{name}: no page is made of a line like this: {line}")
         elif line.startswith("!["):
             made.append(picture(line))
             i += 1

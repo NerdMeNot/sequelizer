@@ -19,7 +19,9 @@ use super::{Asking, Grounds, Looked, Phase, Ran, Session, Step, environment_of, 
 use crate::ai;
 use crate::charts::events;
 use crate::local::Local;
+use crate::shell::assistant::exchanges;
 use crate::shell::assistant::own::{CHANGES, Own, too_soon};
+use crate::shell::assistant::report::THE_ROWS;
 use crate::shell::assistant::thinking::{Words, listen};
 use crate::shell::assistant::{Asked, Assistant, State, Tables, Trace, open_reader, withheld};
 use crate::shell::questions::answer_of;
@@ -670,7 +672,7 @@ fn summary_request(
             )
         };
         format!(
-            "{before}The question: {}{read}{note}{query}\n\nThe rows:\n{}{noticed}",
+            "{before}The question: {}{read}{note}{query}{THE_ROWS}{}{noticed}",
             session.question,
             sequelizer_context::result_text(
                 &ran.listed.columns,
@@ -794,6 +796,7 @@ async fn one_step(
     .ok();
     let (heard, hearing) = tokio::sync::mpsc::unbounded_channel();
     let listening = listen(this, hearing, words, cx);
+    let asking = exchanges::Asked::new((&told.0, true), &conversation);
     let stepping = cx.update(|cx| {
         ai::step(
             cx,
@@ -807,6 +810,7 @@ async fn one_step(
     let stepped = stepping.await;
     // The sender is gone: what is left is drawn, then it ends.
     listening.await;
+    asking.answered(this, &stepped.1, cx);
     stepped
 }
 

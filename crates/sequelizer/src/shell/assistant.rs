@@ -24,11 +24,13 @@ pub mod converse;
 pub mod describe;
 pub mod draft;
 pub mod edit;
+mod exchanges;
 mod keep;
 pub mod narrow;
 mod noticed;
 mod own;
 mod quiet;
+mod report;
 pub mod reshape;
 mod settle;
 pub(super) use own::{Slow, changed_said};
@@ -629,6 +631,8 @@ pub struct Assistant {
     session: Option<ask::Session>,
     /// Writing, checking or running it.
     asking_task: Option<Task<()>>,
+    /// What the model was sent and said of late, for a report.
+    exchanges: exchanges::Exchanges,
     /// The field for what a word that matched nothing means.
     meaning: Option<ask::Meaning>,
     /// Set for one out of sight, which only writes queries.
@@ -694,6 +698,7 @@ impl Assistant {
             glimpses: Vec::new(),
             session: None,
             asking_task: None,
+            exchanges: exchanges::Exchanges::default(),
             meaning: None,
             quiet: None,
             known: None,
@@ -795,7 +800,10 @@ impl Assistant {
     /// The newest turn is answered and kept: what waited for it goes on.
     pub(super) fn ended(&mut self, cx: &mut Context<Self>) {
         self.answering = None;
-        self.started = None;
+        // Its rows may be read already, and go on being timed.
+        if self.asking_task.is_none() {
+            self.started = None;
+        }
         if let Some(quiet) = &mut self.quiet {
             quiet.ended();
             return;
@@ -1077,6 +1085,7 @@ impl Assistant {
         self.confirm = None;
         self.thread = None;
         self.turns.clear();
+        self.exchanges.clear();
         self.conversation = Some(Conversation::new());
         self.reader = None;
         cx.emit(AssistantEvent::Kept);
@@ -2310,13 +2319,14 @@ async fn send_step(
     asked: &Asked,
     gateway: &Arc<Gateway>,
     conversation: Conversation,
-    cx: &AsyncApp,
+    cx: &mut AsyncApp,
 ) -> (
     Option<Conversation>,
     Result<sequelizer_ai::Stepped, Trouble>,
 ) {
     let (heard, hearing) = tokio::sync::mpsc::unbounded_channel();
     let listening = thinking::listen(this, hearing, thinking::Words::Answer, cx);
+    let asking = exchanges::Asked::new((&asked.preamble, false), &conversation);
     let stepping = cx.update(|cx| {
         ai::step(
             cx,
@@ -2331,6 +2341,7 @@ async fn send_step(
     // The step's sender is gone: the listener ends once it has drawn what
     // is left.
     listening.await;
+    asking.answered(this, &stepped.1, cx);
     stepped
 }
 

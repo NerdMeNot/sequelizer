@@ -28,6 +28,9 @@ read whole in the grid can't be changed there: use SQL in Query.
 
 **There is no Converse.** AI is off, for the app or for this connection. Both switches are in Settings › General.
 
+**An answer in Converse is wrong or odd.** Help › Copy Conversation for Debugging… gives you its steps as text to share.
+[What is in it](ai.md#when-an-answer-goes-wrong).
+
 **It crashed.** Open it again and pick Help › Report a Problem…. The report starts with where in the code it stopped and
 the versions of the app and macOS. Nothing from your databases is in it, and you read it before you send it.
 

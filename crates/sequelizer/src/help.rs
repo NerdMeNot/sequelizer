@@ -41,15 +41,7 @@ fn noted(file: &str, line: u32) -> String {
 pub fn report(cx: &App) {
     let known = cx.background_spawn(async {
         let crash = crash_file().and_then(|path| std::fs::read_to_string(path).ok());
-        let system = std::fs::read_to_string("/System/Library/CoreServices/SystemVersion.plist");
-        (
-            system
-                .ok()
-                .as_deref()
-                .and_then(version_in)
-                .map(str::to_owned),
-            crash,
-        )
+        (system(), crash)
     });
     cx.spawn(async move |cx| {
         let (system, crash) = known.await;
@@ -58,6 +50,12 @@ pub fn report(cx: &App) {
         cx.update(|cx| cx.open_url(&url));
     })
     .detach();
+}
+
+/// The version of macOS, from its own file: never on the UI thread.
+pub fn system() -> Option<String> {
+    let plist = std::fs::read_to_string("/System/Library/CoreServices/SystemVersion.plist").ok()?;
+    version_in(&plist).map(str::to_owned)
 }
 
 fn version_in(plist: &str) -> Option<&str> {

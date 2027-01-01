@@ -39,7 +39,7 @@ mod written;
 
 pub use check::{CHECK_PROMPT, Checked, check_model};
 pub use cloud::{Account, BEDROCK, VERTEX, account_models, in_account};
-pub use conversation::{Call, Conversation, Heard, Stepped, Tool, Turn};
+pub use conversation::{Call, Conversation, Heard, Stepped, Tool, Turn, Unanswered};
 pub use credential::Credential;
 pub use error::Error;
 pub use gateway::{Answer, Ask, Gateway, Spend};

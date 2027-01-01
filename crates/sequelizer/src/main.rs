@@ -579,18 +579,29 @@ pub fn menus(open: &[Listed], ai: bool, update: gpui::SharedString) -> Vec<Menu>
             disabled: false,
             items: window_menu,
         },
-        // Named Help, so macOS adds its menu search to it.
-        Menu {
-            name: "Help".into(),
-            disabled: false,
-            items: vec![
-                MenuItem::action("Keyboard Shortcuts", ShowShortcuts),
-                MenuItem::action("Licences", ShowLicences),
-                MenuItem::separator(),
-                MenuItem::action("Report a Problem…", ReportProblem),
-            ],
-        },
+        help_menu(ai),
     ]
+}
+
+/// Named Help, so macOS adds its menu search to it.
+fn help_menu(ai: bool) -> Menu {
+    Menu {
+        name: "Help".into(),
+        disabled: false,
+        items: [
+            MenuItem::action("Keyboard Shortcuts", ShowShortcuts),
+            MenuItem::action("Licences", ShowLicences),
+            MenuItem::separator(),
+            MenuItem::action("Report a Problem…", ReportProblem),
+        ]
+        .into_iter()
+        .chain(
+            ai.then(|| {
+                MenuItem::action("Copy Conversation for Debugging…", shell::CopyConversation)
+            }),
+        )
+        .collect(),
+    }
 }
 
 fn quit(_: &Quit, cx: &mut App) {

@@ -20,6 +20,7 @@ mod connecting;
 mod conversations;
 mod dashboards;
 mod database;
+mod debugging;
 mod dev;
 mod diagram;
 mod events;
@@ -159,6 +160,8 @@ actions!(
         ShowQuery,
         ShowConverse,
         NewConversation,
+        /// The conversation as text, to hand to someone else.
+        CopyConversation,
         GoBack,
         GoForward,
         ShowQuestions,
@@ -273,6 +276,8 @@ pub struct Shell {
     window_id: gpui::WindowId,
     /// The sheet an event is marked on, while it is open.
     marking: Option<(Entity<events::EventSheet>, Subscription)>,
+    /// The conversation as text, while it is looked at to be copied.
+    debugging: debugging::Debugging,
     /// For a connection that asks for its password each time: the field
     /// it is typed in, while not connected.
     asked: Option<(Entity<crate::field::TextField>, Subscription)>,
@@ -888,6 +893,14 @@ fn engine_for_ai(connection: &Connection) -> String {
     }
 }
 
+/// `SEQUELIZER_DEV_SIDE=saved|history`: the list Query shows first.
+fn first_list() -> QueryList {
+    match crate::switches::var("SEQUELIZER_DEV_SIDE").as_deref() {
+        Ok("history") => QueryList::History,
+        _ => QueryList::Saved,
+    }
+}
+
 impl Shell {
     /// A work window on one connection, with one query tab, holding
     /// focus so window shortcuts reach it from anywhere inside.
@@ -939,11 +952,7 @@ impl Shell {
             _preview_events: preview_events,
             explorer,
             _explorer_events: explorer_events,
-            // `SEQUELIZER_DEV_SIDE=saved|history`: the list Query shows first.
-            query_list: match crate::switches::var("SEQUELIZER_DEV_SIDE").as_deref() {
-                Ok("history") => QueryList::History,
-                _ => QueryList::Saved,
-            },
+            query_list: first_list(),
             saved_sql,
             _saved_events: saved_events,
             exporting: None,
@@ -968,6 +977,7 @@ impl Shell {
             misfit: None,
             window_id: window.window_handle().window_id(),
             marking: None,
+            debugging: None,
             asked: None,
             siblings: std::rc::Rc::default(),
             places: places::Places::default(),
@@ -1265,9 +1275,7 @@ impl Shell {
                         .bg(gpui::rgba(palette.shadow))
                         .occlude()
                         .on_click(cx.listener(|shell, _, window, cx| {
-                            shell.finding = false;
-                            let active = shell.active;
-                            shell.show_tab(active, window, cx);
+                            shell.finder_gone(window, cx);
                         }))
                         // An entity handle is a cheap reference.
                         .child(self.finder.clone()),
@@ -1278,6 +1286,7 @@ impl Shell {
             .children(self.question_sheet(palette))
             .children(self.put_sheet(palette))
             .children(self.event_sheet(palette))
+            .children(self.debug_sheet(palette))
             .when_some(self.sheet.as_ref(), |d, (sheet, _)| {
                 d.child(
                     div()

@@ -4617,6 +4617,83 @@ fn the_chart_the_model_picked_is_drawn(cx: &mut TestAppContext) {
     );
 }
 
+/// A conversation is shown as text and copied, whole enough to look into,
+/// without a value or where it is from until the person says with.
+#[gpui::test]
+fn a_conversation_is_copied_for_debugging(cx: &mut TestAppContext) {
+    let (shell, _, cx) = shop_converse("sqz_window_debugging", cx);
+    let assistant = shell.read_with(cx, |s, _| Entity::clone(&s.assistant));
+    cx.dispatch_action(super::CopyConversation);
+    assert!(
+        cx.debug_bounds("debug-sheet").is_none(),
+        "nothing asked yet"
+    );
+    asks(&shell, "Each order's share of refunds", cx);
+    until(cx, "its query", |cx| cx.debug_bounds("ask-run").is_some());
+    click("ask-run", cx);
+    until(cx, "its rows", |cx| {
+        assistant.read_with(cx, |a, _| !a.busy() && !a.answered_rows(0).is_empty())
+    });
+
+    let mut copied = |with: bool| {
+        // From ⌘K, which leaves the page it was opened over where it is.
+        cx.dispatch_action(super::Commands);
+        cx.simulate_input("Copy the conversation");
+        cx.simulate_keystrokes("enter");
+        until(cx, "the sheet", |cx| {
+            cx.debug_bounds("debug-copy").is_some()
+        });
+        if with {
+            click("debug-values-1", cx);
+        }
+        click("debug-copy", cx);
+        assert!(cx.debug_bounds("debug-sheet").is_none());
+        assert!(cx.debug_bounds("ask-charts-0").is_some(), "still here");
+        cx.read_from_clipboard().unwrap().text().unwrap()
+    };
+    let without = copied(false);
+    for said in [
+        "Each order's share of refunds",
+        "PostgreSQL 1",
+        "lmstudio/none",
+        "### Request 1.1",
+        "careful data analyst",
+        "chart: share",
+        "SELECT '\u{2026}' || order_id AS name, amount FROM sales.refunds WHERE order_id < #",
+        "asked for as share",
+        "columns: name, amount",
+    ] {
+        assert!(without.contains(said), "{said} isn't in:\n{without}");
+    }
+    for hidden in ["Order 1", "1.5", "127.0.0.1", "marker-zq"] {
+        assert!(!without.contains(hidden), "{hidden} is in:\n{without}");
+    }
+    let with = copied(true);
+    assert!(with.contains("Order 1") && with.contains("order_id < 5"));
+    assert!(!with.contains("127.0.0.1"));
+}
+
+/// What ⌘K does acts on the page it was opened over; what is a tab's
+/// shows the tab, and never works on one out of sight.
+#[gpui::test]
+fn a_command_keeps_the_page_unless_it_is_a_tabs(cx: &mut TestAppContext) {
+    let (shell, _, cx) = shop_converse("sqz_window_command_page", cx);
+    for (command, stays) in [
+        ("Switch light or dark", true),
+        ("Edit the statement with the AI", false),
+        ("Save it under a new name", false),
+        ("Comment or uncomment", false),
+    ] {
+        shell.update_in(cx, Shell::open_converse);
+        cx.run_until_parked();
+        cx.dispatch_action(super::Commands);
+        cx.simulate_input(command);
+        cx.simulate_keystrokes("enter");
+        let here = shell.read_with(cx, |s, _| s.converse_shown());
+        assert_eq!(here, stays, "{command}");
+    }
+}
+
 /// SQL sent while the tables are still being read waits for them, and is
 /// then run as SQL: what it names is known only once they are.
 #[gpui::test]

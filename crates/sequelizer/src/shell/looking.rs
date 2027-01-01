@@ -114,12 +114,18 @@ impl Shell {
                 });
             }
             FinderEvent::Command(index) => {
-                let active = self.active;
-                // The command acts where focus lands: the tab's editor.
-                self.show_tab(active, window, cx);
-                if let Some(action) = finder.read(cx).command(*index) {
-                    window.dispatch_action(action.boxed_clone(), cx);
+                let Some(action) = finder.read(cx).command(*index) else {
+                    return;
+                };
+                let action = action.boxed_clone(); // dispatched once the finder is let go
+                // It acts on the page it was asked from; one that is a
+                // tab's alone goes to the tab.
+                self.finder_gone(window, cx);
+                let tabs = crate::shortcuts::is_a_tabs(&*action);
+                if tabs || !window.is_action_available(&*action, cx) {
+                    self.show_tab(self.active, window, cx);
                 }
+                window.dispatch_action(action, cx);
             }
             FinderEvent::OpenSaved(id) => {
                 let list = self.saved_sql.clone();
@@ -146,12 +152,19 @@ impl Shell {
             FinderEvent::NewQuery => {
                 self.new_tab("", window, cx);
             }
-            // The page it was opened over stays.
-            FinderEvent::Closed => match self.found_from.take() {
-                Some(focus) => focus.focus(window, cx),
-                None => self.focus_here(window, cx),
-            },
+            FinderEvent::Closed => self.finder_gone(window, cx),
         }
+    }
+
+    /// The finder is put away: the page it was opened over stays, and has
+    /// the keyboard again.
+    pub(super) fn finder_gone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finding = false;
+        match self.found_from.take() {
+            Some(focus) => focus.focus(window, cx),
+            None => self.focus_here(window, cx),
+        }
+        cx.notify();
     }
 
     /// Opens the peek on a cell of tab `number`'s results: as held, read

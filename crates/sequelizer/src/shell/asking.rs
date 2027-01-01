@@ -13,9 +13,9 @@ use super::finder::Finder;
 use super::meaning::{self, Meaning, MeaningEvent};
 use super::sections::QueryList;
 use super::{
-    AI_HINT, ASKED_BYTES, ConverseHold, EditWithAi, GoBack, GoForward, Link, MeaningHold,
-    NewConversation, ObjectTab, Shell, ShowChanged, ShowDatabase, ShowDiagram, ShowSaved, Shown,
-    dashboards, engine_for_ai, monitor, questions,
+    AI_HINT, ASKED_BYTES, ConverseHold, CopyConversation, EditWithAi, GoBack, GoForward, Link,
+    MeaningHold, NewConversation, ObjectTab, Shell, ShowChanged, ShowDatabase, ShowDiagram,
+    ShowSaved, Shown, dashboards, engine_for_ai, monitor, questions,
 };
 use crate::ai_switch;
 use crate::db::Connection;
@@ -740,6 +740,14 @@ impl Shell {
             if shell.ai_on(cx) {
                 shell.open_converse(window, cx);
                 shell.new_conversation(window, cx);
+            }
+        }))
+        .on_action(cx.listener(|shell, _: &CopyConversation, window, cx| {
+            if shell.assistant.read(cx).has_turns() {
+                shell.copy_for_debugging(window, cx);
+            } else {
+                // Nothing to copy: where one is asked, or opened from before.
+                shell.open_converse(window, cx);
             }
         }))
     }

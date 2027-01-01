@@ -8,7 +8,8 @@ server is touched.
 
     python3 scripts/eval/ask.py --store <base.db> [--runs 3] [--only 5,7]
         [--model anthropic/claude-sonnet-5-5] [--jobs 2] [--unasked]
-        [--flights <saved connection>] [--log <file>]
+        [--hard | --flights <saved connection>] [--log <file>]
+        [--most <dollars>] [--sum <file>]
         [--lake | --sqlite | --turso | --mysql | --mariadb]
         [--app <another build, to compare with>]
 
@@ -21,6 +22,15 @@ copy of the store: the audit log (what it ran) and the thread (what it
 said). The golden SQL and the app's SQL are both run on the database, and
 their rows compared by code. Each question ends steady (passed every run),
 flaky, or failing.
+
+With --hard the harder questions of hard.tsv are asked instead, of sqz_hard:
+over a hundred tables, codes, rows that don't count and old copies, made once
+from hard.sql, with the saved SQL of hard-saved.sql kept for it. Several
+golden queries may be right, and some name the charts that suit the answer: a
+wrong chart is counted apart from a wrong answer.
+
+--most stops asking once that many dollars are spent. --sum writes the totals
+as a line of JSON, to set builds beside each other.
 
 With --lake the same questions are asked of a DuckLake holding the same rows
 (target/eval/sqz_demo.ducklake, made once by sequelizer-lake's demo_lake
@@ -44,6 +54,7 @@ import os
 import re
 import shutil
 import sqlite3
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -60,6 +71,7 @@ TURSO = "http://127.0.0.1:5531"
 TURSO_NAME = "sequelizer-eval-libsql"
 LAKE_TOOL = ROOT / "target/debug/examples/demo_lake"
 DEMO = Path(__file__).with_name("demo.sql")
+HARD = Path(__file__).with_name("hard.tsv")
 DATE = re.compile(r"^(\d{4})-(\d{2})(?:-(\d{2}))?(?:[ T][0-9:.]+(?:[+-]\d{2}(?::?\d{2})?)?)?$")
 
 
@@ -70,23 +82,31 @@ def questions(only, asked=QUESTIONS):
             continue
         kind, question, *golden = line.split("\t")
         out.append({"n": len(out) + 1, "kind": kind, "question": question,
-                    "golden": golden[0] if golden else None})
+                    "golden": golden[0] if golden else None,
+                    "charts": golden[1].split(",") if len(golden) > 1 else None})
     return [q for q in out if not only or q["n"] in only]
 
 
-def ready():
-    """Makes the demo database, unless it is there."""
+def saved_sql():
+    """The team's saved SQL, each with its name."""
+    for one in HARD.with_name("hard-saved.sql").read_text().split("-- name: ")[1:]:
+        name, sql = one.split("\n", 1)
+        yield name.strip(), sql.strip().rstrip(";")
+
+
+def ready(database="sqz_demo", made_from=None):
+    """Makes the demo database, or another, unless it is there."""
     server = ["docker", "exec", "-i", "sequelizer-pg17", "psql", "-U", "postgres",
               "-X", "-q", "-v", "ON_ERROR_STOP=1"]
-    there = subprocess.run(server + ["-At", "-c", "SELECT 1 FROM pg_database WHERE datname = 'sqz_demo'"],
+    there = subprocess.run(server + ["-At", "-c", f"SELECT 1 FROM pg_database WHERE datname = '{database}'"],
                            capture_output=True, text=True, check=True)
     if there.stdout.strip():
         return
     # Filled under another name first, so one cut short is never asked of.
-    for sql in ("DROP DATABASE IF EXISTS sqz_demo_making", "CREATE DATABASE sqz_demo_making"):
+    for sql in (f"DROP DATABASE IF EXISTS {database}_making", f"CREATE DATABASE {database}_making"):
         subprocess.run(server + ["-c", sql], check=True)
-    subprocess.run(server + ["-d", "sqz_demo_making"], input=DEMO.read_text(), text=True, check=True)
-    subprocess.run(server + ["-c", "ALTER DATABASE sqz_demo_making RENAME TO sqz_demo"], check=True)
+    subprocess.run(server + ["-d", f"{database}_making"], input=(made_from or DEMO).read_text(), text=True, check=True)
+    subprocess.run(server + ["-c", f"ALTER DATABASE {database}_making RENAME TO {database}"], check=True)
 
 
 def ready_lake():
@@ -352,7 +372,12 @@ def matches(golden, actual, top):
     return True, ""
 
 
-def ask(q, base, model, timeout, app, unasked, saved, on):
+def has(db, table, column):
+    """Whether the app's store has that column: an older build's may not."""
+    return any(row[1] == column for row in db.execute(f"PRAGMA table_info({table})"))
+
+
+def ask(q, base, model, timeout, app, unasked, saved, on, database):
     """Asks one question of a fresh app; what it ran and said."""
     scratch = Path(tempfile.mkdtemp(prefix="sqz-eval-"))
     store = scratch / "store.db"
@@ -388,11 +413,17 @@ def ask(q, base, model, timeout, app, unasked, saved, on):
         saved = save_file(db, "sqlite", file, unasked)
     if on == "turso":
         saved = save_file(db, "turso", TURSO, unasked)
+    where = f"postgres@127.0.0.1:5517/{database}"
+    if database == "sqz_hard":
+        # Kept under the name a window on that address goes by.
+        db.executemany("INSERT INTO saved_sql (connection, database, name, sql, saved_at, touched) "
+                       "VALUES (?, ?, ?, ?, 0, ?)",
+                       [(where, database, name, sql, at) for at, (name, sql) in enumerate(saved_sql())])
     db.commit()
     db.close()
     env = dict(os.environ,
                SEQUELIZER_STORE=str(store), SEQUELIZER_DEV_BACKGROUND="1",
-               SEQUELIZER_DEV_PG="127.0.0.1:5517:postgres:sqz_demo:off",
+               SEQUELIZER_DEV_PG=f"127.0.0.1:5517:postgres:{database}:off",
                SEQUELIZER_DEV_PASSWORD=os.environ.get("SQZ_EVAL_PASSWORD", "sqz"),
                SEQUELIZER_DEV_ENV="staging", SEQUELIZER_DEV_AI_ACCESS="read",
                SEQUELIZER_DEV_CONVERSE="1", SEQUELIZER_DEV_ASK=q["question"],
@@ -415,7 +446,7 @@ def ask(q, base, model, timeout, app, unasked, saved, on):
         env["SEQUELIZER_DEV_AI_UNASKED"] = "1"
     started = time.time()
     proc = subprocess.Popen([str(app)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    seen = {"ran": None, "said": None, "overview": 0, "why": 0, "failed": None}
+    seen = {"ran": None, "said": None, "overview": 0, "why": 0, "failed": None, "chart": None}
     ran_at = None
     try:
         while time.time() - started < timeout:
@@ -424,11 +455,15 @@ def ask(q, base, model, timeout, app, unasked, saved, on):
             audit = db.execute("SELECT sql, outcome FROM audit WHERE id > ? AND question = ? ORDER BY id",
                                (before, turns[-1])).fetchall()
             said = db.execute("SELECT answer FROM thread_turn ORDER BY id DESC LIMIT 1").fetchone()
+            # A build from before charts were kept has nothing to say of them.
+            chart = (db.execute("SELECT chart FROM thread_turn ORDER BY id DESC LIMIT 1").fetchone()
+                     if has(db, "thread_turn", "chart") else None)
             (asked,) = db.execute("SELECT count(*) FROM thread_turn").fetchone()
             db.close()
             if asked < len(turns):
                 continue
             seen["said"] = said[0] if said else None
+            seen["chart"] = chart[0] if chart else None
             seen["overview"] = sum(1 for _, o in audit if o.endswith("for an overview the person asked for"))
             seen["why"] = sum(1 for _, o in audit if o.startswith("ok") and o.endswith("to say why it changed"))
             for sql, outcome in audit:
@@ -441,15 +476,17 @@ def ask(q, base, model, timeout, app, unasked, saved, on):
             said = seen["said"] or ""
             if ran_at and (not said.lstrip().startswith("```") or time.time() - ran_at > 20):
                 break
-            if said and not seen["ran"] and ("```sql" not in said or q["kind"] == "asks"
+            if said and not seen["ran"] and ("```sql" not in said or q["kind"] in ("asks", "says")
                                              or "couldn't" in said):
                 break
     finally:
         proc.kill()
         proc.wait()
     db = sqlite3.connect(store)
-    cost = db.execute("SELECT coalesce(sum(cost_usd), 0), coalesce(sum(tokens_in), 0) + "
-                      "coalesce(sum(tokens_out), 0) FROM ai_use").fetchone()
+    kept = has(db, "ai_use", "tokens_cached")
+    cost = db.execute("SELECT coalesce(sum(cost_usd), 0), coalesce(sum(tokens_in), 0), "
+                      f"coalesce(sum({'tokens_cached' if kept else '0'}), 0), "
+                      "coalesce(sum(tokens_out), 0), count(*) FROM ai_use").fetchone()
     db.close()
     shutil.rmtree(scratch, ignore_errors=True)
     return seen, time.time() - started, cost
@@ -477,17 +514,22 @@ def score(q, seen, database, on):
         return bool(re.search(q["golden"], said)), f"said {said[:160]!r}"
     if not ran:
         return False, seen["failed"] or f"ran nothing; said {said[:100]!r}"
-    golden, error = rows_of(q["golden"], database)
-    if error:
-        return False, f"the golden failed: {error}"
     reads = {"lake": lake_rows_of, "sqlite": sqlite_rows_of, "turso": sqlite_rows_of,
              "mysql": lambda sql: mysql_rows_of("mysql", sql),
              "mariadb": lambda sql: mysql_rows_of("mariadb", sql)}.get(on, lambda sql: rows_of(sql, database))
     actual, error = reads(ran)
     if error:
         return False, f"its query failed here: {error}"
-    ok, why = matches(golden, actual, kind == "top")
-    return ok, why
+    why = ""
+    for one in q["golden"].split(" ;; "):
+        golden, error = rows_of(one, database)
+        if error:
+            return False, f"the golden failed: {error}"
+        ok, said = matches(golden, actual, kind == "top")
+        if ok:
+            return True, ""
+        why = why or said
+    return False, why
 
 
 def main():
@@ -503,6 +545,9 @@ def main():
     parser.add_argument("--app", default=str(ROOT / "target/debug/sequelizer"))
     parser.add_argument("--flights", type=int, metavar="ID",
                         help="ask flights.tsv of the store's saved connection ID instead (its database called flights)")
+    parser.add_argument("--hard", action="store_true", help="ask hard.tsv of sqz_hard, the harder database")
+    parser.add_argument("--most", type=float, default=5.0, help="stop once this many dollars are spent")
+    parser.add_argument("--sum", help="add the totals to this file, a line of JSON")
     parser.add_argument("--lake", action="store_true",
                         help="ask questions.tsv of a DuckLake holding the demo database's rows")
     parser.add_argument("--sqlite", action="store_true",
@@ -516,13 +561,16 @@ def main():
     parser.add_argument("--log", help="write each question's query and answer to this file")
     args = parser.parse_args()
     others = [name for name in ("lake", "sqlite", "turso", "mysql", "mariadb") if getattr(args, name)]
-    if len(others) + bool(args.flights) > 1:
-        parser.error("--lake, --sqlite, --turso, --mysql, --mariadb and --flights are asked one at a time")
+    if len(others) + bool(args.flights) + args.hard > 1:
+        parser.error("--hard, --lake, --sqlite, --turso, --mysql, --mariadb and --flights are asked one at a time")
     on = others[0] if others else None
     only = {int(n) for n in args.only.split(",") if n.strip()}
-    asked = questions(only, Path(__file__).with_name("flights.tsv") if args.flights else QUESTIONS)
-    database = "flights" if args.flights else "sqz_demo"
-    if not args.flights:
+    asked = questions(only, Path(__file__).with_name("flights.tsv") if args.flights
+                      else HARD if args.hard else QUESTIONS)
+    database = "flights" if args.flights else "sqz_hard" if args.hard else "sqz_demo"
+    if args.hard:
+        ready(database, HARD.with_name("hard.sql"))
+    elif not args.flights:
         ready()
     if args.lake:
         ready_lake()
@@ -535,24 +583,40 @@ def main():
         ready_turso()
     work = [(q, run) for q in asked for run in range(args.runs)]
     results = {q["n"]: [] for q in asked}
-    spent, tokens = 0.0, 0
+    spent, told, cached, written, requests = 0.0, 0, 0, 0, 0
+    charts = {True: 0, False: 0}
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
         futures = {pool.submit(ask, q, args.store, args.model, args.timeout, args.app, args.unasked,
-                               args.flights, on): q
+                               args.flights, on, database): q
                    for q, _ in work}
         for future in concurrent.futures.as_completed(futures):
             q = futures[future]
-            seen, took, (cost, used) = future.result()
+            if future.cancelled():
+                continue
+            seen, took, (cost, tokens_in, kept, tokens_out, steps) = future.result()
             ok, why = score(q, seen, database, on)
+            drawn = ""
+            if q["charts"] and seen["ran"]:
+                suits = seen["chart"] in q["charts"]
+                charts[suits] += 1
+                drawn = "" if suits else f"  [drawn as {seen['chart']}, not {'/'.join(q['charts'])}]"
             if args.log:
                 with open(args.log, "a") as log:
                     log.write(f"## {q['n']} {'pass' if ok else 'FAIL ' + why}\n{q['question']}\n"
-                              f"{seen['ran']}\n-- {seen['said']}\n\n")
-            spent, tokens = spent + cost, tokens + used
+                              f"{took:.0f} s, {cost * 100:.2f} cents, {steps} requests, {tokens_in} in "
+                              f"({kept} cached), {tokens_out} out{drawn}\n{seen['ran']}\n-- {seen['said']}\n\n")
+            spent, told, cached = spent + cost, told + tokens_in, cached + kept
+            written, requests = written + tokens_out, requests + steps
+            if spent >= args.most:
+                for waiting in futures:
+                    waiting.cancel()
             results[q["n"]].append((ok, why, took))
             print(f"  {q['n']:>2} {'pass' if ok else 'FAIL'} {took:5.0f} s  {q['question'][:60]}"
-                  + ("" if ok else f"  — {why}"), flush=True)
+                  + ("" if ok else f"  — {why}") + drawn, flush=True)
     print()
+    asked = [q for q in asked if results[q["n"]]]
+    if not asked:
+        sys.exit("nothing was asked")
     steady = flaky = failing = 0
     for q in asked:
         passes = sum(ok for ok, _, _ in results[q["n"]])
@@ -563,7 +627,19 @@ def main():
         failing += verdict == "failing"
         print(f"{q['n']:>2} {verdict:<8} {passes}/{runs}  {q['kind']:<8} {q['question']}")
     print(f"\n{steady} steady, {flaky} flaky, {failing} failing of {len(asked)}; "
-          f"{tokens:,} tokens, ${spent:.2f}")
+          f"{told + written:,} tokens, ${spent:.2f}")
+    every = [one for q in asked for one in results[q["n"]]]
+    seconds = sorted(took for _, _, took in every)
+    total = {"asked": len(every), "right": sum(ok for ok, _, _ in every), "usd": round(spent, 4),
+             "cents_each": round(100 * spent / len(every), 3), "requests": requests, "in": told,
+             "cached_share": round(cached / max(told, 1), 3), "out": written,
+             "median_s": round(statistics.median(seconds), 1),
+             "p90_s": round(seconds[int(0.9 * (len(seconds) - 1))], 1),
+             "charts_right": charts[True], "charts_wrong": charts[False]}
+    print(", ".join(f"{name} {amount}" for name, amount in total.items()))
+    if args.sum:
+        with open(args.sum, "a") as file:
+            file.write(json.dumps({"log": args.log, "model": args.model, **total}) + "\n")
     return 0 if failing == 0 and flaky == 0 else 1
 
 

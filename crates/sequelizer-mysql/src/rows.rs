@@ -4,20 +4,17 @@
 //! result never sits here. Whatever needs the connection meanwhile ends
 //! it, and a page past what is kept then runs the query again.
 
-use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use sequelizer_context::Name;
 use sequelizer_engine::Dialect;
-use sequelizer_engine::result::{Cell, KEPT_ONCE, Origin, Page, ResultColumn, past_kept};
+use sequelizer_engine::kept::Kept;
+use sequelizer_engine::result::{KEPT_ONCE, Origin, Page, ResultColumn, past_kept};
 
 use crate::line::{Answer, Heard, Line, Lot};
 use crate::sql::{body, first_word, is_query};
 use crate::wire::{Column, garbled};
 use crate::{Error, MAIN, MySql, Result, refused};
-
-/// Text of rows already read, kept for going back.
-const KEPT_BYTES: usize = 32 * 1024 * 1024;
 
 /// How far a read goes on past what was asked, to find the end of a short
 /// result: whichever comes first.
@@ -48,8 +45,9 @@ pub struct OpenRows<'c> {
     query: Option<Box<str>>,
     /// The rest of it, waiting.
     answer: Option<Answer<'c>>,
-    kept: VecDeque<Page>,
-    kept_bytes: usize,
+    /// The newest rows, until there are enough for a piece.
+    filling: Page,
+    kept: Kept,
     /// Rows read so far, from the first.
     taken: u64,
     /// How many of them were kept, where it was too much for all.
@@ -99,7 +97,7 @@ impl MySql {
                 let mut rows = OpenRows::over(self, &self.person, (said, answer), query);
                 if is_once {
                     // It ran once, whatever it did: its rows are kept, up to `KEPT_ONCE`.
-                    rows.take(u64::MAX)?;
+                    rows.take(0, u64::MAX)?;
                 }
                 Ok(Ran::Rows(Box::new(rows)))
             }
@@ -189,11 +187,11 @@ impl<'c> OpenRows<'c> {
                 .iter()
                 .map(|column| column.clone().result(&server.database))
                 .collect(),
+            filling: Page::new(0, said.len()),
+            kept: Kept::default(),
             said,
             query,
             answer: Some(answer),
-            kept: VecDeque::new(),
-            kept_bytes: 0,
             taken: 0,
             held: None,
             len: None,
@@ -226,47 +224,36 @@ impl<'c> OpenRows<'c> {
         if let Some(held) = self.held.filter(|held| end.min(self.taken) > *held) {
             return Err(Error::Unexpected(past_kept(held)));
         }
-        if self.kept.front().map_or(self.taken, |page| page.start) > start {
+        if self.kept.start().unwrap_or(self.taken) > start {
             self.kept.clear();
-            self.kept_bytes = 0;
             self.taken = 0;
+            self.filling = Page::new(0, self.said.len());
             self.answer = None;
         }
         if self.taken < end && self.len.is_none_or(|len| self.taken < len) {
-            self.forget_before(start);
-            self.take(end)?;
+            self.take(start, end)?;
         }
-        let cells = (start..end.min(self.taken)).flat_map(|row| self.row(row));
-        Ok(Page::of_held(start, self.columns.len(), cells)?)
-    }
-
-    /// One row already read.
-    fn row(&self, row: u64) -> impl Iterator<Item = Cell<'_>> {
-        let at = self
-            .kept
-            .partition_point(|page| page.start.saturating_add(rows_in(page)) <= row);
-        let page = self.kept.get(at);
-        let within = page.and_then(|page| usize::try_from(row.checked_sub(page.start)?).ok());
-        (0..self.columns.len()).map_while(move |column| page?.cell(within?, column))
-    }
-
-    /// Lets go of what is before `start`, while there is too much.
-    fn forget_before(&mut self, start: u64) {
-        while self.kept_bytes > KEPT_BYTES
-            && self
-                .kept
-                .front()
-                .is_some_and(|page| page.start.saturating_add(rows_in(page)) <= start)
-        {
-            if let Some(page) = self.kept.pop_front() {
-                self.kept_bytes = self.kept_bytes.saturating_sub(page.weight());
-            }
-        }
+        let columns = self.columns.len();
+        let cells = (start..end.min(self.taken)).flat_map(|row| self.kept.row(row, columns));
+        Ok(Page::of_held(start, columns, cells)?)
     }
 
     /// Reads on from what is known until `end`, and past it for as long as
-    /// that is quick.
-    fn take(&mut self, end: u64) -> Result<()> {
+    /// that is quick, letting go of rows before `start` on the way.
+    fn take(&mut self, start: u64, end: u64) -> Result<()> {
+        let read = self.read_on(start, end);
+        // What came before a failure is kept as well.
+        self.settle();
+        read
+    }
+
+    /// The rows being filled in are a piece of what is kept.
+    fn settle(&mut self) {
+        let next = Page::new(self.taken, self.said.len());
+        self.kept.add(std::mem::replace(&mut self.filling, next));
+    }
+
+    fn read_on(&mut self, start: u64, end: u64) -> Result<()> {
         let started = Instant::now();
         let (mut ahead, mut skip) = (0, 0);
         loop {
@@ -308,6 +295,10 @@ impl<'c> OpenRows<'c> {
             match heard {
                 Heard::Rows(lot) => {
                     ahead = ahead.saturating_add(self.keep(&lot, &mut skip)?);
+                    // What may run only once stays, up to `KEPT_ONCE`.
+                    if self.query.is_some() {
+                        self.kept.forget_before(start);
+                    }
                     self.answer = Some(answer);
                     if self.taken >= end && ahead >= AHEAD_BYTES {
                         return Ok(());
@@ -332,25 +323,19 @@ impl<'c> OpenRows<'c> {
                 continue;
             }
             // It can't run again: read to its end all the same.
-            if self.query.is_none() && self.kept_bytes > KEPT_ONCE {
+            if self.query.is_none() && self.kept.bytes() > KEPT_ONCE {
                 self.held.get_or_insert(self.taken);
                 self.taken += 1;
                 continue;
             }
-            let has_room = |page: &Page| rows_in(page) < PIECE;
-            if !self.kept.back().is_some_and(has_room) {
-                self.kept_bytes = self
-                    .kept_bytes
-                    .saturating_add(self.kept.back().map_or(0, Page::weight));
-                self.kept.push_back(Page::new(self.taken, self.said.len()));
+            if self.filling.row_count() >= PIECE {
+                self.settle();
             }
-            let Some(page) = self.kept.back_mut() else {
-                break;
-            };
             bytes += row.0.len();
             for column in &self.said {
                 let value = row.cell().ok_or_else(garbled)?.bytes();
-                page.push(value.map(|value| column.shown(value, &mut self.spare)))?;
+                self.filling
+                    .push(value.map(|value| column.shown(value, &mut self.spare)))?;
             }
             self.taken += 1;
         }
@@ -389,8 +374,4 @@ impl<'c> OpenRows<'c> {
 /// The first column of the first row as a number, for a count.
 pub(crate) fn number(rows: &[crate::Row]) -> Option<u64> {
     rows.first()?.first()?.as_deref()?.parse().ok()
-}
-
-fn rows_in(page: &Page) -> u64 {
-    u64::try_from(page.rows()).unwrap_or(u64::MAX)
 }

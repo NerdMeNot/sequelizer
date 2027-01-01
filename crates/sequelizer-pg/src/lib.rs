@@ -424,6 +424,8 @@ pub struct Server {
     /// The last query wrote, so it was finished: only its first rows are
     /// here.
     finished: bool,
+    /// How many rows were kept of a statement that gave more than is.
+    held: Option<u64>,
     /// The person's session is inside a transaction block they began, as
     /// of their last statement: reads the app makes on its own then go in
     /// a savepoint, so their failure never aborts the person's work.
@@ -465,6 +467,7 @@ impl Server {
             dialer: opened.dialer,
             open: None,
             finished: false,
+            held: None,
             in_transaction: false,
             failed: false,
             driver: opened.driver,

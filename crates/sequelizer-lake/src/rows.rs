@@ -5,20 +5,17 @@
 //! the query runs again from its start. Every value comes as text, cut on
 //! the way to what a page keeps.
 
-use std::collections::VecDeque;
 use std::fmt::Write as _;
 
 use duckdb::arrow::array::{Array, ArrayRef, StringArray, StructArray};
 use duckdb::arrow::util::display::{ArrayFormatter, FormatOptions};
 use sequelizer_engine::filter::Family;
+use sequelizer_engine::kept::Kept;
 use sequelizer_engine::result::{CELL_LIMIT, Cell, KEPT_ONCE, Page, ResultColumn, past_kept};
 
 use crate::catalog::Row;
 use crate::sql::{body, first_word};
 use crate::{Error, Lake, Result};
-
-/// Text of rows already read, kept for going back.
-const KEPT_BYTES: usize = 32 * 1024 * 1024;
 
 /// What running a statement gave.
 #[derive(Debug)]
@@ -39,8 +36,7 @@ pub struct OpenRows<'c> {
     /// may only run once.
     query: Option<Box<str>>,
     connection: &'c duckdb::Connection,
-    kept: VecDeque<Page>,
-    kept_bytes: usize,
+    kept: Kept,
     /// Rows taken from the statement so far.
     taken: u64,
     /// How many of them were kept, where it was too much for all.
@@ -156,8 +152,7 @@ impl<'c> OpenRows<'c> {
             columns,
             query: Some(body(sql).into()),
             connection,
-            kept: VecDeque::new(),
-            kept_bytes: 0,
+            kept: Kept::default(),
             taken: 0,
             held: None,
             len: None,
@@ -182,8 +177,7 @@ impl<'c> OpenRows<'c> {
             columns,
             query: None,
             connection,
-            kept: VecDeque::new(),
-            kept_bytes: 0,
+            kept: Kept::default(),
             taken: 0,
             held: None,
             len: None,
@@ -228,14 +222,18 @@ impl<'c> OpenRows<'c> {
 
     /// Rows `start..start + count`: fewer at the end.
     pub fn fetch(&mut self, start: u64, count: u32) -> Result<Page> {
-        let behind = self.kept.front().map_or(self.taken, |page| page.start) > start;
+        let behind = self.kept.start().unwrap_or(self.taken) > start;
         let end = start.saturating_add(count.into());
         let ended = self.statement.is_none() && self.len.is_none_or(|len| self.taken < len);
         if behind || (ended && self.taken < end) {
             self.again()?;
         }
         while self.taken < end && self.len.is_none_or(|len| self.taken < len) {
-            self.forget_before(start);
+            // What a statement gave that can't run again stays, up to
+            // `KEPT_ONCE`.
+            if self.query.is_some() {
+                self.kept.forget_before(start);
+            }
             if !self.take()? {
                 break;
             }
@@ -243,18 +241,9 @@ impl<'c> OpenRows<'c> {
         if let Some(held) = self.held.filter(|held| end.min(self.taken) > *held) {
             return Err(Error::Unexpected(past_kept(held)));
         }
-        let cells = (start..end.min(self.taken)).flat_map(|row| self.row(row));
-        Ok(Page::of_held(start, self.columns.len(), cells)?)
-    }
-
-    /// One row already taken.
-    fn row(&self, row: u64) -> impl Iterator<Item = Cell<'_>> {
-        let at = self
-            .kept
-            .partition_point(|page| page.start.saturating_add(rows_in(page)) <= row);
-        let page = self.kept.get(at);
-        let within = page.and_then(|page| usize::try_from(row.checked_sub(page.start)?).ok());
-        (0..self.columns.len()).map_while(move |column| page?.cell(within?, column))
+        let columns = self.columns.len();
+        let cells = (start..end.min(self.taken)).flat_map(|row| self.kept.row(row, columns));
+        Ok(Page::of_held(start, columns, cells)?)
     }
 
     /// Lets the connection go for something else to run on it; the rows
@@ -280,25 +269,8 @@ impl<'c> OpenRows<'c> {
         self.statement = None;
         self.statement = Some(streaming(self.connection, query, self.columns.len())?);
         self.kept.clear();
-        self.kept_bytes = 0;
         self.taken = 0;
         Ok(())
-    }
-
-    /// Lets go of what is before `start`, while there is too much. What a
-    /// statement gave that can't run again stays, up to [`KEPT_ONCE`].
-    fn forget_before(&mut self, start: u64) {
-        while self.query.is_some()
-            && self.kept_bytes > KEPT_BYTES
-            && self
-                .kept
-                .front()
-                .is_some_and(|page| page.start.saturating_add(rows_in(page)) <= start)
-        {
-            if let Some(page) = self.kept.pop_front() {
-                self.kept_bytes = self.kept_bytes.saturating_sub(page.weight());
-            }
-        }
     }
 
     /// The next rows `DuckDB` has; `false` at the end.
@@ -313,16 +285,15 @@ impl<'c> OpenRows<'c> {
             return Ok(false);
         };
         // It can't run again: read to its end all the same.
-        if self.query.is_none() && self.kept_bytes > KEPT_ONCE {
+        if self.query.is_none() && self.kept.bytes() > KEPT_ONCE {
             self.held.get_or_insert(self.taken);
             let more = u64::try_from(batch.len()).unwrap_or(u64::MAX);
             self.taken = self.taken.saturating_add(more);
             return Ok(true);
         }
         let page = page_of(&batch, self.taken)?;
-        self.taken = self.taken.saturating_add(rows_in(&page));
-        self.kept_bytes = self.kept_bytes.saturating_add(page.weight());
-        self.kept.push_back(page);
+        self.taken = self.taken.saturating_add(page.row_count());
+        self.kept.add(page);
         Ok(true)
     }
 
@@ -353,10 +324,6 @@ fn streaming<'c>(
     let mut statement = connection.prepare(&as_text(sql, columns, Some(CELL_LIMIT + 1))?)?;
     drop(statement.stream_arrow([])?);
     Ok(statement)
-}
-
-fn rows_in(page: &Page) -> u64 {
-    u64::try_from(page.rows()).unwrap_or(u64::MAX)
 }
 
 /// A batch as a page: its text columns as they are, any other written the

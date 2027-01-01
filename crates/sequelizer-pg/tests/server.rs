@@ -71,6 +71,37 @@ mod setup {
 
 use setup::{admin, admin_of, options, options_for, server};
 
+/// 80 MB returned by a statement that can't run again: it finishes, its
+/// rows are counted, and only so many are kept, where all were, twice.
+#[tokio::test]
+async fn what_a_statement_returns_is_kept_up_to_a_limit() {
+    let mut server = server().await;
+    server
+        .run("CREATE TEMP TABLE wide (a text)", 200)
+        .await
+        .unwrap();
+    let sql = "INSERT INTO wide SELECT repeat('x', 4000) FROM generate_series(1, 20000) \
+               RETURNING a";
+    let Outcome::Rows(rows) = server.run(sql, 200).await.unwrap() else {
+        panic!("rows");
+    };
+    assert_eq!(rows.len, Some(20_000));
+    let kept = rows.first.rows();
+    assert!((200..20_000).contains(&kept), "{kept}");
+    assert!(rows.first.weight() <= 70 * 1024 * 1024);
+    let error = server.fetch(19_000, 200, 1).await.unwrap_err();
+    assert!(error.to_string().contains("ran once"), "{error}");
+    // All of it was written, and what comes next is another matter.
+    let Outcome::Rows(rows) = server.run("SELECT count(*) FROM wide", 1).await.unwrap() else {
+        panic!("rows");
+    };
+    let count = Cell::Text {
+        text: "20000",
+        cut: false,
+    };
+    assert_eq!(rows.first.cell(0, 0), Some(count));
+}
+
 #[tokio::test]
 async fn connects_and_knows_the_version() {
     let server = server().await;

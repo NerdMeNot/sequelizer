@@ -134,7 +134,7 @@ impl Page {
                 }
             }
         }
-        Ok(page)
+        Ok(page.fitted())
     }
 
     #[must_use]
@@ -145,6 +145,22 @@ impl Page {
     #[must_use]
     pub fn rows(&self) -> usize {
         self.ends.len().checked_div(self.columns).unwrap_or(0)
+    }
+
+    /// [`Self::rows`], to reckon with a result's row numbers.
+    #[must_use]
+    pub fn row_count(&self) -> u64 {
+        u64::try_from(self.rows()).unwrap_or(u64::MAX)
+    }
+
+    /// Whole: the room it grew into and didn't use is given back.
+    #[must_use]
+    pub fn fitted(mut self) -> Self {
+        self.text.shrink_to_fit();
+        self.ends.shrink_to_fit();
+        self.nulls.shrink_to_fit();
+        self.cut.shrink_to_fit();
+        self
     }
 
     /// Bytes this page holds, for keeping a cache within a budget.

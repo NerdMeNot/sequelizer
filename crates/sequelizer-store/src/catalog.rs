@@ -170,6 +170,23 @@ fn load_columns(db: &Connection, scope: Scope<'_>) -> Result<HashMap<Key, Vec<Co
     Ok(columns)
 }
 
+/// The tables by name alone, to set beside another database's: a large
+/// one's columns are most of it.
+pub fn load_names(db: &Connection, scope: Scope<'_>) -> Result<Catalog> {
+    let mut statement = db.prepare(
+        "SELECT qualifier, schema, tbl FROM ctx_table WHERE connection = ?1 AND database = ?2",
+    )?;
+    let rows = statement.query_map(params![scope.connection, scope.database], |r| {
+        let name = name_of(
+            &r.get::<_, String>(0)?,
+            &r.get::<_, String>(1)?,
+            &r.get::<_, String>(2)?,
+        );
+        Ok(Table::new(name, Vec::new()))
+    })?;
+    Ok(Catalog::new(rows.collect::<rusqlite::Result<Vec<_>>>()?))
+}
+
 pub fn load(db: &Connection, scope: Scope<'_>) -> Result<Catalog> {
     let scope_params = params![scope.connection, scope.database];
 

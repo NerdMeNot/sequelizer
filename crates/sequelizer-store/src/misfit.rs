@@ -85,7 +85,7 @@ impl Store {
                 connection: &other.name,
                 database: &other.database,
             };
-            let Some((_, cached)) = self.load_catalog(scope)? else {
+            let Some(cached) = self.cached_names(scope)? else {
                 continue;
             };
             let theirs = names(&cached);

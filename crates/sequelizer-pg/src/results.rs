@@ -17,10 +17,14 @@
 //! called the function for the first page alone.
 
 use std::fmt::Write as _;
+use std::future::poll_fn;
+use std::pin::pin;
 
+use futures_core::Stream as _;
+use sequelizer_engine::result::{KEPT_ONCE, past_kept};
 use tokio_postgres::error::SqlState;
 use tokio_postgres::types::Type;
-use tokio_postgres::{SimpleQueryMessage, Statement};
+use tokio_postgres::{SimpleQueryMessage, SimpleQueryStream, Statement};
 
 pub use sequelizer_engine::result::{
     CELL_LIMIT, Cell, Outcome, Page, PageTooLarge, ResultColumn, RowsOpen, kind,
@@ -271,7 +275,7 @@ pub(crate) fn page_of(messages: &[SimpleQueryMessage], start: u64, columns: usiz
             (0..columns).try_for_each(|i| page.push(row.get(i)))?;
         }
     }
-    Ok(page)
+    Ok(page.fitted())
 }
 
 impl Server {
@@ -281,6 +285,7 @@ impl Server {
     pub async fn run(&mut self, sql: &str, first_page: u32) -> Result<Outcome> {
         self.close_rows().await?;
         self.finished = false;
+        self.held = None;
         if !is_query(sql) {
             return self.run_plain(sql).await;
         }
@@ -499,6 +504,9 @@ impl Server {
     /// the end. An error closes the result; the connection stays usable.
     pub async fn fetch(&mut self, start: u64, count: u32, columns: usize) -> Result<Page> {
         let Some(open) = self.open else {
+            if let Some(held) = self.held {
+                return Err(Error::Unexpected(past_kept(held)));
+            }
             return Err(Error::Unexpected(if self.finished {
                 "the query wrote something, so it was run to its end: \
                  only its first rows are here"
@@ -634,14 +642,16 @@ impl Server {
     }
 
     /// A statement that is not a query: run as written. Rows it returns
-    /// (EXPLAIN, SHOW, RETURNING) are read whole into one page.
+    /// (EXPLAIN, SHOW, RETURNING) are read into one page as they come, up
+    /// to [`KEPT_ONCE`]; the rest is only counted, so the statement ends.
     async fn run_plain(&mut self, sql: &str) -> Result<Outcome> {
         let had_failed = self.in_transaction && self.failed;
         // Sent after the statement, as its own message: whether the
         // session is now inside a transaction block (BEGIN, COMMIT and
         // their kind change it). It fails only in an aborted one.
-        let (messages, probe) = tokio::join!(
-            self.client.simple_query(sql),
+        let giving = self.client.simple_query_raw(sql).await?;
+        let (given, probe) = tokio::join!(
+            Given::read(giving, KEPT_ONCE),
             self.client.simple_query(INSIDE)
         );
         match probe {
@@ -655,7 +665,7 @@ impl Server {
                 self.failed |= error.code() == Some(&SqlState::IN_FAILED_SQL_TRANSACTION);
             }
         }
-        let messages = messages?;
+        let given = given?;
         // The server takes COMMIT of a failed one without a word.
         if had_failed
             && !self.in_transaction
@@ -663,36 +673,67 @@ impl Server {
         {
             return Err(Error::RolledBack);
         }
-        let described = messages.iter().find_map(|m| match m {
-            SimpleQueryMessage::RowDescription(columns) => Some(columns),
-            _ => None,
-        });
-        let Some(described) = described else {
-            let rows = messages.iter().find_map(|m| match m {
-                SimpleQueryMessage::CommandComplete(n) => Some(*n),
-                _ => None,
-            });
+        let Some(columns) = given.columns else {
             return Ok(Outcome::Done {
-                rows: touched(sql, rows),
+                rows: touched(sql, given.touched),
             });
         };
-        let columns: Box<[ResultColumn]> = described
-            .iter()
-            .map(|c| ResultColumn {
-                name: c.name().into(),
-                // The simple protocol does not say; shown as text.
-                type_name: "text".into(),
-                numeric: false,
-                from: None,
-            })
-            .collect();
-        let first = page_of(&messages, 0, columns.len())?;
-        let len = Some(u64::try_from(first.rows()).unwrap_or(u64::MAX));
+        let first = given.page.fitted();
+        self.held = (first.row_count() < given.rows).then(|| first.row_count());
         Ok(Outcome::Rows(RowsOpen {
             columns,
             first,
-            len,
+            len: Some(given.rows),
         }))
+    }
+}
+
+/// What a statement that may run only once gives, as it comes.
+#[derive(Default)]
+struct Given {
+    columns: Option<Box<[ResultColumn]>>,
+    /// Its rows, as many as there is room for.
+    page: Page,
+    /// How many there were.
+    rows: u64,
+    touched: Option<u64>,
+}
+
+impl Given {
+    async fn read(giving: SimpleQueryStream, room: usize) -> Result<Self> {
+        let mut giving = pin!(giving);
+        let mut given = Self::default();
+        while let Some(message) = poll_fn(|cx| giving.as_mut().poll_next(cx)).await {
+            given.take(&message?, room)?;
+        }
+        Ok(given)
+    }
+
+    fn take(&mut self, message: &SimpleQueryMessage, room: usize) -> Result<()> {
+        match message {
+            SimpleQueryMessage::RowDescription(described) if self.columns.is_none() => {
+                self.page = Page::new(0, described.len());
+                let column = |name: &str| ResultColumn {
+                    name: name.into(),
+                    // The simple protocol does not say; shown as text.
+                    type_name: "text".into(),
+                    numeric: false,
+                    from: None,
+                };
+                self.columns = Some(described.iter().map(|c| column(c.name())).collect());
+            }
+            SimpleQueryMessage::Row(row) => {
+                self.rows += 1;
+                if self.page.weight() <= room {
+                    (0..self.page.columns()).try_for_each(|i| self.page.push(row.get(i)))?;
+                }
+            }
+            SimpleQueryMessage::CommandComplete(rows) => {
+                self.touched.get_or_insert(*rows);
+            }
+            _ => {}
+        }
+        Ok(())
     }
 }
 

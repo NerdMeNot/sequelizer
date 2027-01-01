@@ -206,7 +206,7 @@ impl Store {
                     connection: label,
                     database,
                 };
-                let (_, cached) = self.load_catalog(scope).ok().flatten()?;
+                let cached = self.cached_names(scope).ok().flatten()?;
                 let found = likeness(catalog, &cached);
                 found.looks_alike().then_some((*group, name, found))
             })

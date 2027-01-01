@@ -6,7 +6,6 @@
 //! first; for the rest the query runs again and skips what is known. A
 //! server elsewhere is read the same way ([`Source::stream`]).
 
-use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use rusqlite::types::{Type, ValueRef};
@@ -14,7 +13,8 @@ use rusqlite::{Connection, OptionalExtension as _, Statement};
 use sequelizer_context::Name;
 use sequelizer_engine::Dialect;
 use sequelizer_engine::filter::Family;
-use sequelizer_engine::result::{Cell, KEPT_ONCE, Origin, Page, ResultColumn, past_kept};
+use sequelizer_engine::kept::Kept;
+use sequelizer_engine::result::{KEPT_ONCE, Origin, Page, ResultColumn, past_kept};
 
 use crate::error::refused;
 use crate::here::give;
@@ -23,9 +23,6 @@ use crate::source::{Row, Source, Takes, Values};
 use crate::sql::{ANY, body, first_word};
 use crate::value::text;
 use crate::{Error, File, MAIN, Result, Sqlite};
-
-/// Text of rows already read, kept for going back.
-const KEPT_BYTES: usize = 32 * 1024 * 1024;
 
 /// How far a read goes on past what was asked: whichever comes first.
 const AHEAD: Duration = Duration::from_millis(100);
@@ -50,8 +47,7 @@ pub struct OpenRows<'c, S = File> {
     columns: Box<[ResultColumn]>,
     /// The query, to run again; `None` for a statement that may run once.
     query: Option<Box<str>>,
-    kept: VecDeque<Page>,
-    kept_bytes: usize,
+    kept: Kept,
     /// Rows read so far, from the first.
     taken: u64,
     /// How many of them were kept, where it was too much for all.
@@ -273,11 +269,13 @@ struct Reading {
     columns: Option<Vec<ResultColumn>>,
     seen: Vec<Seen>,
     page: Page,
-    pages: Vec<Page>,
+    /// The pages read, with those kept before.
+    kept: Kept,
     /// Rows read, from the query's first.
     at: u64,
-    /// Read at least this far.
+    /// Read at least this far, for what is from `start` on.
     end: u64,
+    start: u64,
     read: usize,
     /// It may run only once: read to its end, keeping what there is room for.
     is_once: bool,
@@ -306,13 +304,16 @@ impl Takes for Reading {
         }
         self.at += 1;
         let is_enough = self.at >= self.end;
-        if rows_in(&self.page) < PIECE {
+        if self.page.row_count() < PIECE {
             // A read that waits on a server is slow in the middle of a piece.
             return Ok(!(is_enough && self.started.elapsed() > AHEAD));
         }
         self.read = self.read.saturating_add(self.page.weight());
         let next = Page::new(self.at, self.seen.len());
-        self.pages.push(std::mem::replace(&mut self.page, next));
+        self.kept.add(std::mem::replace(&mut self.page, next));
+        if !self.is_once {
+            self.kept.forget_before(self.start);
+        }
         if self.is_once && self.read > KEPT_ONCE {
             self.held = Some(self.at);
         }
@@ -326,8 +327,7 @@ impl<'c, S: Source> OpenRows<'c, S> {
             source,
             columns: Box::new([]),
             query,
-            kept: VecDeque::new(),
-            kept_bytes: 0,
+            kept: Kept::default(),
             taken: 0,
             held: None,
             len: None,
@@ -342,7 +342,7 @@ impl<'c, S: Source> OpenRows<'c, S> {
         read: impl FnOnce(&mut dyn Takes) -> Result<bool>,
     ) -> Result<Self> {
         let mut rows = Self::blank(source, Some(body(sql).into()));
-        rows.take(1, read)?;
+        rows.take((0, 1), read)?;
         Ok(rows)
     }
 
@@ -353,7 +353,7 @@ impl<'c, S: Source> OpenRows<'c, S> {
         read: impl FnOnce(&mut dyn Takes) -> Result<bool>,
     ) -> Result<Self> {
         let mut rows = Self::blank(source, None);
-        rows.take(end, read)?;
+        rows.take((0, end), read)?;
         Ok(rows)
     }
 
@@ -380,67 +380,53 @@ impl<'c, S: Source> OpenRows<'c, S> {
         if let Some(held) = self.held.filter(|held| end.min(self.taken) > *held) {
             return Err(Error::Unexpected(past_kept(held)));
         }
-        if self.kept.front().map_or(self.taken, |page| page.start) > start {
+        if self.kept.start().unwrap_or(self.taken) > start {
             self.kept.clear();
-            self.kept_bytes = 0;
             self.taken = 0;
         }
         while self.taken < end && self.len.is_none_or(|len| self.taken < len) {
             let Some(query) = &self.query else { break };
             // The rows are let go of meanwhile, and the query with them.
             let (source, query, skip) = (self.source, query.clone(), self.taken);
-            self.forget_before(start);
-            self.take(end, |takes| source.stream(&query, skip, takes))?;
+            self.take((start, end), |takes| source.stream(&query, skip, takes))?;
         }
-        let cells = (start..end.min(self.taken)).flat_map(|row| self.row(row));
-        Ok(Page::of_held(start, self.columns.len(), cells)?)
-    }
-
-    /// One row already read.
-    fn row(&self, row: u64) -> impl Iterator<Item = Cell<'_>> {
-        let at = self
-            .kept
-            .partition_point(|page| page.start.saturating_add(rows_in(page)) <= row);
-        let page = self.kept.get(at);
-        let within = page.and_then(|page| usize::try_from(row.checked_sub(page.start)?).ok());
-        (0..self.columns.len()).map_while(move |column| page?.cell(within?, column))
-    }
-
-    /// Lets go of what is before `start`, while there is too much.
-    fn forget_before(&mut self, start: u64) {
-        while self.kept_bytes > KEPT_BYTES
-            && self
-                .kept
-                .front()
-                .is_some_and(|page| page.start.saturating_add(rows_in(page)) <= start)
-        {
-            if let Some(page) = self.kept.pop_front() {
-                self.kept_bytes = self.kept_bytes.saturating_sub(page.weight());
-            }
-        }
+        let columns = self.columns.len();
+        let cells = (start..end.min(self.taken)).flat_map(|row| self.kept.row(row, columns));
+        Ok(Page::of_held(start, columns, cells)?)
     }
 
     /// Reads on from what is known until `end`, and past it for as long as
-    /// that is quick. Nothing is held by the end of it.
-    fn take(&mut self, end: u64, read: impl FnOnce(&mut dyn Takes) -> Result<bool>) -> Result<()> {
+    /// that is quick, letting go of rows before `start` on the way. Nothing
+    /// is held by the end of it.
+    fn take(
+        &mut self,
+        (start, end): (u64, u64),
+        read: impl FnOnce(&mut dyn Takes) -> Result<bool>,
+    ) -> Result<()> {
         let mut reading = Reading {
             columns: None,
             seen: Vec::new(),
             page: Page::new(self.taken, 0),
-            pages: Vec::new(),
+            kept: std::mem::take(&mut self.kept),
             at: self.taken,
             end,
+            start,
             read: 0,
             is_once: self.query.is_none(),
             held: None,
             started: Instant::now(),
             spare: String::new(),
         };
-        let ended = read(&mut reading)?;
-        for page in reading.pages {
-            self.keep(page);
-        }
-        self.keep(reading.page);
+        let ended = match read(&mut reading) {
+            Ok(ended) => ended,
+            Err(error) => {
+                // What was kept went with the read: from the start, next.
+                self.taken = 0;
+                return Err(error);
+            }
+        };
+        self.kept = reading.kept;
+        self.kept.add(reading.page);
         self.taken = reading.at;
         self.held = reading.held;
         if ended {
@@ -456,13 +442,6 @@ impl<'c, S: Source> OpenRows<'c, S> {
             }
         }
         Ok(())
-    }
-
-    fn keep(&mut self, page: Page) {
-        if page.rows() > 0 {
-            self.kept_bytes = self.kept_bytes.saturating_add(page.weight());
-            self.kept.push_back(page);
-        }
     }
 
     /// Every row, counted by `SQLite` rather than read here.
@@ -490,10 +469,6 @@ pub fn value_text(value: ValueRef<'_>) -> Option<Box<str>> {
 /// one in, used again for the next.
 pub fn value_shown<'v>(value: ValueRef<'v>, spare: &'v mut String) -> Option<&'v str> {
     text(value, false, spare)
-}
-
-fn rows_in(page: &Page) -> u64 {
-    u64::try_from(page.rows()).unwrap_or(u64::MAX)
 }
 
 /// Every row of a short read of Sequelizer's own, or of a query's first

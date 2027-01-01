@@ -50,6 +50,7 @@ pub mod filter;
 pub mod health;
 pub mod import;
 pub mod json;
+pub mod kept;
 pub mod lake;
 pub mod monitor;
 mod object;

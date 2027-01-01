@@ -1332,15 +1332,16 @@ impl Store {
         catalog: &Catalog,
         at: SystemTime,
     ) -> Result<Vec<Shift>> {
-        let cached = self.load_catalog(scope)?;
-        if cached.as_ref().is_some_and(|(f, _)| **f == *fingerprint) {
-            self.db.execute(
-                "UPDATE ctx_meta SET read_at = ?3 WHERE connection = ?1 AND database = ?2",
-                params![scope.connection, scope.database, seconds(at)],
-            )?;
+        // Most often nothing changed, and the catalog kept isn't read for it.
+        let same = self.db.execute(
+            "UPDATE ctx_meta SET read_at = ?3
+             WHERE connection = ?1 AND database = ?2 AND fingerprint = ?4",
+            params![scope.connection, scope.database, seconds(at), fingerprint],
+        )?;
+        if same > 0 {
             return Ok(Vec::new());
         }
-        let shifts = cached.map_or_default(|(_, before)| {
+        let shifts = self.load_catalog(scope)?.map_or_default(|(_, before)| {
             sequelizer_context::shifts(sequelizer_context::changes(&before, catalog))
         });
         let tx = self.db.transaction()?;
@@ -1388,6 +1389,19 @@ impl Store {
             Ok((time(r.get(0)?), r.get::<_, String>(1)?.into_boxed_str()))
         })?;
         rows.map(|row| row.map_err(Into::into)).collect()
+    }
+
+    /// The tables of `scope`'s cached catalog, without their columns; `None`
+    /// where none was saved.
+    fn cached_names(&self, scope: Scope<'_>) -> Result<Option<Catalog>> {
+        let is_kept: bool = self.db.query_row(
+            "SELECT EXISTS (SELECT 1 FROM ctx_meta WHERE connection = ?1 AND database = ?2)",
+            params![scope.connection, scope.database],
+            |r| r.get(0),
+        )?;
+        is_kept
+            .then(|| catalog::load_names(&self.db, scope))
+            .transpose()
     }
 
     /// The cached catalog of `scope` and its fingerprint, if one was saved.

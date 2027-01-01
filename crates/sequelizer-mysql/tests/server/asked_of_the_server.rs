@@ -82,21 +82,29 @@ fn a_wait_is_seen_with_whom_it_waits_on() {
 }
 
 /// These servers live through many runs, and their list of statements fills
-/// up: a full one is emptied, or nothing new would be in it. False where a
-/// full one doesn't say that it misses more.
+/// up: a full one is emptied, or nothing new would be in it, and so is one
+/// that would fill while the tests run. False where a full one doesn't say
+/// that it misses more.
 fn has_room(shop: &Shop) -> bool {
     let missed = || match shop.server.health().map(|health| health.statements) {
         Ok(Statements::Ready(totals)) => Some(totals.missed),
         _ => None,
     };
+    let emptied = || {
+        let empty = "TRUNCATE TABLE performance_schema.events_statements_summary_by_digest";
+        shop.server.run(empty).is_ok()
+    };
     match missed() {
         None => false,
-        Some(0) => true,
+        Some(0) => {
+            let nearly = "SELECT COUNT(*) * 2 > @@performance_schema_digests_size \
+                          FROM performance_schema.events_statements_summary_by_digest";
+            shop.rows(nearly) != [[Some("1".to_owned())]] || emptied()
+        }
         Some(before) => {
             shop.rows("SELECT 'a statement the list has no room for'");
             let counted = missed().is_some_and(|after| after >= before);
-            let emptied = "TRUNCATE TABLE performance_schema.events_statements_summary_by_digest";
-            counted && shop.server.run(emptied).is_ok()
+            counted && emptied()
         }
     }
 }

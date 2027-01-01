@@ -72,7 +72,7 @@ for v in $versions; do
     docker exec "$name" psql -U postgres -qAt \
         -c "ALTER SYSTEM SET max_wal_size = '64MB'" \
         -c "ALTER SYSTEM SET min_wal_size = '32MB'" \
-        -c "ALTER SYSTEM SET max_connections = 300" >/dev/null
+        -c "ALTER SYSTEM SET max_connections = 600" >/dev/null
     docker restart "$name" >/dev/null
     until docker exec "$name" pg_isready -U postgres -q 2>/dev/null; do sleep 1; done
     echo "$name: $(docker exec "$name" psql -U postgres -qAt -c 'SHOW server_version') on 127.0.0.1:55$v, ssl $(docker exec "$name" psql -U postgres -qAt -c 'SHOW ssl')"

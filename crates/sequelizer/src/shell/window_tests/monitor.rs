@@ -108,7 +108,11 @@ fn whoever_holds_others_up_is_found_and_ended_by_the_person(cx: &mut TestAppCont
         cx.debug_bounds("monitor-over").is_some()
     });
     assert!(cx.debug_bounds("monitor-wait").is_none());
-    assert!(cx.debug_bounds("rail-trouble").is_none());
+    // The dot speaks for the whole server, where other tests keep each
+    // other waiting for a moment too.
+    until(cx, "the dot to go", |cx| {
+        cx.debug_bounds("rail-trouble").is_none()
+    });
 }
 
 #[gpui::test]

@@ -48,10 +48,18 @@ The app's half of the patch below: a `Platform` method that does nothing by defa
 
 ## gpui-pre-macos 0.3.16 (Apache-2.0)
 
-GPUI's AppKit code. Nothing differs but the patch.
+GPUI's AppKit code. Nothing differs but the patches.
 
 ### 1. The app is asked before it quits (`src/platform.rs`)
 
 Upstream hears of a quit in `applicationWillTerminate:`, too late to stop it, so Quit in the Dock's menu, or
 logging out, lost uncommitted rows that ⌘Q asks about. The delegate answers `applicationShouldTerminate:` with
 what `App::on_should_quit`'s callback says; without one it quits as before. `windows::may_quit` is the callback.
+
+### 2. A hidden window gives its drawables back (`src/window.rs`)
+
+A window keeps up to three full-size drawables for as long as it lives, seen or not: about 20 MB each at 1440 by 900
+on a Retina display. When AppKit says a window is hidden (covered, minimised, on another Space),
+`window_did_change_occlusion_state` sets the layer's drawable size to one pixel, which lets the spare ones go; the last
+frame stays on the layer, so nothing is seen to change. `draw` puts the size back before the next frame, whatever asked
+for it. Measured 2027-01-01 with the first run's window: hidden, 54 MB where it was 75.

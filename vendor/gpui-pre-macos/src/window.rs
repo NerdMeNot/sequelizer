@@ -8,7 +8,7 @@ use anyhow::Result;
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
 use gpui::{
-    AnyWindowHandle, BackgroundExecutor, Bounds, Capslock, CursorStyle, ExternalDragPayload,
+    AnyWindowHandle, BackgroundExecutor, Bounds, Capslock, DevicePixels, CursorStyle, ExternalDragPayload,
     ExternalPaths, FileDropEvent, ForegroundExecutor, FrameRequestSource, KeyDownEvent,
     KeybindingKeystroke, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, PlatformAtlas, PlatformDisplay, PlatformFrameSignal,
@@ -668,6 +668,8 @@ struct MacWindowState {
     cursor_style: CursorStyle,
     cursor_visible: Arc<AtomicBool>,
     frame_source: FrameSource,
+    /// Hidden, its drawables were given back: `draw` asks for them again.
+    drawables_released: bool,
     renderer: renderer::Renderer,
     request_frame_callback: Option<Box<dyn FnMut(RequestFrameOptions)>>,
     event_callback: Option<Box<dyn FnMut(PlatformInput) -> gpui::DispatchEventResult>>,
@@ -1191,6 +1193,7 @@ impl MacWindow {
                     activate_callback: None,
                     visibility_callback: None,
                     last_visibility: None,
+                    drawables_released: false,
                     resize_callback: None,
                     moved_callback: None,
                     display_changed_callback: None,
@@ -2257,6 +2260,10 @@ impl PlatformWindow for MacWindow {
         let native_view_layout = native_views::plan_layout(&this, scene);
         native_views::update_background(&mut this, scene);
         native_views::scene_drawn(&mut this, scene);
+        if std::mem::take(&mut this.drawables_released) {
+            let size = this.content_size().to_device_pixels(this.scale_factor());
+            this.renderer.update_drawable_size(size);
+        }
         this.renderer.draw(scene);
         drop(this);
         native_views::apply_layout(&self.0, native_view_layout);
@@ -3356,6 +3363,11 @@ extern "C" fn window_did_change_occlusion_state(this: &AnyObject, _: Sel, _: *mu
         lock.start_display_link();
     } else {
         lock.stop_display_link();
+        // Nothing draws while it is hidden, and the layer keeps showing the
+        // last frame it was given; the spare drawables are only memory.
+        lock.renderer
+            .update_drawable_size(size(DevicePixels(1), DevicePixels(1)));
+        lock.drawables_released = true;
     }
     drop(lock);
     // The only visibility source: AppKit posts this for covering, minimizing,

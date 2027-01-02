@@ -113,6 +113,18 @@ COMMIT;</code></pre>
 <p class="more"><a href="ai.html">How it’s held to that</a></p>
 </div></section>
 
+<section class="mint" id="other"><div class="w what">
+<div class="t"><h2>Already use Claude Code? Let it ask.</h2>
+<p>Paste one command, and Claude Code, Codex or Cursor can ask your databases through Sequelizer, on the plan you already have with them. They never get a password.</p>
+<p>Each database starts at nothing. You say which ones they may see, and whether that means its tables or its rows. They only read. A change they write opens in Query, and waits for you.</p>
+<p class="more"><a href="ai.html#other">What they can and can’t do</a></p></div>
+<div class="term"><p class="tb">Claude Code<small>a real answer, shortened</small></p>
+<p class="you">How many orders are in each status in my local shop database? Then open a query for me that deletes the refunded ones. Don’t run it.</p>
+<p>Your local shop database has 4,950 shipped, 2,475 paid, 1,238 cancelled and 1,237 refunded orders. I opened the delete in Sequelizer without running it, so you can review it and run it yourself.</p>
+<div class="opens"><p><b>Query</b><span>shop, local</span></p><pre><code>DELETE FROM public.orders
+WHERE status = 'refunded';</code></pre><em>Not run. That’s up to you.</em></div></div>
+</div></section>
+
 <section class="white"><div class="w light">
 <div class="t"><h2>Light enough to leave open all day.</h2><p>It’s a real Mac app, drawn by your Mac’s graphics chip. There’s no browser inside. Starting it contacts nobody, and your queries and history stay in a file on your Mac.</p></div>
 <div class="nums"><div><b>250 ms</b><p>to the first frame</p></div><div><b>110 MB</b><p>of memory, open and idle</p></div><div><b>105 MB</b><p>for the whole app, with DuckDB built in</p></div></div>

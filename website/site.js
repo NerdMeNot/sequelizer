@@ -5,38 +5,7 @@
   const make = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; };
   const press = (list, on) => list.forEach(b => b.setAttribute('aria-pressed', String(b === on)));
 
-  if ($('[data-play]')) {
-  // An answer from start to finish. It plays while it is in view, until somebody touches it.
-  const play = $('[data-play]'), steps = all('.steps button', play), typed = $('[data-typed]', play), hold = $('[data-hold]', play);
-  const words = typed.textContent, lasts = [3400, 3000, 6000, 6500];
-  let at = 0, since = 0, last = 0, held = still, seen = false;
-  all('.rows tbody tr', play).forEach((r, i) => r.style.setProperty('--n', i));
-  const bars = $('[data-bars]', play), weeks = $('[data-weeks-of]', play), sub = $('[data-sub]', play), total = sub.textContent;
-  const whole = () => { bars.hidden = false; weeks.hidden = true; sub.textContent = total; };
-  const draw = () => {
-    play.dataset.at = at;
-    steps.forEach((b, i) => { b.setAttribute('aria-pressed', String(i === at)); b.style.setProperty('--done', i < at ? 1 : i === at ? (still || held ? 1 : since / lasts[at]) : 0); });
-    typed.textContent = at === 1 && !held ? words.slice(0, Math.round(words.length * Math.min(1, since / 1900))) : words;
-  };
-  const go = i => { at = i; since = 0; whole(); draw(); };
-  const stop = on => { held = on; hold.textContent = on ? 'Play' : 'Pause'; draw(); };
-  const tick = now => {
-    const by = Math.min(now - last, 100); last = now;
-    if (!held && seen) { since += by; if (since > lasts[at]) go((at + 1) % 4); else draw(); requestAnimationFrame(tick); }
-  };
-  const start = () => { if (!held && seen) { last = performance.now(); requestAnimationFrame(tick); } };
-  steps.forEach((b, i) => b.onclick = () => { stop(true); go(i); });
-  hold.onclick = () => { stop(!held); start(); };
-  new IntersectionObserver(([e]) => { const was = seen; seen = e.isIntersecting; if (!was) start(); }, { threshold: .25 }).observe(play);
-  bars.onclick = e => {
-    const b = e.target.closest('.b'); if (!b) return; stop(true);
-    const by = b.dataset.weeks.split(',').map(Number), most = Math.max(...by);
-    weeks.replaceChildren(...by.map((v, i) => { const d = make('div'); d.append(make('b', '', v.toLocaleString('en')), make('i'), make('span', '', `${2 + i * 7} Nov`)); d.style.setProperty('--v', v / most); return d; }));
-    const back = make('button', 'back', 'Back to every country'); back.type = 'button'; back.onclick = () => { whole(); b.focus(); };
-    sub.replaceChildren(`${b.dataset.name}, week by week. `, back); bars.hidden = true; weeks.hidden = false; back.focus({ preventScroll: true });
-  };
-  go(still ? 3 : 0); if (still) hold.textContent = 'Play';
-
+  if ($('[data-codes]')) {
   // What's w?
   const codes = $('[data-codes]'), tell = $('[data-tell]');
   tell.onclick = () => { const said = codes.dataset.said === 'yes'; codes.dataset.said = said ? 'no' : 'yes'; tell.textContent = said ? 'Tell me what they mean' : 'Back to the codes'; };

@@ -16,6 +16,7 @@
 <link rel="icon" href="img/icon.svg" type="image/svg+xml">
 <link rel="preload" href="fonts/archivo.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="site.css">
+<script>document.documentElement.classList.add('plays')</script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to the content</a>
@@ -26,31 +27,35 @@
 <i class="swift huge" aria-hidden="true"></i>
 <h1>Get to know your database.</h1>
 <div class="lead"><p>Sequelizer is a free, open source Mac app for looking around a database, querying it, charting it, and asking it things in your own words.</p>
-<div class="free"><a class="btn" href="get.html">Get it for Mac</a><p><b>Free and open source.</b> No account. The first alpha is out.</p></div></div>
+<div class="free"><a class="btn" href="get.html">Get it for Mac</a><p><b>Free and open source.</b> No account.</p></div></div>
 </section>
-<section class="w play" aria-label="An answer, from start to finish" data-play data-at="3">
+<section class="w play" aria-label="Ask the bakery" data-talk data-stage="asking">
+<img class="stand" src="img/win-dash.webp" width="2880" height="1802" loading="lazy" alt="A dashboard in Sequelizer, on the demo shop: orders, orders a month, by status and by channel">
+<div class="askrow"><p>You own a bakery. Ask it something.</p><div role="group" aria-label="Questions"><button type="button" data-ask aria-pressed="true">When are we busiest?</button><button type="button" data-ask aria-pressed="false">What sells when it rains?</button><button type="button" data-ask aria-pressed="false">Why was March down?</button><button type="button" data-ask aria-pressed="false">What should we make for Saturday?</button></div></div>
 <div class="app">
-<div class="bar"><u></u><u></u><u></u><b>shop</b><em>production</em></div>
+<div class="bar"><u></u><u></u><u></u><b>bakery</b></div>
 <div class="body"><div class="rl" aria-hidden="true"><i data-rail="0"><svg class="ic" viewBox="0 0 256 256" aria-hidden="true"><path d="M224,48H32a8,8,0,0,0-8,8V192a16,16,0,0,0,16,16H216a16,16,0,0,0,16-16V56A8,8,0,0,0,224,48ZM40,112H80v32H40Zm56,0H216v32H96ZM216,64V96H40V64ZM40,160H80v32H40Zm176,32H96V160H216v32Z"/></svg></i><i data-rail="1"><svg class="ic" viewBox="0 0 256 256" aria-hidden="true"><path d="M69.12,94.15,28.5,128l40.62,33.85a8,8,0,1,1-10.24,12.29l-48-40a8,8,0,0,1,0-12.29l48-40a8,8,0,0,1,10.24,12.3Zm176,27.7-48-40a8,8,0,1,0-10.24,12.3L227.5,128l-40.62,33.85a8,8,0,1,0,10.24,12.29l48-40a8,8,0,0,0,0-12.29ZM162.73,32.48a8,8,0,0,0-10.25,4.79l-64,176a8,8,0,0,0,4.79,10.26A8.14,8.14,0,0,0,96,224a8,8,0,0,0,7.52-5.27l64-176A8,8,0,0,0,162.73,32.48Z"/></svg></i><i class=on data-rail="2"><svg class="ic" viewBox="0 0 256 256" aria-hidden="true"><path d="M168,112a8,8,0,0,1-8,8H96a8,8,0,0,1,0-16h64A8,8,0,0,1,168,112Zm-8,24H96a8,8,0,0,0,0,16h64a8,8,0,0,0,0-16Zm72-8A104,104,0,0,1,79.12,219.82L45.07,231.17a16,16,0,0,1-20.24-20.24l11.35-34.05A104,104,0,1,1,232,128Zm-16,0A88,88,0,1,0,51.81,172.06a8,8,0,0,1,.66,6.54L40,216,77.4,203.53a7.85,7.85,0,0,1,2.53-.42,8,8,0,0,1,4,1.08A88,88,0,0,0,216,128Z"/></svg></i><i data-rail="3"><svg class="ic" viewBox="0 0 256 256" aria-hidden="true"><path d="M104,40H56A16,16,0,0,0,40,56v48a16,16,0,0,0,16,16h48a16,16,0,0,0,16-16V56A16,16,0,0,0,104,40Zm0,64H56V56h48v48Zm96-64H152a16,16,0,0,0-16,16v48a16,16,0,0,0,16,16h48a16,16,0,0,0,16-16V56A16,16,0,0,0,200,40Zm0,64H152V56h48v48Zm-96,32H56a16,16,0,0,0-16,16v48a16,16,0,0,0,16,16h48a16,16,0,0,0,16-16V152A16,16,0,0,0,104,136Zm0,64H56V152h48v48Zm96-64H152a16,16,0,0,0-16,16v48a16,16,0,0,0,16,16h48a16,16,0,0,0,16-16V152A16,16,0,0,0,200,136Zm0,64H152V152h48v48Z"/></svg></i><i data-rail="4"><svg class="ic" viewBox="0 0 256 256" aria-hidden="true"><path d="M140,180a12,12,0,1,1-12-12A12,12,0,0,1,140,180ZM128,72c-22.06,0-40,16.15-40,36v4a8,8,0,0,0,16,0v-4c0-11,10.77-20,24-20s24,9,24,20-10.77,20-24,20a8,8,0,0,0-8,8v8a8,8,0,0,0,16,0v-.72c18.24-3.35,32-17.9,32-35.28C168,88.15,150.06,72,128,72Zm104,56A104,104,0,1,1,128,24,104.11,104.11,0,0,1,232,128Zm-16,0a88,88,0,1,0-88,88A88.1,88.1,0,0,0,216,128Z"/></svg></i><i data-rail="5"><svg class="ic" viewBox="0 0 256 256" aria-hidden="true"><path d="M207.06,72.67A111.24,111.24,0,0,0,128,40h-.4C66.07,40.21,16,91,16,153.13V176a16,16,0,0,0,16,16H224a16,16,0,0,0,16-16V152A111.25,111.25,0,0,0,207.06,72.67ZM224,176H119.71l54.76-75.3a8,8,0,0,0-12.94-9.42L99.92,176H32V153.13c0-3.08.15-6.12.43-9.13H56a8,8,0,0,0,0-16H35.27c10.32-38.86,44-68.24,84.73-71.66V80a8,8,0,0,0,16,0V56.33A96.14,96.14,0,0,1,221,128H200a8,8,0,0,0,0,16h23.67c.21,2.65.33,5.31.33,8Z"/></svg></i><i data-rail="6"><svg class="ic" viewBox="0 0 256 256" aria-hidden="true"><path d="M240,128a8,8,0,0,1-8,8H204.94l-37.78,75.58A8,8,0,0,1,160,216h-.4a8,8,0,0,1-7.08-5.14L95.35,60.76,63.28,131.31A8,8,0,0,1,56,136H24a8,8,0,0,1,0-16H50.85L88.72,36.69a8,8,0,0,1,14.76.46l57.51,151,31.85-63.71A8,8,0,0,1,200,120h32A8,8,0,0,1,240,128Z"/></svg></i></div>
-<div class="panes">
-<div class="pane p0"><ul class="tables"><li class="on">orders<small>10 k</small></li><li>order_lines<small>20 k</small></li><li>order_events<small>25 k</small></li><li>customers<small>1 k</small></li><li>products<small>40</small></li></ul>
-<div class="rows"><table><thead><tr><th>id<th>status<th>cents<th>channel<th>placed_at</tr></thead><tbody><tr><td>9900</td><td>cancelled</td><td>14600</td><td>w</td><td>2026-12-22</td></tr><tr><td>9899</td><td>shipped</td><td>6681</td><td>s</td><td>2026-12-22</td></tr><tr><td>9898</td><td>paid</td><td>22762</td><td>w</td><td>2026-12-22</td></tr><tr><td>9897</td><td>shipped</td><td>14843</td><td>p</td><td>2026-12-21</td></tr><tr><td>9896</td><td>shipped</td><td>6924</td><td>w</td><td>2026-12-21</td></tr><tr><td>9895</td><td>shipped</td><td>23005</td><td>w</td><td>2026-12-21</td></tr><tr><td>9894</td><td>paid</td><td>15086</td><td>s</td><td>2026-12-21</td></tr><tr><td>9893</td><td>refunded</td><td>7167</td><td>w</td><td>2026-12-21</td></tr></tbody></table></div></div>
-<div class="pane p1"><p class="asks"><span data-typed>Which countries brought in the most last month?</span></p>
-<div class="reads"><span class="guess">“brought in” is <b>orders.cents</b><em>a guess</em></span><span>last month is <b>November 2026</b></span><span>refunded and cancelled <b>left out</b></span></div>
-<pre class="sql"><code><b>select</b> c.country, sum(o.cents) / 100 <b>as</b> revenue
-<b>from</b> orders o <b>join</b> customers c <b>on</b> c.id = o.customer_id
-<b>where</b> o.status <b>not in</b> (<i>'refunded'</i>, <i>'cancelled'</i>)
-  <b>and</b> o.placed_at &gt;= <i>'2026-11-01'</i> <b>and</b> o.placed_at &lt; <i>'2026-12-01'</i>
-<b>group by</b> c.country <b>order by</b> revenue <b>desc</b></code></pre>
-<div class="go"><span class="run"><svg class="ic" viewBox="0 0 256 256" aria-hidden="true"><path d="M240,128a15.74,15.74,0,0,1-7.6,13.51L88.32,229.65a16,16,0,0,1-16.2.3A15.86,15.86,0,0,1,64,216.13V39.87a15.86,15.86,0,0,1,8.12-13.82,16,16,0,0,1,16.2.3L232.4,114.49A15.74,15.74,0,0,1,240,128Z"/></svg>Run</span><small>Nothing has run yet. The rows stay on your Mac.</small></div></div>
-<div class="pane p3"><div class="card"><p class="ttl">Revenue by country, November<small data-sub>62,546 in all</small></p><div class="bars" data-bars><button type="button" class="b" data-weeks="7583,5454,5027,6990" data-name="Germany" style="--v:1.000"><span>DE</span><i></i><b>26,505</b></button><button type="button" class="b" data-weeks="4030,4655,4942,2859" data-name="France" style="--v:0.645"><span>FR</span><i></i><b>17,100</b></button><button type="button" class="b" data-weeks="202,1541,2189,2378" data-name="Britain" style="--v:0.255"><span>GB</span><i></i><b>6,761</b></button><button type="button" class="b" data-weeks="2387,2346,792,92" data-name="Netherlands" style="--v:0.236"><span>NL</span><i></i><b>6,245</b></button><button type="button" class="b" data-weeks="1222,85,1730,2365" data-name="United States" style="--v:0.224"><span>US</span><i></i><b>5,935</b></button></div><div class="weeks" data-weeks-of hidden></div></div></div>
-</div></div></div>
-<div class="steps"><button type="button" data-step="0"><i></i><b>You open it</b><span>Tables, busiest first. One press and you’re looking at rows.</span></button><button type="button" data-step="1"><i></i><b>You ask</b><span>In your own words, or in SQL. Both go in the same box.</span></button><button type="button" data-step="2"><i></i><b>You check</b><span>It says how it read you, shows the query, and waits. This is production.</span></button><button type="button" data-step="3"><i></i><b>You keep it</b><span>The answer is a question now. Press a bar to look inside it.</span></button></div>
-<p class="note"><button type="button" data-hold>Pause</button> Drawn here so you can play with it. The figures are real ones, from our demo shop.</p>
+<div class="chat"><p class="asks" data-words>When are we busiest?</p><div class="reads" data-reads></div><pre class="sql"><code data-sql></code></pre><div class="go"><button type="button" class="run" data-run disabled><svg class="ic" viewBox="0 0 256 256" aria-hidden="true"><path d="M240,128a15.74,15.74,0,0,1-7.6,13.51L88.32,229.65a16,16,0,0,1-16.2.3A15.86,15.86,0,0,1,64,216.13V39.87a15.86,15.86,0,0,1,8.12-13.82,16,16,0,0,1,16.2.3L232.4,114.49A15.74,15.74,0,0,1,240,128Z"/></svg>Run</button><small>Nothing runs until you press it.</small></div></div>
+<div class="reply" data-out role="status"><div class="blank" aria-hidden="true"></div><div class="said"><h3 data-head></h3><div data-chart></div><p data-more></p><button type="button" class="look" data-look>Look inside it on the dashboard</button></div></div>
+</div></div>
+<p class="note">Drawn here so you can play with it. The bakery is made up; the queries are real, and so are their answers.</p>
 </section>
 </div>
 
 <main id="rest">
+<section class="ink board" data-board><div class="w">
+<h2>Now press anything.</h2>
+<div class="kit">
+<div class="sum"><p data-line>In 2026, the bakery sold</p><p class="big"><span data-n>65,646</span> <span class="unit" data-unit>things</span></p><p class="cash"><b data-cash>$281,804</b> taken <button type="button" data-clear hidden>Start again</button></p></div>
+<form class="sayit" data-say-it autocomplete="off"><label for="say">Or say it</label><div><input id="say" name="say" placeholder="hot chocolate on wet Sundays" spellcheck="false"><button class="btn">Show me</button></div><p class="tries">Try <button type="button" data-try>coffee on Tuesdays at 8 am</button> <button type="button" data-try>croissants in March</button> <button type="button" data-try>soup when it rains</button></p><p role="status" data-heard></p></form>
+<div class="tile yr"><h3>The whole year<small>a bar a day; the pale ones are Saturdays</small></h3><canvas data-year aria-hidden="true"></canvas><div class="months" data-months role="group" aria-label="Month"></div></div>
+<div class="tile"><h3>When it’s busy</h3><div data-heat role="group" aria-label="Day and hour"></div><h3>The weather</h3><div class="hbars" data-sky role="group" aria-label="Weather"></div></div>
+<div class="tile"><h3>What sells</h3><div class="hbars" data-things role="group" aria-label="What was sold"></div></div>
+</div>
+<p class="under">In the app, press a bar and choose <b>Filter the dashboard</b>: every chart that can follow, does. Press a dip and choose <b>Why did it change?</b> It shows you where, with no AI at all.</p>
+<p class="fine">A made-up bakery, added up in this page as you press. Here the words are matched by a few lines of script, not a model. In the app they go to the model you chose, or none.</p>
+</div></section>
+
 <section class="gold"><div class="w what">
 <div class="t"><h2>60% of your orders are “w”. What’s w?</h2>
 <p>Every database has a column like this. Somebody knew what it meant, once.</p>
@@ -143,5 +148,6 @@ WHERE status = 'refunded';</code></pre><em>Not run. That’s up to you.</em></di
 <p>PostgreSQL, MySQL, MariaDB, SQLite, Turso, DuckDB, DuckLake and the other names here are trademarks of their owners. Sequelizer uses them, and their logos, only to say what it connects to. Set in Archivo, Inter and JetBrains Mono, under the SIL Open Font License.</p>
 <p class="love"><span>Made with <svg class="ic" width="24" height="24" viewBox="0 0 256 256" aria-hidden="true"><path d="M240,102c0,70-103.79,126.66-108.21,129a8,8,0,0,1-7.58,0C119.79,228.66,16,172,16,102A62.07,62.07,0,0,1,78,40c20.65,0,38.73,8.88,50,23.89C139.27,48.88,157.35,40,178,40A62.07,62.07,0,0,1,240,102Z"/></svg><b>love</b> in India</span><code aria-hidden="true">select love from india;</code></p></div></footer>
 <script src="site.js"></script>
+<script src="bakery.js" onerror="document.documentElement.classList.remove('plays')"></script>
 </body>
 </html>

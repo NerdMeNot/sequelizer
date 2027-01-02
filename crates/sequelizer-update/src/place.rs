@@ -4,6 +4,7 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use crate::{Error, Result, Version};
 
@@ -192,7 +193,7 @@ impl<'a> Opened<'a> {
             .map(OsStr::new)
             .chain([at.as_os_str(), image.as_os_str()])
             .collect();
-        run("/usr/bin/hdiutil", &args)?;
+        while_busy(&WAITS, || run("/usr/bin/hdiutil", &args))?;
         Ok(Self(at))
     }
 }
@@ -207,6 +208,33 @@ impl Drop for Opened<'_> {
         )
         .ok();
     }
+}
+
+/// How long to wait before each further try at opening an image: 15
+/// seconds in all, and nothing where the first one works.
+const WAITS: [Duration; 4] = [
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+    Duration::from_secs(8),
+];
+
+/// Tries again after each of `waits` while macOS says it is only busy, as it
+/// does where many images are opened at once. Anything else is final.
+fn while_busy<T>(waits: &[Duration], mut attempt: impl FnMut() -> Result<T>) -> Result<T> {
+    for wait in waits {
+        match attempt() {
+            Err(Error::Unopened(why)) if is_busy(&why) => std::thread::sleep(*wait),
+            done => return done,
+        }
+    }
+    attempt()
+}
+
+fn is_busy(why: &str) -> bool {
+    ["Resource temporarily unavailable", "Resource busy"]
+        .iter()
+        .any(|busy| why.contains(busy))
 }
 
 fn run(program: &str, args: &[&OsStr]) -> Result<Box<str>> {
@@ -312,6 +340,28 @@ mod tests {
         drop(laid);
         assert!(!folder.join(BESIDE).exists());
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// GitHub's Macs said this twice running, and an update gave up on it.
+    #[test]
+    fn a_busy_mac_is_asked_again_and_any_other_refusal_is_final() {
+        const BUSY: &str = "hdiutil: attach failed - Resource temporarily unavailable";
+        let after = |busy: u32, then: std::result::Result<(), &'static str>| {
+            let mut tries = 0;
+            let done = while_busy(&[Duration::ZERO; 3], || {
+                tries += 1;
+                let said = if tries <= busy { Err(BUSY) } else { then };
+                said.map_err(|why| Error::Unopened(why.into()))
+            });
+            (tries, done)
+        };
+        assert!(matches!(after(0, Ok(())), (1, Ok(()))));
+        assert!(matches!(after(2, Ok(())), (3, Ok(()))));
+        let (tries, done) = after(9, Ok(()));
+        assert_eq!(tries, 4, "it ends");
+        assert!(matches!(done, Err(Error::Unopened(why)) if &*why == BUSY));
+        let (tries, done) = after(0, Err("image not recognised"));
+        assert_eq!((tries, done.is_err()), (1, true));
     }
 
     #[test]
